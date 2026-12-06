@@ -6,7 +6,7 @@ services:
       APP_PORT: 20128
       PROXY_AUTH_ADD: "false"
   web:
-    image: diegosouzapw/omniroute:3.8.54
+    image: diegosouzapw/omniroute:3.8.55
     user: "1000:1000"
     restart: unless-stopped
     stop_grace_period: 40s
