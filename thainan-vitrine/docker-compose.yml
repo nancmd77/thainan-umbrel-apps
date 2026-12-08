@@ -30,7 +30,7 @@ services:
       - |
         # Code: drop vitrine.tgz (git archive of nancmd77/vitrine) into the app's data folder.
         # Checked every 10 s, unpacked into /data/app, deps installed in /data/venv, server restarts.
-        # Daily build: at start (if none today), then once a day from BUILD_HOUR; "rebuild" file forces one.
+        # Daily build: at start (if none today), then once a day from BUILD_HOUR; "rebuild" file forces one; after a failed build waits 2 h.
         mkdir -p /data/state /data/releases /data/logs
         child=""
         bpid=""
@@ -72,6 +72,8 @@ services:
         build_due() {
           [ -f /data/app/app/build.py ] || return 1
           [ -f /data/rebuild ] && return 0
+          f=$$(cat /data/state/last_build_fail 2>/dev/null || echo 0)
+          [ $$(( $$(date +%s) - f )) -lt 7200 ] && return 1
           [ "$$(cat /data/state/last_build_day 2>/dev/null)" = "$$(date +%F)" ] && return 1
           [ ! -f /data/state/last_build_day ] && return 0
           [ "$$(date +%H)" -ge "$$BUILD_HOUR" ]
@@ -82,7 +84,7 @@ services:
           echo "vitrine: build started $$(date)"
           ( cd /data/app && /data/venv/bin/python -m app.build > /data/logs/build-$$d.log 2>&1; rc=$$?
             tail -n 120 /data/logs/build-$$d.log
-            [ $$rc -eq 0 ] && echo "$$d" > /data/state/last_build_day
+            if [ $$rc -eq 0 ]; then echo "$$d" > /data/state/last_build_day; else date +%s > /data/state/last_build_fail; fi
             echo "vitrine: build finished rc=$$rc $$(date)" ) &
           bpid=$$!
         }
@@ -92,7 +94,7 @@ services:
         n=0
         while true; do
           sleep 10 & wait $$!
-          if deploy; then stop; run; fi
+          if deploy; then stop; run; n=0; fi
           if [ -n "$$child" ] && ! kill -0 "$$child" 2>/dev/null; then echo "vitrine: server exited, restarting"; child=""; sleep 3; run; fi
           n=$$((n+1))
           if [ -n "$$bpid" ] && ! kill -0 "$$bpid" 2>/dev/null; then bpid=""; fi

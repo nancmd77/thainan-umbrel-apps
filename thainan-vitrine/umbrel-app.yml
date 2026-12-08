@@ -4,7 +4,7 @@ name: Vitrine (teste)
 tagline: Addon de catálogo pt-BR estilo streaming para o Nuvio/Stremio
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-vitrine/icon.png
 category: media
-version: "0.1.0-r1"
+version: "0.1.0-r2"
 port: 8670
 description: >-
   Vitrine monta 1 vez por dia uma tela única em pt-BR estilo streaming (fileiras com nota IMDb,
@@ -20,7 +20,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "Primeira versão, para teste."
+releaseNotes: "Checa a montagem logo após publicar código novo e espera 2 h depois de uma montagem que falhou."
 dependencies: []
 path: "/"
 defaultUsername: ""
