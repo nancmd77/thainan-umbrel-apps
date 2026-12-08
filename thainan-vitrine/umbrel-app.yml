@@ -1,0 +1,27 @@
+manifestVersion: 1
+id: thainan-vitrine
+name: Vitrine (teste)
+tagline: Addon de catálogo pt-BR estilo streaming para o Nuvio/Stremio
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-vitrine/icon.png
+category: media
+version: "0.1.0-r1"
+port: 8670
+description: >-
+  Vitrine monta 1 vez por dia uma tela única em pt-BR estilo streaming (fileiras com nota IMDb,
+  novidades bem avaliadas, hypes, listas da comunidade, trailers pt-BR) e entrega no protocolo
+  Stremio para o Nuvio. Python/FastAPI com SQLite no disco do app; a IA fica em modo fake (sem chaves)
+  nesta versão de teste. Endereço público pelo Cloudflare Tunnel: https://vitrine.thainancaldeira.com.br
+  (porta 8671 na LAN). O código vem de um repositório privado: coloque vitrine.tgz na pasta data do app
+  e ele é publicado em até 10 segundos. Para forçar uma montagem, crie o arquivo "rebuild" na pasta data.
+developer: Thainan Caldeira
+website: https://vitrine.thainancaldeira.com.br
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "Primeira versão, para teste."
+dependencies: []
+path: "/"
+defaultUsername: ""
+defaultPassword: ""

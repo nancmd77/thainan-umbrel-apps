@@ -1,0 +1,100 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-vitrine_web_1
+      APP_PORT: 8671
+      PROXY_AUTH_ADD: "false"
+  web:
+    image: python:3.12-slim
+    restart: unless-stopped
+    stop_grace_period: 15s
+    ports:
+      - "8671:8671"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      PORT: "8671"
+      VITRINE_DB: /data/state/vitrine.sqlite
+      PUBLIC_URL: https://vitrine.thainancaldeira.com.br
+      COUNTRY: BR
+      LANGUAGE: pt-BR
+      TZ: America/Sao_Paulo
+      LLM_MODE: fake
+      RUN_SCHEDULER: "0"
+      BUILD_HOUR: "5"
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        # Code: drop vitrine.tgz (git archive of nancmd77/vitrine) into the app's data folder.
+        # Checked every 10 s, unpacked into /data/app, deps installed in /data/venv, server restarts.
+        # Daily build: at start (if none today), then once a day from BUILD_HOUR; "rebuild" file forces one.
+        mkdir -p /data/state /data/releases /data/logs
+        child=""
+        bpid=""
+        deps() {
+          h=$$(md5sum /data/app/requirements.txt 2>/dev/null | cut -c1-32)
+          if [ ! -x /data/venv/bin/python ] || [ "$$h" != "$$(cat /data/venv/.req 2>/dev/null)" ]; then
+            echo "vitrine: installing deps"
+            python -m venv /data/venv && /data/venv/bin/pip install -q --no-cache-dir -r /data/app/requirements.txt tzdata && echo "$$h" > /data/venv/.req
+          fi
+        }
+        deploy() {
+          f=""
+          for x in /data/vitrine*.tgz; do [ -f "$$x" ] && f="$$x"; done
+          [ -n "$$f" ] || return 1
+          rm -rf /data/app.new && mkdir -p /data/app.new
+          if tar -xzf "$$f" -C /data/app.new && [ -f /data/app.new/app/main.py ]; then
+            rm -rf /data/app.old
+            [ -d /data/app ] && mv /data/app /data/app.old
+            mv /data/app.new /data/app
+            mv -f "$$f" /data/releases/current.tgz
+            rm -f /data/vitrine*.tgz
+            echo "vitrine: deployed $$(cat /data/app/VERSION 2>/dev/null)"
+            return 0
+          fi
+          echo "vitrine: bad tarball ignored"
+          mv -f "$$f" /data/releases/rejected.tgz
+          return 1
+        }
+        run() {
+          if [ -f /data/app/app/main.py ]; then
+            deps
+            cd /data/app && /data/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8671 --proxy-headers --forwarded-allow-ips '*' &
+            child=$$!
+          else
+            echo "vitrine: waiting for code (put vitrine.tgz in the app data folder)"
+          fi
+        }
+        stop() { [ -n "$$child" ] && kill -TERM "$$child" 2>/dev/null && wait "$$child"; child=""; }
+        build_due() {
+          [ -f /data/app/app/build.py ] || return 1
+          [ -f /data/rebuild ] && return 0
+          [ "$$(cat /data/state/last_build_day 2>/dev/null)" = "$$(date +%F)" ] && return 1
+          [ ! -f /data/state/last_build_day ] && return 0
+          [ "$$(date +%H)" -ge "$$BUILD_HOUR" ]
+        }
+        build() {
+          rm -f /data/rebuild
+          d=$$(date +%F)
+          echo "vitrine: build started $$(date)"
+          ( cd /data/app && /data/venv/bin/python -m app.build > /data/logs/build-$$d.log 2>&1; rc=$$?
+            tail -n 120 /data/logs/build-$$d.log
+            [ $$rc -eq 0 ] && echo "$$d" > /data/state/last_build_day
+            echo "vitrine: build finished rc=$$rc $$(date)" ) &
+          bpid=$$!
+        }
+        trap 'stop; exit 0' TERM INT
+        deploy || true
+        run
+        n=0
+        while true; do
+          sleep 10 & wait $$!
+          if deploy; then stop; run; fi
+          if [ -n "$$child" ] && ! kill -0 "$$child" 2>/dev/null; then echo "vitrine: server exited, restarting"; child=""; sleep 3; run; fi
+          n=$$((n+1))
+          if [ -n "$$bpid" ] && ! kill -0 "$$bpid" 2>/dev/null; then bpid=""; fi
+          if [ -z "$$bpid" ] && { [ -f /data/rebuild ] || [ $$((n % 60)) -eq 1 ]; } && build_due; then build; fi
+        done
