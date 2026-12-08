@@ -1,0 +1,27 @@
+manifestVersion: 1
+id: thainan-papaga
+name: Papaga (teste)
+tagline: Addon de legendas do Stremio que ajusta o tempo ouvindo o áudio
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-papaga/icon.png
+category: media
+version: "0.2.0-r1"
+port: 8662
+description: >-
+  Papaga é um addon de legendas para o Stremio: busca legendas no OpenSubtitles, SubDL, SubSource e
+  Stremio Community Subtitles e ajusta o tempo ouvindo trechos curtos do áudio. Aqui roda o mesmo
+  código do Cloudflare Worker em Node 22 (server/node.mjs), com a biblioteca da comunidade em SQLite
+  e os SRT no disco do app. Cada pessoa usa as próprias chaves na página /configure. Endereço público
+  pelo Cloudflare Tunnel: https://papaga.thainancaldeira.com.br (porta 8663 na LAN). O código vem de um
+  repositório privado: coloque papaga.tgz na pasta data do app e ele é publicado em até 10 segundos.
+developer: Thainan Caldeira
+website: https://papaga.thainancaldeira.com.br
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "Primeira versão, para teste."
+dependencies: []
+path: "/configure"
+defaultUsername: ""
+defaultPassword: ""

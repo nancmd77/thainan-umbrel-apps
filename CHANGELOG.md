@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-papaga
+
+### 0.2.0-r1 — 2026-12-08
+
+- Tag: `thainan-papaga-v0.2.0-r1`.
+- O que mudou: app novo, para teste. Papaga (addon de legendas do Stremio, repositório privado nancmd77/papaga) em Node 22 com `server/node.mjs`: biblioteca da comunidade em SQLite e SRT em `data/state`. Porta 8663 na LAN (Cloudflare Tunnel → https://papaga.thainancaldeira.com.br), 8662 pelo Umbrel. O código chega como `papaga.tgz` na pasta `data` do app e é publicado em até 10 s. Segredo dos links derivado do APP_SEED.
+- Como desfazer: desinstalar o app.
+
 ## thainan-orca
 
 ### 1.4.272-r2 — 2026-11-23
