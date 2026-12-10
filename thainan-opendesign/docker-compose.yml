@@ -23,7 +23,7 @@ services:
     volumes:
       - ${APP_DATA_DIR}/tools:/tools
   web:
-    image: ghcr.io/nexu-io/od:latest@sha256:a48580a54fde3acbdd28808ecf85435dfaf4fcb8d1fe5872d2ded4adfd47f623
+    image: ghcr.io/nexu-io/od:latest@sha256:796b5db7ccddddb3021498e9f2ae4f0532f3890f16e8ca3e0bcc1873b76cc959
     user: "0:0"
     restart: on-failure
     depends_on:
