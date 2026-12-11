@@ -4,7 +4,7 @@ name: Hindsight
 tagline: Agent memory API with control-plane UI
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-hindsight/icon.png
 category: AI
-version: "1.0.9"
+version: "1.0.10"
 port: 9999
 description: >-
   Hindsight is a self-hosted agent memory system (API on 8888, UI on 9999).
@@ -20,7 +20,7 @@ repo: https://github.com/vectorize-io/hindsight
 support: https://github.com/vectorize-io/hindsight/issues
 gallery: []
 releaseNotes: >-
-  Nova imagem latest publicada pelo projeto (sha256:b664c5365079). (2026-12-03)
+  Nova imagem latest publicada pelo projeto (sha256:ca6b4698ea4c). (2026-12-11)
 dependencies: []
 path: ""
 defaultUsername: ""
