@@ -6,7 +6,7 @@ services:
       APP_PORT: 3000
       PROXY_AUTH_ADD: "false"
   web:
-    image: ghcr.io/pigontech/inkvoice:latest@sha256:196488388570a2ab19631fab27c581709f44cad706becb705f9acc1e8cf60f33
+    image: ghcr.io/pigontech/inkvoice:latest@sha256:17f2cc04d21e861389eddeab5f4020b4397ea8fd58b626d4f4953eeae3d2d9a5
     restart: on-failure
     environment:
       JWT_SECRET: "${APP_THAINAN_INKVOICE_JWT_SECRET}"
