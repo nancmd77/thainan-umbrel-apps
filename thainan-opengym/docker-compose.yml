@@ -19,7 +19,7 @@ services:
           cp /tmp/ds/images/*.jpg /out/img/ && cp /tmp/ds/videos/*.gif /out/gif/
         fi
   api:
-    image: ghcr.io/duartesantos8/opengym-api:latest@sha256:1913df42d97a3187a02281359b4b8b4835c844ea0f6665cb17cca07e74ec7f00
+    image: ghcr.io/duartesantos8/opengym-api:latest@sha256:8f66d869af24b6c41cdb847f4ade24a42eae0d415389a6e2a51e9899fd2f4056
     restart: on-failure
     environment:
       PORT: "3000"
