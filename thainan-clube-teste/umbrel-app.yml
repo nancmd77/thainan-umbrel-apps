@@ -4,7 +4,7 @@ name: Clube (teste)
 tagline: Servidor de teste do clube (Supabase self-hosted + backend Node), fechado com senha
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-papaga/icon.png
 category: developer
-version: "0.1.0"
+version: "0.1.1"
 port: 8692
 description: >-
   Servidor de TESTE do clube (repositório privado nancmd77/pagina-bio): Postgres, Auth, PostgREST, Realtime,
@@ -19,7 +19,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "Primeira versão: o teste do clube saindo do Google Cloud para o Nonve."
+releaseNotes: "cfg extraído por cima, sem recriar as pastas montadas pelo nginx (evita 502 até reiniciar)."
 dependencies: []
 path: "/login"
 defaultUsername: ""

@@ -1,7 +1,7 @@
 version: "3.7"
 # Clube (teste fechado) - pagina-bio / Roost em Supabase self-hosted.
 # Nada se compila aqui: front (dist), backend (dist + node_modules) e o binário do MinIO chegam prontos
-# em pacotes na pasta data/incoming do app e o serviço init só extrai. Segredos ficam em data/cfg/env
+# em pacotes na pasta data/incoming do app e o serviço init só extrai (cfg por cima, sem apagar as pastas montadas). Segredos ficam em data/cfg/env
 # (fora deste repositório). O banco nunca é inicializado do zero aqui: sem PG_VERSION o db espera.
 # Nomes completos dos containers (thainan-clube-teste_<svc>_1) porque a rede é compartilhada com os outros apps.
 services:
@@ -25,7 +25,7 @@ services:
         for f in *; do
           [ -f "$$f" ] || continue
           case "$$f" in
-            cfg*.tgz)      tar tzf "$$f" >/dev/null && find /data/cfg -mindepth 1 -delete && tar xzf "$$f" -C /data/cfg ;;
+            cfg*.tgz)      tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
             minio-bin*.gz) gunzip -c "$$f" > /data/bin/minio.new && chmod 755 /data/bin/minio.new && mv /data/bin/minio.new /data/bin/minio ;;
