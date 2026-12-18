@@ -1,0 +1,207 @@
+version: "3.7"
+# Clube (teste fechado) - pagina-bio / Roost em Supabase self-hosted.
+# Nada se compila aqui: front (dist), backend (dist + node_modules) e o binário do MinIO chegam prontos
+# em pacotes na pasta data/incoming do app e o serviço init só extrai. Segredos ficam em data/cfg/env
+# (fora deste repositório). O banco nunca é inicializado do zero aqui: sem PG_VERSION o db espera.
+# Nomes completos dos containers (thainan-clube-teste_<svc>_1) porque a rede é compartilhada com os outros apps.
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-clube-teste_proxy_1
+      APP_PORT: 80
+
+  init:
+    image: alpine:3.23
+    restart: "no"
+    mem_limit: 128m
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio
+        cd /data/incoming
+        for f in *; do
+          [ -f "$$f" ] || continue
+          case "$$f" in
+            cfg*.tgz)      tar tzf "$$f" >/dev/null && find /data/cfg -mindepth 1 -delete && tar xzf "$$f" -C /data/cfg ;;
+            front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
+            backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
+            minio-bin*.gz) gunzip -c "$$f" > /data/bin/minio.new && chmod 755 /data/bin/minio.new && mv /data/bin/minio.new /data/bin/minio ;;
+            db-data*.tgz)  if [ -f /data/db/PG_VERSION ]; then echo "init: banco já existe, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/db; fi ;;
+            minio-data*.tgz) if [ -d /data/minio/.minio.sys ]; then echo "init: minio já tem dados, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/minio; fi ;;
+            *) echo "init: $$f desconhecido"; continue ;;
+          esac
+          mv -f "$$f" /data/done/ && echo "init: $$f aplicado"
+        done
+        chown 105:106 /data/db && chmod 700 /data/db
+        ls /data/cfg/env >/dev/null 2>&1 && chmod -R a+rX /data/cfg || true
+        echo "init: ok"
+
+  db:
+    image: supabase/postgres:15.8.1.060
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 768m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data/db:/var/lib/postgresql/data
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        if [ ! -f /var/lib/postgresql/data/PG_VERSION ] || [ ! -f /cfg/env/db.env ]; then echo "clube: sem banco ou sem cfg, esperando"; sleep 60; exit 1; fi
+        set -a; . /cfg/env/db.env; set +a
+        exec docker-entrypoint.sh postgres -D /etc/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  auth:
+    image: supabase/gotrue:v2.172.1
+    restart: unless-stopped
+    mem_limit: 160m
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/auth.env; set +a; exec auth"]
+
+  rest:
+    image: postgrest/postgrest:v12.2.11
+    restart: unless-stopped
+    mem_limit: 160m
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    command: ["/bin/postgrest", "/cfg/env/postgrest.conf"]
+
+  realtime:
+    image: supabase/realtime:v2.34.47
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["/usr/bin/tini", "-s", "-g", "--", "sh", "-c", "set -a; . /cfg/env/realtime.env; set +a; exec /app/run.sh /app/bin/server"]
+
+  minio:
+    image: alpine:3.23
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data/minio:/data
+      - ${APP_DATA_DIR}/data/bin:/opt/bin:ro
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/minio.env; set +a; exec /opt/bin/minio server /data --console-address :9001"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  storage:
+    image: supabase/storage-api:v1.22.13
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/storage.env; set +a; exec docker-entrypoint.sh node dist/start/server.js"]
+
+  kong:
+    image: kong:2.8.1
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      auth:
+        condition: service_started
+      rest:
+        condition: service_started
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /cfg/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_DNS_VALID_TTL: 10
+      KONG_DNS_STALE_TTL: 30
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
+      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
+      KONG_NGINX_WORKER_PROCESSES: "1"
+
+  backend:
+    image: node:22-alpine
+    restart: unless-stopped
+    mem_limit: 384m
+    user: "1000:1000"
+    working_dir: /app
+    depends_on:
+      db:
+        condition: service_healthy
+      kong:
+        condition: service_started
+    volumes:
+      - ${APP_DATA_DIR}/data/backend:/app
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; exec node dist/index.js"]
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  frontend:
+    image: nginx:alpine
+    restart: unless-stopped
+    mem_limit: 48m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data/front:/usr/share/nginx/html:ro
+      - ${APP_DATA_DIR}/data/cfg/nginx-front:/etc/nginx/conf.d:ro
+
+  proxy:
+    image: nginx:alpine
+    restart: unless-stopped
+    mem_limit: 48m
+    depends_on:
+      - frontend
+      - backend
+      - kong
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg/nginx-proxy:/etc/nginx/conf.d:ro
+
+  # portão com senha (basic auth + noindex) na porta 8693 da LAN, para o Cloudflare Tunnel.
+  portao:
+    image: nginx:alpine
+    restart: unless-stopped
+    mem_limit: 48m
+    ports:
+      - "8693:8693"
+    depends_on:
+      - proxy
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg/nginx-portao:/etc/nginx/conf.d:ro

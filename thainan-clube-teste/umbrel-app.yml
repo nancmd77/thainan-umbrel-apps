@@ -1,0 +1,26 @@
+manifestVersion: 1
+id: thainan-clube-teste
+name: Clube (teste)
+tagline: Servidor de teste do clube (Supabase self-hosted + backend Node), fechado com senha
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-papaga/icon.png
+category: developer
+version: "0.1.0"
+port: 8692
+description: >-
+  Servidor de TESTE do clube (repositório privado nancmd77/pagina-bio): Postgres, Auth, PostgREST, Realtime,
+  Storage, Kong e MinIO do Supabase self-hosted, mais o backend Node e o front já montados. Nada é compilado
+  no Umbrel: os pacotes prontos entram na pasta data/incoming do app e o serviço init só extrai. Segredos ficam
+  em data/cfg (fora deste repositório). Público só por https://clube-teste.thainancaldeira.com.br pelo
+  Cloudflare Tunnel, atrás de um portão com senha (porta 8693 na LAN) e com noindex.
+developer: Thainan Caldeira
+website: https://clube-teste.thainancaldeira.com.br
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "Primeira versão: o teste do clube saindo do Google Cloud para o Nonve."
+dependencies: []
+path: "/login"
+defaultUsername: ""
+defaultPassword: ""
