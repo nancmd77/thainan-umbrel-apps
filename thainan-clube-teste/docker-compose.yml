@@ -110,6 +110,11 @@ services:
       - ${APP_DATA_DIR}/data/bin:/opt/bin:ro
       - ${APP_DATA_DIR}/data/cfg:/cfg:ro
     entrypoint: ["sh", "-c", "set -a; . /cfg/env/minio.env; set +a; exec /opt/bin/minio server /data --console-address :9001"]
+    # MinIO recusa hostname com "_" (Invalid Request: invalid hostname); o alias sem "_" resolve (mesmo conserto do thainan-langfuse).
+    networks:
+      default:
+        aliases:
+          - thainan-clube-teste-minio
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/minio/health/live"]
       interval: 10s
@@ -169,7 +174,8 @@ services:
       - ${APP_DATA_DIR}/data/cfg:/cfg:ro
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; exec node dist/index.js"]
+    # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
