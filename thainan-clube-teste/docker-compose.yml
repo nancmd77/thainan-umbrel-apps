@@ -2,6 +2,8 @@ version: "3.7"
 # Clube (teste fechado) - pagina-bio / Roost em Supabase self-hosted.
 # Nada se compila aqui: front (dist), backend (dist + node_modules) e o binário do MinIO chegam prontos
 # em pacotes na pasta data/incoming do app e o serviço init só extrai (cfg por cima, sem apagar as pastas montadas). Segredos ficam em data/cfg/env
+# Backup do banco: o próprio backend (POST /api/backup/automated -> pg_dump15 -> gzip -> MinIO roost-backups, guarda os 30 últimos);
+# o pg_dump 15 vem pronto no pacote pgdump15*.tgz (musl e libs próprias, em data/pgdump15) e o serviço backup chama a rota 1x por dia.
 # (fora deste repositório). O banco nunca é inicializado do zero aqui: sem PG_VERSION o db espera.
 # Nomes completos dos containers (thainan-clube-teste_<svc>_1) porque a rede é compartilhada com os outros apps.
 services:
@@ -20,7 +22,7 @@ services:
     command:
       - |
         set -e
-        mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio
+        mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -28,6 +30,7 @@ services:
             cfg*.tgz)      tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
+            pgdump15*.tgz) tar tzf "$$f" >/dev/null && rm -rf /data/pgdump15.new && mkdir /data/pgdump15.new && tar xzf "$$f" --no-same-owner -C /data/pgdump15.new && chmod -R a+rX /data/pgdump15.new && rm -rf /data/pgdump15 && mv /data/pgdump15.new /data/pgdump15 ;;
             minio-bin*.gz) gunzip -c "$$f" > /data/bin/minio.new && chmod 755 /data/bin/minio.new && mv /data/bin/minio.new /data/bin/minio ;;
             db-data*.tgz)  if [ -f /data/db/PG_VERSION ]; then echo "init: banco já existe, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/db; fi ;;
             minio-data*.tgz) if [ -d /data/minio/.minio.sys ]; then echo "init: minio já tem dados, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/minio; fi ;;
@@ -164,13 +167,48 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/backend:/app
       - ${APP_DATA_DIR}/data/cfg:/cfg:ro
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; exec node dist/index.js"]
+      - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
+    # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  # agenda do backup: 1x por dia às 06:30 UTC (03:30 em São Paulo) faz POST /api/backup/automated no backend
+  # com o BACKUP_SECRET_TOKEN do backend.env (lido na hora, nunca impresso). Se falhar, tenta de novo 1x depois de 15 min.
+  # Quem faz o dump, o envio pro MinIO e a retenção (30) é o backend; a lista aparece no admin (/api/backup/list).
+  backup:
+    image: alpine:3.23
+    restart: unless-stopped
+    mem_limit: 16m
+    depends_on:
+      backend:
+        condition: service_started
+    volumes:
+      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+    environment:
+      BACKUP_HORA_UTC: "06:30"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        roda() {
+          tok=$$(set -a; . /cfg/env/backend.env >/dev/null 2>&1; printf %s "$$BACKUP_SECRET_TOKEN")
+          [ -n "$$tok" ] || { echo "backup: sem BACKUP_SECRET_TOKEN no backend.env"; return 1; }
+          wget -q -O - -T 900 --header "x-backup-token: $$tok" --post-data "" \
+            http://thainan-clube-teste_backend_1:3001/api/backup/automated 2>&1
+        }
+        while :; do
+          agora=$$(date -u +%s)
+          alvo=$$(date -u -d "$$(date -u +%Y-%m-%d) $$BACKUP_HORA_UTC:00" +%s)
+          [ "$$alvo" -gt "$$agora" ] || alvo=$$((alvo + 86400))
+          echo "backup: próximo em $$(date -u -d @$$alvo '+%Y-%m-%d %H:%M') UTC"
+          sleep $$((alvo - agora))
+          echo "backup: $$(date -u '+%Y-%m-%d %H:%M') UTC, chamando o backend"
+          if roda; then echo; echo "backup: ok"; else echo; echo "backup: falhou, nova tentativa em 15 min"; sleep 900; roda && echo && echo "backup: ok na 2a tentativa" || { echo; echo "backup: falhou de novo (ver log do backend)"; }; fi
+        done
 
   frontend:
     image: nginx:alpine
