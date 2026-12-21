@@ -4,10 +4,10 @@ name: Supermemory_PTBR
 tagline: Motor de memória e continual learning para agentes de IA
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-pt/icon.png
 category: AI
-version: "1.0.5"
+version: "1.0.6"
 port: 8616
 description: >-
-  Segunda instancia do Supermemory Local com embeddings multilingues (Gemini Embedding 2 via OpenRouter pelo LiteLLM, 1024 dimensoes) e LLM gemini-4-hydrogen-low pelo CLIProxyAPI. Roda ao lado da instancia original, com dados proprios, para testar e migrar a memoria em portugues.
+  Segunda instancia do Supermemory Local, hoje a memoria principal em portugues. Embeddings multilingues gemini-embedding-2-1024 (Gemini Embedding 2, 1024 dimensoes) pelo LiteLLM do Nonve e LLM gpt-6.2-sol-low-fast pelo CLIProxyAPI, passando pelo llmproxy local (porta 20129), que repara o JSON das respostas.
 developer: supermemory
 website: https://supermemory.ai
 submitter: Thainan Caldeira
@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  Corrige a reescrita de busca ("Query rewrite failed"): o llmproxy agora pede a resposta sem compressão ao CLIProxyAPI nas reescritas e repara o JSON (date_range -> dateRange/hasTemporalQuery). Scripts do app passam a vir da pasta thainan-supermemory-pt/app.
+  Mais folga de memoria nas gravacoes: ingestao com 3 documentos ao mesmo tempo (antes 5) e limite de 1,5 GB acima da base (antes 2 GB). O llmproxy agora tem um vigia que o religa sozinho se ele cair (log em data/llmproxy.log; criar a pasta data/llmproxy-reiniciar forca um religamento). Descricao atualizada com os modelos atuais.
 dependencies: []
 path: ""
 defaultUsername: ""

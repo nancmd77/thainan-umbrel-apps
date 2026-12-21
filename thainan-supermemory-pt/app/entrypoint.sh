@@ -60,10 +60,63 @@ export TARGET_BASE_URL="${TARGET_BASE_URL:-http://192.168.18.171:20128}"
 export SUPERMEMORY_KEY_FILE="$DATA_DIR/local_key"
 export RIVET__PEGBOARD__ENVOY_LOST_THRESHOLD="${RIVET__PEGBOARD__ENVOY_LOST_THRESHOLD:-300000}"
 
-# 4. Inicia llmproxy em background
-echo "[entrypoint] Iniciando llmproxy (porta 20129)..."
-python3 -u "$APP_DIR/llmproxy.py" >> "$DATA_DIR/llmproxy.log" 2>&1 &
+# 4. Inicia llmproxy em background, com vigia que o religa se ele morrer.
+#    O vigia so cuida do llmproxy: nao toca no supermemory-server.
+#    Pausa de 3 s entre tentativas; se ele cair em menos de 30 s, a pausa dobra (ate 60 s).
+#    Para testar/forcar um religamento: criar a pasta $DATA_DIR/llmproxy-reiniciar
+#    (o vigia apaga a pasta e mata o llmproxy; o laco o sobe de novo).
+LLMPROXY_LOG="$DATA_DIR/llmproxy.log"
+LLMPROXY_PIDFILE="${LLMPROXY_PIDFILE:-/tmp/llmproxy.pid}"
+LLMPROXY_TRIGGER="${LLMPROXY_TRIGGER:-$DATA_DIR/llmproxy-reiniciar}"
+LLMPROXY_MIN_PAUSE="${LLMPROXY_MIN_PAUSE:-3}"
+LLMPROXY_MAX_PAUSE="${LLMPROXY_MAX_PAUSE:-60}"
+LLMPROXY_POLL="${LLMPROXY_POLL:-5}"
+
+llmproxy_watch() {
+    local child="" rc started pause="$LLMPROXY_MIN_PAUSE" ran wait_for
+    trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; rm -f "$LLMPROXY_PIDFILE"; exit 0' TERM INT
+    while true; do
+        started=$(date +%s)
+        python3 -u "$APP_DIR/llmproxy.py" >> "$LLMPROXY_LOG" 2>&1 &
+        child=$!
+        echo "$child" > "$LLMPROXY_PIDFILE"
+        rc=0
+        wait "$child" || rc=$?
+        ran=$(( $(date +%s) - started ))
+        # Rodou bem (>= 30 s): volta a pausa minima. Quedas seguidas e rapidas: pausa dobra.
+        [ "$ran" -ge 30 ] && pause="$LLMPROXY_MIN_PAUSE"
+        wait_for="$pause"
+        if [ "$ran" -lt 30 ]; then
+            pause=$(( pause * 2 )); [ "$pause" -gt "$LLMPROXY_MAX_PAUSE" ] && pause="$LLMPROXY_MAX_PAUSE"
+        fi
+        msg="[llmproxy-vigia] $(date -u +%Y-%m-%dT%H:%M:%SZ) llmproxy saiu (codigo $rc, rodou ${ran}s); religando em ${wait_for}s"
+        echo "$msg" >> "$LLMPROXY_LOG"
+        echo "$msg"
+        sleep "$wait_for" & wait $! || true
+    done
+}
+
+llmproxy_trigger_poll() {
+    trap 'exit 0' TERM INT
+    while true; do
+        if [ -d "$LLMPROXY_TRIGGER" ]; then
+            rmdir "$LLMPROXY_TRIGGER" 2>/dev/null || rm -rf "$LLMPROXY_TRIGGER" 2>/dev/null || true
+            if [ -s "$LLMPROXY_PIDFILE" ]; then
+                pid=$(cat "$LLMPROXY_PIDFILE" 2>/dev/null || true)
+                msg="[llmproxy-vigia] $(date -u +%Y-%m-%dT%H:%M:%SZ) pedido de religamento ($LLMPROXY_TRIGGER): matando llmproxy pid $pid"
+                echo "$msg" >> "$LLMPROXY_LOG"; echo "$msg"
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+        sleep "$LLMPROXY_POLL" & wait $! || true
+    done
+}
+
+echo "[entrypoint] Iniciando llmproxy (porta 20129) com vigia: religa sozinho se ele cair (log em $LLMPROXY_LOG)."
+llmproxy_watch &
 PROXY_PID=$!
+llmproxy_trigger_poll &
+POLL_PID=$!
 
 # Aguarda llmproxy responder
 for i in $(seq 1 15); do
@@ -86,6 +139,9 @@ cleanup() {
     fi
     if [ -n "${PROXY_PID:-}" ]; then
         kill -TERM "$PROXY_PID" 2>/dev/null || true
+    fi
+    if [ -n "${POLL_PID:-}" ]; then
+        kill -TERM "$POLL_PID" 2>/dev/null || true
     fi
     if [ -n "${FILTER_PID:-}" ]; then
         kill -TERM "$FILTER_PID" 2>/dev/null || true
