@@ -30,8 +30,49 @@ services:
       - |
         # Code: drop vitrine.tgz (git archive of nancmd77/vitrine) into the app's data folder.
         # Checked every 10 s, unpacked into /data/app, deps installed in /data/venv, server restarts.
-        # Daily build: at start (if none today), then once a day from BUILD_HOUR; "rebuild" file forces one; after a failed build waits 2 h.
+        # Daily build: this loop is the ONLY scheduler (RUN_SCHEDULER stays 0, builds run in their own process and survive deploys).
+        # Every minute it asks the app's own schedule (should_build in app/main.py: from BUILD_HOUR, retries 15 min, 1 h, 3 h, then every 3 h
+        # until the day turns). "rebuild" file forces one. Safety floor: 15 min after a build process that exited with error.
+        # Code without that schedule falls back to the old rule (once a day, 2 h after a failure).
         mkdir -p /data/state /data/releases /data/logs
+        cat > /data/state/due.py <<'PY'
+        # Asks the app's own schedule (should_build in app/main.py) whether a build is due now.
+        # exit 0 = due, 1 = not due (or DB busy: asked again in 1 min), 3 = app has no schedule (use the old rule)
+        import ast, datetime as dt, json, os, sqlite3, sys
+        from zoneinfo import ZoneInfo
+        try:
+            tree = ast.parse(open("/data/app/app/main.py").read())
+            fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_retry_today", "should_build")]
+            if len(fns) != 2:
+                sys.exit(3)
+            ns = {"dt": dt}
+            exec(compile(ast.Module(body=fns, type_ignores=[]), "app/main.py", "exec"), ns)
+        except SystemExit:
+            raise
+        except Exception as e:
+            print("vitrine: schedule check unreadable:", e)
+            sys.exit(3)
+        db = os.environ.get("VITRINE_DB", "/data/state/vitrine.sqlite")
+        state, day = {}, None
+        try:
+            if os.path.exists(db):
+                con = sqlite3.connect(db, timeout=5)
+                con.execute("PRAGMA query_only=1")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE name='kv'").fetchone():
+                    r = con.execute("SELECT value FROM kv WHERE key='build_state'").fetchone()
+                    state = json.loads(r[0]) if r else {}
+                if con.execute("SELECT 1 FROM sqlite_master WHERE name='rows'").fetchone():
+                    day = con.execute("SELECT MAX(day) FROM rows").fetchone()[0]
+                con.close()
+            now = dt.datetime.now(ZoneInfo(os.environ.get("TZ", "America/Sao_Paulo")))
+            due = ns["should_build"](now, int(os.environ.get("BUILD_HOUR", "5")), state, day)
+        except Exception as e:
+            print("vitrine: schedule check failed:", e)
+            sys.exit(1)
+        if due:
+            print("vitrine: build due by app schedule (failures=%s next_retry=%s)" % (state.get("failures"), state.get("next_retry")))
+        sys.exit(0 if due else 1)
+        PY
         child=""
         bpid=""
         deps() {
@@ -73,6 +114,12 @@ services:
           [ -f /data/app/app/build.py ] || return 1
           [ -f /data/rebuild ] && return 0
           f=$$(cat /data/state/last_build_fail 2>/dev/null || echo 0)
+          [ $$(( $$(date +%s) - f )) -lt 900 ] && return 1
+          [ -x /data/venv/bin/python ] || return 1
+          /data/venv/bin/python /data/state/due.py
+          r=$$?
+          [ $$r -eq 0 ] && return 0
+          [ $$r -ne 3 ] && return 1
           [ $$(( $$(date +%s) - f )) -lt 7200 ] && return 1
           [ "$$(cat /data/state/last_build_day 2>/dev/null)" = "$$(date +%F)" ] && return 1
           [ ! -f /data/state/last_build_day ] && return 0
@@ -98,5 +145,5 @@ services:
           if [ -n "$$child" ] && ! kill -0 "$$child" 2>/dev/null; then echo "vitrine: server exited, restarting"; child=""; sleep 3; run; fi
           n=$$((n+1))
           if [ -n "$$bpid" ] && ! kill -0 "$$bpid" 2>/dev/null; then bpid=""; fi
-          if [ -z "$$bpid" ] && { [ -f /data/rebuild ] || [ $$((n % 60)) -eq 1 ]; } && build_due; then build; fi
+          if [ -z "$$bpid" ] && { [ -f /data/rebuild ] || [ $$((n % 6)) -eq 1 ]; } && build_due; then build; fi
         done
