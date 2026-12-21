@@ -4,7 +4,7 @@ name: Supermemory_PTBR
 tagline: Motor de memória e continual learning para agentes de IA
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-pt/icon.png
 category: AI
-version: "1.0.4"
+version: "1.0.5"
 port: 8616
 description: >-
   Segunda instancia do Supermemory Local com embeddings multilingues (Gemini Embedding 2 via OpenRouter pelo LiteLLM, 1024 dimensoes) e LLM gemini-4-hydrogen-low pelo CLIProxyAPI. Roda ao lado da instancia original, com dados proprios, para testar e migrar a memoria em portugues.
@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  IA das memórias trocada para gpt-6.2-sol low fast (antes gpt-6-luna-fast). Embeddings sem mudança.
+  Corrige a reescrita de busca ("Query rewrite failed"): o llmproxy agora pede a resposta sem compressão ao CLIProxyAPI nas reescritas e repara o JSON (date_range -> dateRange/hasTemporalQuery). Scripts do app passam a vir da pasta thainan-supermemory-pt/app.
 dependencies: []
 path: ""
 defaultUsername: ""

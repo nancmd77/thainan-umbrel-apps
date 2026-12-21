@@ -22,7 +22,7 @@ services:
       # Copia a chave sm_ pro app tailscale (o Hark le por la), igual ao padrao da instancia original.
       - ${APP_DATA_DIR}/../tailscale/data:/ts
     environment:
-      REF: thainan-supermemory-v1.0.7
+      REF: thainan-supermemory-pt-v1.0.5
       DATA_DIR: /data
       APP_DIR: /data/app
       SUPERMEMORY_DATA_DIR: /data
@@ -59,7 +59,7 @@ services:
         import os, urllib.request, shutil
 
         ref = os.environ.get('REF', 'main')
-        base_url = f'https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/{ref}/thainan-supermemory/app/'
+        base_url = f'https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/{ref}/thainan-supermemory-pt/app/'
         files = ['llmproxy.py', 'filter_stream.py', 'download_supermemory.py', 'read_key.sh', 'entrypoint.sh']
         for f in files:
             dst = os.path.join('/data/app', f)
