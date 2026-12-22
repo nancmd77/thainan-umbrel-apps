@@ -5,7 +5,10 @@ import os
 import secrets
 import tempfile
 import time
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
+from pathlib import Path
+from threading import Barrier
 import unittest
 from unittest import mock
 
@@ -76,7 +79,9 @@ class T(unittest.TestCase):
                        "karakeep_url": "http://kk", "karakeep_key": "KK-KEY-9999", "notebook_url": "http://nb",
                        "webhook_token": "tok-secreto", "kk_on": "1"})  # testes antigos: modo com Karakeep
         self.fake = Fake()
-        main.req = self.fake
+        req = mock.patch.object(main, "req", self.fake)
+        req.start()
+        self.addCleanup(req.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -140,6 +145,106 @@ class T(unittest.TestCase):
         main.cfg_save({"webhook_token": ""})
         self.assertEqual(main.handle_webhook(ok, body())[0], 503)
 
+    def test_webhook_e_lista_rejeitam_url_sem_http(self):
+        for url in ("ftp://example.com/antigo", "https:///sem-host", "https://[", 123):
+            with self.subTest(url=url):
+                body = json.dumps({"operation": "created", "url": url, "bookmarkId": "b9"})
+                self.assertEqual(main.handle_webhook({"Authorization": "Bearer tok-secreto"}, body)[0], 400)
+        self.assertFalse(main.q("SELECT id FROM jobs"))
+        main.add_job("https://example.com/antigo")
+        main.q("UPDATE jobs SET orig=? WHERE id=1", ("ftp://example.com/antigo",))
+        pagina = main.queue_page()
+        self.assertIn("ftp://example.com/antigo", pagina)
+        self.assertNotIn('href="ftp://example.com/antigo"', pagina)
+
+    def test_worker_sobrevive_a_remocao_e_excecao(self):
+        for jid in range(1, 4):
+            main.add_job(f"https://example.com/{jid}")
+        run = main.run
+
+        def rodar(jid):
+            self.assertEqual(main.job(jid)["status"], "rodando")
+            if jid == 1:
+                main.q("DELETE FROM jobs WHERE id=1")
+                run(jid)
+            elif jid == 2:
+                raise RuntimeError("falha inesperada")
+            else:
+                main.q("UPDATE jobs SET status='pronto' WHERE id=3")
+
+        with (mock.patch.object(main, "run", side_effect=rodar) as pedidos,
+              mock.patch.object(main, "mural", side_effect=KeyboardInterrupt),
+              mock.patch.object(main, "log") as log, mock.patch.object(main.time, "sleep")):
+            with self.assertRaises(KeyboardInterrupt):
+                main.worker()
+        self.assertEqual(pedidos.call_args_list, [mock.call(1), mock.call(2), mock.call(3)])
+        log.assert_called_once_with("erro no laço da fila: falha inesperada")
+        self.assertEqual(main.job(3)["status"], "pronto")
+
+    def test_health_verifica_thread(self):
+        handler = object.__new__(main.H)
+        handler.path, handler.send = "/health", mock.Mock()
+        thread = mock.Mock()
+        for viva, codigo, msg in ((True, 200, "ok: fila ativa"), (False, 503, "fila inativa")):
+            thread.is_alive.return_value = viva
+            with mock.patch.object(main, "WORKER_THREAD", thread):
+                handler.do_GET()
+            handler.send.assert_called_with(codigo, msg, "text/plain")
+
+    def test_ignorado_limpa_so_temporarios_do_job(self):
+        main.add_job("https://example.com/1")
+        tmp = Path(main.DATA) / "tmp"
+        for nome in ("1.mp3", "10.mp3", "100.mp3", "10_quadros"):
+            (tmp / nome).touch()
+        (tmp / "1_quadros").mkdir()
+        with mock.patch.dict(main.STEP_FN, tipo=mock.Mock(side_effect=main.Ignorado("ignorado"))):
+            main.run(1)
+        self.assertEqual(main.job(1)["status"], "ignorado")
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), ["10.mp3", "100.mp3", "10_quadros"])
+
+    def test_cfg_save_concorrente_e_temporarios_unicos(self):
+        chaves = ("decider_modelos", "model", "ig_codigo", "sb_url")
+        barreira = Barrier(len(chaves))
+        cfg = main.cfg
+
+        def ler():
+            c = cfg()
+            time.sleep(0.01)  # aumenta a janela para duas gravações lerem a mesma versão sem a trava
+            return c
+
+        def salvar(k):
+            barreira.wait(timeout=5)
+            main.cfg_save({k: "valor-" + k})
+
+        with (mock.patch.object(main, "cfg", ler), mock.patch.object(main.os, "replace", wraps=os.replace) as replace,
+              ThreadPoolExecutor(max_workers=len(chaves)) as pool):
+            list(pool.map(salvar, chaves))
+        self.assertEqual({k: cfg()[k] for k in chaves}, {k: "valor-" + k for k in chaves})
+        self.assertEqual(len({c.args[0] for c in replace.call_args_list}), len(chaves))
+        self.assertFalse(list(Path(main.DATA).glob("config.json*.tmp")))
+
+    def test_config_campo_decider_e_formulario_em_uma_gravacao(self):
+        self.assertIn('name="decider_modelos" value="jev" aria-describedby="h-decider_modelos"', main.config_page())
+        self.assertIn("separados por vírgula", main.config_page())
+        with mock.patch.object(main, "cfg_save", wraps=main.cfg_save) as salvar:
+            main.save_form({"decider_modelos": ["jev, reserva"], "llm_key": ["chave-de-teste"]})
+        salvar.assert_called_once()
+        self.assertEqual(main.cfg()["decider_modelos"], "jev, reserva")
+        self.assertEqual(main.cfg()["llm_key"], "chave-de-teste")
+
+    def test_fixture_instagram_isola_e_restaura_data(self):
+        main.add_job("https://example.com/sentinela")
+        data = main.DATA
+        fixture = TestIgTodos()
+        try:
+            fixture.setUp()
+            self.assertNotEqual(main.DATA, data)
+            self.assertFalse(main.q("SELECT id FROM jobs"))
+        finally:
+            fixture.doCleanups()
+        self.assertEqual(main.DATA, data)
+        self.assertEqual(main.job(1)["orig"], "https://example.com/sentinela")
+
     def test_polling_so_novos(self):
         calls = []
         feed = {"bookmarks": [
@@ -184,9 +289,43 @@ class T(unittest.TestCase):
         main.add_job("https://www.tiktok.com/@a/video/10")
         main.run(1)
         j = main.job(1)
-        self.assertEqual(j["stage"], "notebook")  # resumo passou; parou só no envio ao Open Notebook
+        self.assertEqual((j["status"], j["stage"], j["error"]), ("pronto", "pronto", ""))
+        self.assertEqual(j["data"]["nb_pendente"], "HTTP 502")
+        self.assertNotIn("nb", j["data"])
+        self.assertIn("Open Notebook pendente: HTTP 502", main.queue_page())
         self.assertEqual(j["data"]["analysis"]["tema"], "Culinária rápida")
         self.assertNotIn("Cadernos", self.fake.prompt)
+
+    def test_notebook_pendente_nao_bloqueia_publicacao(self):
+        main.cfg_save({"kk_on": "0", "notebook_url": "", "sb_url": "http://sb", "sb_token": "SB",
+                       "supermemory_on": "1", "supermemory_key": "chave-de-teste", "sintese_on": "0"})
+        for jid, local in enumerate((True, False), 1):
+            with self.subTest(local=local):
+                main.add_job(f"https://example.com/{jid}")
+                j = main.job(jid)
+                j["data"] = {"kind": "texto", "transcript": "Texto de teste", "analysis": {**ANALISE, "estilo": 2},
+                             "sb": {"capa_orig": True}}
+                main.save(j)
+                sb = mock.Mock()
+                def req(m, u, *args, **kwargs):
+                    if u.endswith("/document"):
+                        return {"status": "ok"}
+                    return self.fake(m, u, *args, **kwargs)
+                destino = os.path.join(self.tmp.name, "selah") if local else ""
+                with (mock.patch.object(main, "SB_LOCAL", destino), mock.patch.object(main, "req", side_effect=req) as rede,
+                      mock.patch.object(main, "sb_meta"),
+                      nullcontext() if local else mock.patch.object(main, "sb_put", sb)):
+                    main.run(jid)
+                j = main.job(jid)
+                self.assertEqual((j["status"], j["error"]), ("pronto", ""))
+                self.assertIn("notebook_url", j["data"]["nb_pendente"])
+                self.assertIn("sm_enviado", j["data"])
+                self.assertEqual(sum(c.args[1].endswith("/document") for c in rede.call_args_list), 1)
+                page = j["data"]["sb"]["page"] + ".md"
+                if local:
+                    self.assertIn("Texto de teste", (Path(destino) / page).read_text())
+                else:
+                    self.assertIn("Texto de teste", next(c.args[2] for c in sb.call_args_list if c.args[1] == page))
 
     # ---------- v1.1: páginas, PDF, texto ----------
     PAGINA = {"type": "link", "url": "https://blog.com/post?id=7&utm_source=x", "title": "Post",
@@ -464,7 +603,7 @@ class T(unittest.TestCase):
         j = self.sb_job({"video": "Reels/videos/1.mp4", "linha": [{"t": "00:01", "img": "Reels/quadros/1/00.jpg", "txt": "x"}]})
         with mock.patch.object(main, "yt_capa", lambda c, u: b"capa-orig"):
             main.step_silverbullet(j, main.cfg())
-        md = self.put["Reels/Dica de foco.md"]
+        md = self.put["Reels/Dica de foco (1).md"]
         self.assertEqual(self.put["Reels/capas/1.jpg"], b"capa-orig")
         self.assertIn('cover: ".fs/Reels/capas/1.jpg"\n', md)  # frontmatter continua .fs/ (MediaGallery)
         self.assertIn('video: ".fs/Reels/videos/1.mp4"\n', md)
@@ -489,7 +628,7 @@ class T(unittest.TestCase):
             main.step_silverbullet(j, main.cfg())
         yt.assert_called_once()
         self.assertEqual(self.fake.n("includeContent=true"), 1)  # caiu pro Karakeep
-        self.assertIn('<img src=".fs/Reels/capas/1.jpg"', self.put["Reels/Dica de foco.md"])
+        self.assertIn('<img src=".fs/Reels/capas/1.jpg"', self.put["Reels/Dica de foco (1).md"])
         self.assertEqual(j["data"]["sb"]["capa"], "Reels/capas/1.jpg")
 
     def test_yt_capa_maior_thumbnail_em_jpeg(self):
@@ -908,14 +1047,16 @@ class TDecider(unittest.TestCase):
     def test_ordem_e_reserva(self):
         vistos = []
         def fake(m, u, h=None, b=None, timeout=60, raw=False):
+            self.assertEqual((m, u), ("POST", "http://router/v1/systemone"))
             vistos.append(b["model"])
-            if "pplx" in b["model"]:
+            if b["model"] == "primeiro":
                 raise RuntimeError("HTTP 503")
-            assert u == "http://router/v1/systemone"
-            return {"model": "typesafe/jev", "answers": {"q": {"type": "noul", "noul": 0.9}}}
+            return {"answers": {"q": {"type": "noul", "noul": 0.9}}}
         with mock.patch.object(main, "req", fake):
             self.assertTrue(main.decider_sim(self.C, "t", {}, "?", "s", "n"))
-        self.assertEqual(vistos, list(main.DECIDER_MODELOS[:2]))
+            c = {**self.C, "decider_modelos": "primeiro, , reserva , terceiro"}
+            self.assertTrue(main.decider_sim(c, "t", {}, "?", "s", "n"))
+        self.assertEqual(vistos, ["jev", "primeiro", "reserva"])
 
     def test_incerto_e_fora_do_ar(self):
         with mock.patch.object(main, "req", return_value={"answers": {"q": {"noul": 0.7}}}):
@@ -936,8 +1077,12 @@ class TDecider(unittest.TestCase):
 
 class TestIgTodos(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = mock.patch.object(main, "DATA", tmp.name)
+        data.start()
+        self.addCleanup(data.stop)
         main.init()
-        main.q("DELETE FROM jobs"); main.q("DELETE FROM seen"); main.q("DELETE FROM removidos"); main.q("DELETE FROM kv WHERE k LIKE 'col:%'")
         main.cfg_save({"ig_user": "@nan", "ig_pass": "SENHA-SECRETA", "col_instagram": "1"})
 
     def test_enfileira_so_os_que_faltam(self):
@@ -1325,7 +1470,9 @@ class TInstagram(unittest.TestCase):
             if url == "https://cdn.ig/v.mp4":
                 return b"video"
             raise AssertionError(url)
-        main.req = fake
+        req = mock.patch.object(main, "req", fake)
+        req.start()
+        self.addCleanup(req.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1453,6 +1600,41 @@ class TDuplicadas(unittest.TestCase):
         open(os.path.join(self.sb, "Reels", "Outro.md"), "w").write('\n---\nlink: "https://www.instagram.com/reel/XYZ/"\n---\n')
         self.assertEqual(main.sb_orfas("Reels/Título novo", "https://www.instagram.com/reel/ABC/"), 1)
         self.assertEqual(sorted(os.listdir(os.path.join(self.sb, "Reels"))), ["Outro.md", "Título novo.md"])
+
+    def test_paginas_novas_com_id_sem_renomear_antiga(self):
+        c = {**main.cfg(), "sb_reels": "Nova pasta", "sintese_on": "0"}
+        for jid, esperado in ((1, "Reels/Título velho"), (2, "Nova pasta/Dica de foco (2)"), (3, "Nova pasta/Dica de foco (3)")):
+            main.add_job(f"https://example.com/{jid}")
+            j = main.job(jid)
+            j["data"] = {"kind": "texto", "analysis": {**ANALISE, "estilo": 2}, "sb": {"capa_orig": True}}
+            if jid == 1:
+                j["data"]["sb"]["page"] = esperado
+            with mock.patch.object(main, "sb_meta"):
+                main.step_silverbullet(j, c)
+            self.assertEqual(j["data"]["sb"]["page"], esperado)
+            self.assertIn(j["orig"], (Path(self.sb) / (esperado + ".md")).read_text())
+        self.assertEqual(len(list((Path(self.sb) / "Nova pasta").glob("*.md"))), 2)
+
+    def test_remover_so_apaga_pagina_do_dono(self):
+        dono = self._job()
+        page = dono["data"]["sb"]["page"] + ".md"
+        outro_url = "https://example.com/outro"
+        main.add_job(outro_url)
+        outro = main.job(2)
+        outro["data"]["sb"] = dono["data"]["sb"]
+        main.save(outro)
+        # Dois jobs legados apontam para o mesmo título, mas só um link está no arquivo.
+        main.sb_put({}, page, f'---\nlink: {json.dumps(dono["orig"])}\n---\n')
+        handler = object.__new__(main.H)
+        handler.headers, handler.rfile, handler.go = {}, io.BytesIO(), mock.Mock()
+        handler.path = "/remover/2"
+        handler.do_POST()
+        self.assertIsNone(main.job(2))
+        self.assertTrue((Path(self.sb) / page).is_file())
+        handler.path = "/remover/1"
+        handler.do_POST()
+        self.assertIsNone(main.job(1))
+        self.assertFalse((Path(self.sb) / page).exists())
 
     def test_github_dono_com_license(self):
         import base64
