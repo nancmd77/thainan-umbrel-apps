@@ -1677,10 +1677,32 @@ def _pagina_compartilhada(jid, page):
     return False
 
 
+def _sb_em_uso(jid):
+    """Caminhos do SilverBullet que OUTROS jobs ainda referenciam (página, vídeo, capa e
+    quadros). Mídia pode ser compartilhada mesmo entre páginas diferentes: arquivo em uso
+    por outro job nunca é alvo de exclusão."""
+    uso = set()
+    for r in q("SELECT data FROM jobs WHERE id != ?", (jid,)):
+        try:
+            sb = (json.loads(r["data"] or "{}").get("sb") or {})
+        except (ValueError, AttributeError):
+            continue
+        if sb.get("page"):
+            uso.add(sb["page"] + ".md")
+        for chave in ("video", "capa"):
+            if sb.get(chave):
+                uso.add(sb[chave])
+        for item in sb.get("linha") or []:
+            if isinstance(item, dict) and item.get("img"):
+                uso.add(item["img"])
+    return uso
+
+
 def sb_remover_pagina(j):
     """Exclusão do job: apaga página, vídeo, capa e quadros pelos caminhos guardados em
     j["data"]["sb"], sem depender do frontmatter da página. Página que outro job ainda
-    referencia fica de pé, com a mídia dela: não é órfã enquanto o outro dono existir."""
+    referencia fica de pé, com a mídia dela: não é órfã enquanto o outro dono existir.
+    Arquivo que outro job usa (mesmo com página diferente) também fica de pé."""
     sb = (j.get("data") or {}).get("sb") or {}
     page, alvos, quadros = sb.get("page"), [], []
     if page:
@@ -1695,11 +1717,20 @@ def sb_remover_pagina(j):
             alvos += quadros
     if not alvos:
         return
+    em_uso = _sb_em_uso(j["id"])
+    ficar = [a for a in alvos if a in em_uso]
+    if ficar:
+        log(f"job {j['id']}: arquivo(s) ainda usado(s) por outro job, não apaguei:", ", ".join(ficar))
+        alvos = [a for a in alvos if a not in em_uso]
+        quadros = [a for a in quadros if a not in em_uso]
+    if not alvos:
+        return
     if not SB_LOCAL:
         log(f"job {j['id']}: sem pasta local do SilverBullet, não apaguei:", ", ".join(alvos))
         return
-    for alvo in alvos:
-        sb_apagar(alvo)
+    falhas = [a for a in alvos if not sb_apagar(a)]
+    if falhas:  # cada falha já foi logada pelo sb_apagar; o resumo deixa o saldo visível num lugar só
+        log(f"job {j['id']}: {len(falhas)} arquivo(s) não apagado(s) na remoção:", ", ".join(falhas))
     if quadros:  # a pasta dos quadros só sai se esvaziou
         try:
             os.rmdir(os.path.dirname(sb_local(quadros[0])))
