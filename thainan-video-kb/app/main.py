@@ -3241,7 +3241,7 @@ def queue_page(flash="", p=None):
             + (f'<h2 class="side">Coletores</h2><ul class="cols">{"".join(cols)}</ul>' if cols else "")
             + ("" if lt or nuvem or cols else '<h2 class="side">Assuntos</h2><p class="hint">Aparecem aqui quando o primeiro item ficar pronto.</p>')
             + "</aside></div>")
-    return page("/", body, flash, refresh=any(i["status"] in ("fila", "rodando") for i in todos))
+    return page("/", body, flash, refresh=any(i["status"] in ("fila", "rodando") for i in lista))
 
 
 def campo(k, label, t, hint, v):
@@ -3448,6 +3448,32 @@ def reprocessar(so_sb):
     WAKE.set()
 
 
+def aceita_gzip(cabecalho):
+    """True se o Accept-Encoding aceita gzip: parâmetros lidos um a um (ex.: 'gzip;level=9;q=0'
+    vale 0), 'q=' case-insensitive, q ilegível ou fora de [0,1] conta como recusa (RFC 9110; não
+    comprime no escuro) e o curinga '*' responde por quem não foi listado; menção explícita ao
+    gzip vence o curinga."""
+    aceitos = {}
+    for parte in cabecalho.split(","):
+        tok, _, params = parte.strip().partition(";")
+        tok = tok.strip().lower()
+        if not tok:
+            continue
+        q = 1.0
+        for p in params.split(";"):
+            chave, _, valor = p.partition("=")  # espaços em torno do '=' são válidos (RFC 9110)
+            if chave.strip().lower() == "q":
+                try:
+                    q = float(valor.strip())
+                except ValueError:
+                    q = 0.0
+                if not 0.0 <= q <= 1.0:  # q=2, q=inf e q=nan: fora do intervalo válido é recusa
+                    q = 0.0
+                break
+        aceitos[tok] = q
+    return aceitos.get("gzip", aceitos.get("*", 0)) > 0
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -3455,17 +3481,16 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="text/html; charset=utf-8", extra=(), cache="no-store"):
         b = body.encode() if isinstance(body, str) else body
         extra = list(extra)
-        if ctype.startswith("text/") and not any(k.lower() == "vary" for k, _ in extra):
-            extra.append(("Vary", "Accept-Encoding"))
+        if ctype.startswith("text/"):  # Vary mesclado: nunca dois cabeçalhos Vary na mesma resposta
+            for idx, (k, v) in enumerate(extra):
+                if k.lower() == "vary":
+                    if "accept-encoding" not in v.lower():
+                        extra[idx] = (k, v + ", Accept-Encoding")
+                    break
+            else:
+                extra.append(("Vary", "Accept-Encoding"))
         if b and ctype.startswith("text/") and not any(k.lower() == "content-encoding" for k, _ in extra):
-            aceitos = {}
-            for parte in (self.headers.get("Accept-Encoding") or "").split(","):
-                tok, _, qv = parte.strip().partition(";")
-                try:
-                    aceitos[tok.strip().lower()] = float(qv.strip()[2:]) if qv.strip().startswith("q=") else 1.0
-                except ValueError:
-                    aceitos[tok.strip().lower()] = 1.0
-            if aceitos.get("gzip", 0) > 0:
+            if aceita_gzip(self.headers.get("Accept-Encoding") or ""):
                 b = gzip.compress(b)
                 extra += [("Content-Encoding", "gzip")]
         self.send_response(code)
@@ -3479,7 +3504,10 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def go(self, flash="", volta="", ancora=""):
-        u = urlsplit(volta) if volta else None
+        try:
+            u = urlsplit(volta) if volta else None
+        except ValueError:
+            u = None  # volta malformado (campo controlado pelo cliente): ignora, volta pra home
         qs = [(k, v) for k, v in parse_qsl(u.query) if k in ("q", "status", "fonte", "tag", "tema")] if u and not u.scheme and not u.netloc and u.path == "/" else []
         if flash:
             qs.append(("m", flash))

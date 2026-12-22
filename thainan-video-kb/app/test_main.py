@@ -2161,3 +2161,68 @@ class TestSupermemory(unittest.TestCase):
                                         client_ip="127.0.0.1")
         self.assertEqual(code, 400)
         self.assertFalse(data.get("ok"))
+
+
+class TGoSend(unittest.TestCase):
+    """Lote 4, rodada GPT: go() não pode quebrar com volta malformado e o gzip segue o Accept-Encoding."""
+
+    def _go(self, **kw):
+        h = object.__new__(main.H)
+        h.enviados = []
+        h.send = lambda code, body, extra=(), **_: h.enviados.append(extra)
+        main.H.go(h, **kw)
+        return dict(h.enviados[0])["Location"]
+
+    def test_go_volta_malformado_nao_quebra(self):
+        self.assertEqual(self._go(volta="http://["), "/")
+        self.assertEqual(self._go(volta="http://exemplo.com:porta_invalida/"), "/")
+        self.assertEqual(self._go(volta="http://[", flash="apagado"), "/?m=apagado")
+
+    def test_go_volta_vazio_vai_pra_home(self):
+        self.assertEqual(self._go(), "/")  # sem volta: u nasce None no ternário, sem NameError
+        self.assertEqual(self._go(volta=""), "/")
+        self.assertEqual(self._go(volta="", flash="feito"), "/?m=feito")
+
+    def test_go_volta_valido_filtra_e_ancora(self):
+        self.assertEqual(self._go(volta="/?status=fila&foo=bar", ancora="item-3"), "/?status=fila#item-3")
+        self.assertEqual(self._go(volta="https://evil.com/?status=fila"), "/")  # externo nunca é destino
+        self.assertEqual(self._go(volta="/?q=x", ancora="javascript:1"), "/?q=x")
+
+    def test_aceita_gzip(self):
+        self.assertTrue(main.aceita_gzip("gzip"))
+        self.assertTrue(main.aceita_gzip("br, gzip;q=0.5"))
+        self.assertTrue(main.aceita_gzip("*;q=1"))
+        self.assertFalse(main.aceita_gzip(""))
+        self.assertFalse(main.aceita_gzip("gzip;q=0"))
+        self.assertFalse(main.aceita_gzip("GZIP;Q=0"))  # q case-insensitive
+        self.assertFalse(main.aceita_gzip("gzip;level=9;q=0"))  # parâmetro antes do q não esconde a recusa
+        self.assertFalse(main.aceita_gzip("gzip;q="))  # q ilegível: não comprime no escuro
+        self.assertFalse(main.aceita_gzip("gzip;q=2"))  # fora de [0,1] é recusa (RFC 9110)
+        self.assertFalse(main.aceita_gzip("gzip;q=inf"))
+        self.assertFalse(main.aceita_gzip("gzip;q=nan"))
+        self.assertFalse(main.aceita_gzip("gzip;q=-0.5"))
+        self.assertFalse(main.aceita_gzip("gzip; q = 0"))  # espaços em torno do '=' não escondem a recusa
+        self.assertTrue(main.aceita_gzip("gzip; q = 0.5"))
+        self.assertFalse(main.aceita_gzip("*;q=1, gzip;q=0"))  # explícito vence o curinga
+
+    def _send(self, headers, extra=()):
+        h = object.__new__(main.H)
+        h.headers, h.cab, h.wfile = headers, [], io.BytesIO()
+        h.send_response = lambda code: None
+        h.send_header = lambda k, v: h.cab.append((k, v))
+        h.end_headers = lambda: None
+        main.H.send(h, 200, "corpo de texto", extra=list(extra))
+        return h
+
+    def test_send_gzip_e_vary(self):
+        h = self._send({"Accept-Encoding": "gzip"})
+        self.assertIn(("Content-Encoding", "gzip"), h.cab)
+        import gzip as gz
+        self.assertEqual(gz.decompress(h.wfile.getvalue()), b"corpo de texto")
+        h = self._send({"Accept-Encoding": "gzip;q=0"})
+        self.assertNotIn("Content-Encoding", [k for k, _ in h.cab])
+        self.assertEqual(h.wfile.getvalue(), b"corpo de texto")
+        h = self._send({}, extra=[("Vary", "Cookie")])  # Vary existente é mesclado, nunca duplicado
+        self.assertEqual([v for k, v in h.cab if k == "Vary"], ["Cookie, Accept-Encoding"])
+        h = self._send({})
+        self.assertEqual([v for k, v in h.cab if k == "Vary"], ["Accept-Encoding"])
