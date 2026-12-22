@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -67,6 +68,7 @@ FIELDS = [
     ("model_visao", "Modelo de visão", "text", "Usado quando vão as imagens do vídeo. Vazio = o de resumo.", ""),
     ("model_sintese", "Modelo de síntese", "text", "Síntese do assunto e reestilo. Vazio = o de resumo.", ""),
     ("model_links", "Modelo dos links", "text", "Acha o que o vídeo cita e escolhe o link certo. Vazio = o de resumo.", "ag/gemini-3.8-flash-high"),
+    ("decider_modelos", "Modelos do Decider", "text", "Use os nomes configurados no LiteLLM, separados por vírgula e na ordem de tentativa. Exemplo: jev.", "jev"),
     ("decider_on", "Segunda opinião do Decider", "bool", "Modelo de decisão confere as escolhas fechadas: se o link entra, se a página é a certa, se é meme e qual assunto fixo. Abaixo de 85% de certeza, fica de fora (meme só é pulado quando o Gemini e o Decider concordam). Fora do ar = vale o Gemini.", "1"),
     ("model_reserva", "Modelo reserva", "text", "Tentado uma vez se o principal falhar. Vazio = sem reserva.", ""),
     ("resumo_frases", "Resumo: máximo de frases", "num", "O resumo tem de 2 até este número de frases.", "4"),
@@ -197,15 +199,22 @@ def valida(k, v):
     return str(int(v))
 
 
+CFG_LOCK = threading.Lock()
+
+
 def cfg_save(updates):
-    c = cfg()
-    c.update(updates)
-    tmp = cfg_path() + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(c, f)
-    os.replace(tmp, cfg_path())
-    os.chmod(cfg_path(), 0o600)
+    with CFG_LOCK:
+        c = cfg()
+        c.update(updates)
+        path = cfg_path()
+        fd, tmp = tempfile.mkstemp(prefix="config.json.", suffix=".tmp", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(c, f)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def mask(v):
@@ -250,6 +259,16 @@ def init():
     if not q("SELECT 1 FROM kv WHERE k='v1.6.3'"):  # v1.6.3: URLs relativas no mural; regera nos dois
         q("INSERT OR REPLACE INTO kv VALUES('mural_sujo','1')")
         q("INSERT OR REPLACE INTO kv VALUES('v1.6.3','1')")
+
+
+def url_http(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        u = urlsplit(url.strip())
+        return u.scheme in ("http", "https") and bool(u.hostname)
+    except ValueError:
+        return False
 
 
 def norm(url):
@@ -1430,9 +1449,7 @@ def json_llm(r):
     return json.loads(re.sub(r"^```(?:json)?|```$", "", r["choices"][0]["message"]["content"].strip(), flags=re.M).strip())
 
 
-# ---------- Decider (v1.11, nan 20 out): escolha fechada, sem texto, via 9Router /v1/systemone ----------
-# Ordem: pplx-decider → jev → microsoft (til obrigatório). Jev Router NÃO. Abaixo de 85% = incerto. Falhou tudo = None (vale o Gemini).
-DECIDER_MODELOS = ("openrouter/~perplexity/pplx-decider-latest", "openrouter/~typesafe/jev-latest", "openrouter/microsoft/microsoft-decision-1")
+# ---------- Decider: escolha fechada via /systemone; falhou tudo = vale o Gemini ----------
 DECIDER_LIMIAR = 0.85
 
 
@@ -1441,7 +1458,8 @@ def decidir(c, nome, state, pergunta):
     if c.get("decider_on", "1") != "1" or not c.get("llm_url") or not c.get("llm_key"):
         return None
     url, h = c["llm_url"].rstrip("/") + "/systemone", {"Authorization": "Bearer " + c["llm_key"]}
-    for m in DECIDER_MODELOS:
+    modelos = (c.get("decider_modelos") or DEFAULTS["decider_modelos"]).split(",")
+    for m in filter(None, map(str.strip, modelos)):
         try:
             r = req("POST", url, h, {"model": m, "state": state, "questions": {"q": pergunta}}, timeout=40)
             a = (r.get("answers") or {}).get("q") or {}
@@ -1618,6 +1636,28 @@ def sb_put(c, path, data, ctype="text/markdown"):
                     method="PUT", headers={"Authorization": "Bearer " + c["sb_token"], "Content-Type": ctype})
     with ur.urlopen(rq, timeout=60) as r:
         return r.status
+
+
+def sb_remover_pagina(j):
+    page = (j["data"].get("sb") or {}).get("page")
+    if not SB_LOCAL or not page:
+        return
+    path = sb_local(page + ".md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            fm = re.match(r"\s*---\n(.*?)\n---(?:\n|$)", f.read(), re.S)
+        if not fm:
+            return
+        campos = dict(line.split(": ", 1) for line in fm[1].splitlines() if ": " in line and not line[0].isspace())
+        # Páginas antigas identificam o dono pelo link; sem identidade verificável, preserve o arquivo.
+        if "vkb_job_url" in campos:
+            pertence = campos["vkb_job_url"] == json.dumps(j["url"], ensure_ascii=False)
+        else:
+            pertence = j["orig"] and campos.get("link") == json.dumps(j["orig"], ensure_ascii=False)
+        if pertence:
+            os.remove(path)
+    except (FileNotFoundError, UnicodeError):
+        pass
 
 
 def sb_orfas(page, orig):
@@ -2208,7 +2248,7 @@ def sb_reel_campos(j, c, capa):
     sb = d.get("sb") or {}
     tema = pasta(c, "sb_temas") + "/" + sb_nome(a["tema"])
     tags = [re.sub(r"[^\w-]+", "-", t.strip()).strip("-").lower() for t in a["tags"] if t.strip()]
-    fm = {"type": "reel", "title": a["titulo"], "tema": a["tema"], "data": time.strftime("%Y-%m-%d", time.localtime(j.get("created") or time.time())),
+    fm = {"type": "reel", "vkb_job_url": j["url"], "title": a["titulo"], "tema": a["tema"], "data": time.strftime("%Y-%m-%d", time.localtime(j.get("created") or time.time())),
           "cover": (".fs/" + capa) if capa else "", "link": j["orig"] or "", "gancho": a.get("gancho", ""), "resumo": a["resumo"],
           "video": (".fs/" + sb["video"]) if sb.get("video") else ""}
     meta = d.get("meta") or {}
@@ -2244,7 +2284,7 @@ def step_silverbullet(j, c):
     d, a = j["data"], j["data"]["analysis"]
     sb = d.get("sb") or {}
     # v1.11.2: reprocessar mantém a página que já existe (título novo da IA não cria cópia nem quebra link dos Temas)
-    page = sb.get("page") if str(sb.get("page") or "").startswith(pasta(c, "sb_reels") + "/") else pasta(c, "sb_reels") + "/" + sb_nome(a["titulo"])
+    page = sb.get("page") or f"{pasta(c, 'sb_reels')}/{sb_nome(a['titulo'])} ({j['id']})"
     capa = sb.get("capa", "") if sb.get("capa_orig") else sb_capa(j, c) or sb.get("capa", "")  # v1.4: troca a capa uma vez
     fm, tags, tema, video = sb_reel_campos(j, c, capa)
     md = sb_reel_md(j, page, a, sb, capa, tema, fm, tags, video)
@@ -2634,13 +2674,18 @@ def steps(d):
 
 def run(jid):
     j = job(jid)
+    if j is None:
+        return
     c = cfg()
-    while s := next((s for s in steps(j["data"]) if not done(s, j["data"])), None):
+    nb_falhou = False
+    while s := next((s for s in steps(j["data"]) if not (nb_falhou and s == "notebook") and not done(s, j["data"])), None):
         j.update(stage=s, status="rodando", error="")
         save(j)
         try:
-            need(c, "llm_url", "llm_key", *(["notebook_url"] if c.get("nb_on") == "1" else []))
+            need(c, "llm_url", "llm_key")
             STEP_FN[s](j, c)
+            if s == "notebook":
+                j["data"].pop("nb_pendente", None)
         except Later as e:  # reagenda; depois de crawl_tries vira erro com motivo
             n, tries, wait = j["data"].get("tentativas", 0) + 1, num(c, "crawl_tries"), num(c, "crawl_wait")
             j["data"]["tentativas"] = n
@@ -2652,16 +2697,23 @@ def run(jid):
             return
         except Ignorado as e:  # não é erro: some da fila, fica visível como Ignorado
             j.update(status="ignorado", error=str(e)[:300])
-            for f in glob.glob(os.path.join(DATA, "sbmedia", f"{jid}.*")) + glob.glob(os.path.join(DATA, "tmp", f"{jid}*")):
-                shutil.rmtree(f, ignore_errors=True) if os.path.isdir(f) else os.remove(f)
+            for pasta_, padrao in (("sbmedia", f"{jid}.*"), ("tmp", f"{jid}.*"), ("tmp", f"{jid}_*")):
+                for f in glob.glob(os.path.join(DATA, pasta_, padrao)):
+                    shutil.rmtree(f, ignore_errors=True) if os.path.isdir(f) else os.remove(f)
             save(j)
             log(f"job {jid} ignorado: {j['error']}")
             return
-        except Exception as e:  # erro fica no job; reprocessar retoma desta etapa
-            j.update(status="erro", error=scrub(e)[:500])
-            save(j)
-            log(f"job {jid} erro em {s}: {j['error']}")
-            return
+        except Exception as e:
+            erro = scrub(e)[:500]
+            if s == "notebook":
+                j["data"]["nb_pendente"] = erro
+                nb_falhou = True
+                log(f"job {jid} Open Notebook pendente: {erro}")
+            else:  # reprocessar retoma desta etapa
+                j.update(status="erro", error=erro)
+                save(j)
+                log(f"job {jid} erro em {s}: {erro}")
+                return
         save(j)
         if refazer_pedido(jid):  # pediram reprocessar enquanto rodava
             j["status"] = "fila"
@@ -2684,15 +2736,27 @@ def retry(jid):
     WAKE.set()
 
 
+WORKER_THREAD = None
+
+
 def worker():
     while True:
-        r = q("SELECT id FROM jobs WHERE status='fila' AND after<=? ORDER BY id LIMIT 1", (time.time(),))
-        if r:
-            run(r[0]["id"])
-        else:
-            mural()
-            WAKE.wait(5)
-            WAKE.clear()
+        try:
+            r = q("UPDATE jobs SET status='rodando' WHERE id=(SELECT id FROM jobs WHERE status='fila' AND after<=? ORDER BY id LIMIT 1) RETURNING id",
+                  (time.time(),))
+            if r:
+                run(r[0]["id"])
+            else:
+                mural()
+                WAKE.wait(5)
+                WAKE.clear()
+        except Exception as e:
+            try:
+                erro = scrub(e)[:500]
+            except Exception:  # a própria leitura da config pode ter falhado
+                erro = type(e).__name__
+            log(f"erro no laço da fila: {erro}")
+            time.sleep(5)
 
 
 # ---------- entrada: webhook + polling ----------
@@ -2709,8 +2773,10 @@ def handle_webhook(headers, body):
         op, url, bid = p.get("operation"), p.get("url"), p.get("bookmarkId")
     except (ValueError, AttributeError):
         return 400, {"error": "json inválido"}
-    if op != "created" or not (url or bid):
+    if op != "created":
         return 200, {"ok": True, "queued": False}
+    if url not in (None, "") and not url_http(url):
+        return 400, {"error": "link inválido"}
     return 200, {"ok": True, "queued": add_job(url, bid)}
 
 
@@ -2992,8 +3058,11 @@ def itens():
         d = json.loads(r["data"] or "{}")
         a, sb = d.get("analysis") or {}, d.get("sb") or {}
         titulo = a.get("titulo") or r["orig"] or f"Bookmark {r['bookmark_id']}"
-        out.append({"id": r["id"], "titulo": titulo, "orig": r["orig"] or "", "fonte": fonte(r["orig"]), "created": r["created"] or 0,
-                    "status": r["status"], "stage": r["stage"], "kind": r["kind"], "error": r["error"], "aviso": d.get("aviso", ""),
+        orig = r["orig"] if url_http(r["orig"]) else ""
+        pendencia = d.get("nb_pendente")
+        aviso = " · ".join(filter(None, (d.get("aviso"), f"Open Notebook pendente: {pendencia}" if pendencia is not None else "")))
+        out.append({"id": r["id"], "titulo": titulo, "orig": orig, "fonte": fonte(orig), "created": r["created"] or 0,
+                    "status": r["status"], "stage": r["stage"], "kind": r["kind"], "error": r["error"], "aviso": aviso,
                     "texto": a.get("gancho") or a.get("resumo", ""), "tags": a.get("tags") or [], "tema": a.get("tema", ""),
                     "capa": bool(sb.get("capa")), "page": sb.get("page", ""),
                     "busca": fold(" ".join([titulo, a.get("gancho", ""), a.get("resumo", ""), " ".join(a.get("tags") or []),
@@ -3029,7 +3098,7 @@ def item_html(i, sb_url):
     conf = "" if i["status"] in ("erro", "ignorado") else ' onsubmit="return confirm(\'Refazer este item do zero? Baixa, transcreve e resume de novo.\')"'
     acoes.append(f'<form method="post" action="/item/{i["id"]}/reprocessar"{conf}><button class="lnk" type="submit">'
                  f'{"Tentar de novo" if i["status"] == "erro" else "Guardar mesmo assim" if i["status"] == "ignorado" else "Reprocessar"}</button></form>')
-    acoes.append(f'<form method="post" action="/remover/{i["id"]}" onsubmit="return confirm(\'Apagar da lista do Video KB? O que já está no SilverBullet fica.\')">'
+    acoes.append(f'<form method="post" action="/remover/{i["id"]}" onsubmit="return confirm(\'Apagar este item do Video KB?\')">'
                  '<button class="lnk" type="submit">Apagar</button></form>')
     return (f'<li class="item"><a class="thumb"{link} tabindex="-1" aria-hidden="true">{thumb}</a><div>'
             f'<h2><a{link}>{e(i["titulo"])}</a></h2>'
@@ -3170,9 +3239,9 @@ def limpar(k, v):
     return str(v).strip() or DEFAULTS[k]
 
 
-def aplicar(vals):
+def aplicar(vals, **upd):
     """Salva os campos válidos; devolve as mensagens dos inválidos (esses ficam como estavam)."""
-    upd, erros = {}, []
+    erros = []
     for k, v in vals.items():
         try:
             upd[k] = limpar(k, v)
@@ -3195,8 +3264,7 @@ def save_form(form):
                 upd[k] = v
         else:
             vals[k] = v
-    cfg_save(upd)
-    return aplicar(vals)
+    return aplicar(vals, **upd)
 
 
 def importar(texto):
@@ -3344,7 +3412,10 @@ class H(BaseHTTPRequestHandler):
             self.send(200, json.dumps(exportar(), ensure_ascii=False, indent=1), "application/json",
                       [("Content-Disposition", 'attachment; filename="video-kb-config.json"')])
         elif u.path == "/health":
-            self.send(200, "ok", "text/plain")
+            if WORKER_THREAD is not None and WORKER_THREAD.is_alive():
+                self.send(200, "ok: fila ativa", "text/plain")
+            else:
+                self.send(503, "fila inativa", "text/plain")
         else:
             self.send(404, "não encontrado", "text/plain")
 
@@ -3371,7 +3442,7 @@ class H(BaseHTTPRequestHandler):
         form = parse_qs(body.decode("utf-8", "replace"))
         if path == "/add":
             url = (form.get("url") or [""])[0].strip()
-            if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+            if not url_http(url):
                 return self.go("Link inválido.")
             self.go("Link adicionado." if add_job(url) else "Esse link já está na fila.")
         elif path == "/config":
@@ -3424,10 +3495,8 @@ class H(BaseHTTPRequestHandler):
             self.send(303, "", extra=[("Location", "/config?m=" + urllib.parse.quote(msg))])
         elif m := re.fullmatch(r"/remover/(\d+)", path):
             j = job(int(m[1]))
-            pag = j and (j["data"].get("sb") or {}).get("page")
-            if pag and SB_LOCAL and os.path.exists(sb_local(pag + ".md")):  # v1.12.1: apagar aqui tira do Selah também
-                os.remove(sb_local(pag + ".md"))
             if j:
+                sb_remover_pagina(j)
                 q("INSERT OR IGNORE INTO removidos VALUES(?)", (j["url"],))
             q("DELETE FROM jobs WHERE id=?", (int(m[1]),))  # só tira da fila do Video KB; `seen` fica, coletor não re-adiciona
             self.go("Removido.")
@@ -3447,7 +3516,9 @@ def main():
     threading.Thread(target=links_teste, daemon=True).start()  # v1.9: teste dos links nos 3 reels
     sb_refila()  # v1.3.3+: não depende do nan clicar Salvar
     threading.Thread(target=sb_orfas_todas, daemon=True).start()  # v1.12.1: limpa duplicadas que já existem
-    threading.Thread(target=worker, daemon=True).start()
+    global WORKER_THREAD
+    WORKER_THREAD = threading.Thread(target=worker, daemon=True)
+    WORKER_THREAD.start()
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=collector, daemon=True).start()
     log(f"Video KB na porta {PORT}")
