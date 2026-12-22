@@ -1,0 +1,30 @@
+manifestVersion: 1
+id: thainan-agentation
+name: Agentation MCP
+tagline: Recebe as anotações da barra do Agentation e entrega ao agente pelo MCP, só pela tailnet
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-agentation/icon.png
+category: Developer
+version: "1.3.2-r1"
+port: 8695
+description: >-
+  Servidor HTTP do agentation-mcp (porta 4747, sem autenticação própria) rodando atrás de um nó Tailscale próprio (hostname agentation).
+  O acesso é só pela tailnet, em https://agentation.<tailnet>.ts.net, publicado com `tailscale serve` (nunca funnel). Nenhuma porta fica aberta na LAN e não há rota no túnel Cloudflare.
+
+
+  A barra do Agentation (componente React) aponta para esse endereço com `endpoint`, e o agente lê, responde e resolve as anotações rodando `agentation-mcp server --mcp-only --http-url https://agentation.<tailnet>.ts.net`.
+  Origens aceitas pela barra (CORS) ficam em AGENTATION_CORS_ORIGINS no compose; hoje só o clube em modo dev no PC (localhost:5000). CORS não é autenticação: quem está na tailnet consegue ler e escrever anotações.
+
+
+  Na primeira execução o nó precisa ser aprovado: o link aparece na página deste app e no log. Anotações ficam em data/agentation/.agentation/store.db.
+developer: Benji Taylor
+website: https://www.agentation.com
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/benjitaylor/agentation
+support: https://github.com/benjitaylor/agentation/issues
+gallery: []
+releaseNotes: "1.3.2-r1: app novo. agentation-mcp 1.3.2 em Node 24, nó Tailscale próprio com serve só na tailnet, página de status com o link de aprovação. (2026-12-22)"
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
