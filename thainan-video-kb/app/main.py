@@ -1638,26 +1638,61 @@ def sb_put(c, path, data, ctype="text/markdown"):
         return r.status
 
 
-def sb_remover_pagina(j):
-    page = (j["data"].get("sb") or {}).get("page")
-    if not SB_LOCAL or not page:
-        return
-    path = sb_local(page + ".md")
+def sb_apagar(path):
+    """Apaga um arquivo do SilverBullet pela pasta local (SB_LOCAL já conferida por quem chama).
+    True se o arquivo sumiu ou já não existia; o que ficar para trás vai pro log."""
     try:
-        with open(path, encoding="utf-8") as f:
-            fm = re.match(r"\s*---\n(.*?)\n---(?:\n|$)", f.read(), re.S)
-        if not fm:
-            return
-        campos = dict(line.split(": ", 1) for line in fm[1].splitlines() if ": " in line and not line[0].isspace())
-        # Páginas antigas identificam o dono pelo link; sem identidade verificável, preserve o arquivo.
-        if "vkb_job_url" in campos:
-            pertence = campos["vkb_job_url"] == json.dumps(j["url"], ensure_ascii=False)
+        f = sb_local(path)
+    except ValueError:
+        log("remoção do SilverBullet: caminho fora da pasta, não apaguei:", path)
+        return False
+    try:
+        os.remove(f)
+    except FileNotFoundError:
+        pass  # já não existia: excluir de novo não quebra
+    except OSError as e:
+        log("remoção do SilverBullet falhou:", path, scrub(e)[:120])
+        return False
+    return True
+
+
+def sb_remover_pagina(j):
+    """Exclusão do job: apaga página, vídeo, capa e quadros pelos caminhos guardados em
+    j["data"]["sb"], sem depender do frontmatter da página. Página que outro job ainda
+    referencia fica de pé: não é órfã enquanto o outro dono existir."""
+    sb = (j.get("data") or {}).get("sb") or {}
+    page, alvos = sb.get("page"), []
+    if page:
+        compartilhada = False
+        for r in q("SELECT data FROM jobs WHERE id != ?", (j["id"],)):
+            try:
+                outra = (json.loads(r["data"] or "{}").get("sb") or {}).get("page")
+            except (ValueError, AttributeError):
+                continue
+            if outra == page:
+                compartilhada = True
+                break
+        if compartilhada:
+            log(f"job {j['id']}: página {page} ainda é de outro job, não apaguei")
         else:
-            pertence = j["orig"] and campos.get("link") == json.dumps(j["orig"], ensure_ascii=False)
-        if pertence:
-            os.remove(path)
-    except (FileNotFoundError, UnicodeError):
-        pass
+            alvos.append(page + ".md")
+    for chave in ("video", "capa"):
+        if sb.get(chave):
+            alvos.append(sb[chave])
+    quadros = [item["img"] for item in sb.get("linha") or [] if isinstance(item, dict) and item.get("img")]
+    alvos += quadros
+    if not alvos:
+        return
+    if not SB_LOCAL:
+        log(f"job {j['id']}: sem pasta local do SilverBullet, não apaguei:", ", ".join(alvos))
+        return
+    for alvo in alvos:
+        sb_apagar(alvo)
+    if quadros:  # a pasta dos quadros só sai se esvaziou
+        try:
+            os.rmdir(os.path.dirname(sb_local(quadros[0])))
+        except (OSError, ValueError):
+            pass
 
 
 def sb_orfas(page, orig):
@@ -3499,6 +3534,7 @@ class H(BaseHTTPRequestHandler):
                 sb_remover_pagina(j)
                 q("INSERT OR IGNORE INTO removidos VALUES(?)", (j["url"],))
             q("DELETE FROM jobs WHERE id=?", (int(m[1]),))  # só tira da fila do Video KB; `seen` fica, coletor não re-adiciona
+            q("INSERT OR REPLACE INTO kv VALUES('mural_sujo','1')")  # mural do SilverBullet tira o card do excluído
             self.go("Removido.")
         elif m := re.fullmatch(r"/item/(\d+)/reprocessar", path):
             reprocessar_item(int(m[1]))
