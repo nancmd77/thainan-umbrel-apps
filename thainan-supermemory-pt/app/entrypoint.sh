@@ -71,6 +71,8 @@ LLMPROXY_TRIGGER="${LLMPROXY_TRIGGER:-$DATA_DIR/llmproxy-reiniciar}"
 LLMPROXY_MIN_PAUSE="${LLMPROXY_MIN_PAUSE:-3}"
 LLMPROXY_MAX_PAUSE="${LLMPROXY_MAX_PAUSE:-60}"
 LLMPROXY_POLL="${LLMPROXY_POLL:-5}"
+SERVER_PIDFILE="${SERVER_PIDFILE:-/tmp/supermemory-server.pid}"
+SERVER_TEST_TRIGGER="${SERVER_TEST_TRIGGER:-$DATA_DIR/servidor-teste-queda}"
 
 llmproxy_watch() {
     local child="" rc started pause="$LLMPROXY_MIN_PAUSE" ran wait_for
@@ -108,6 +110,16 @@ llmproxy_trigger_poll() {
                 kill -KILL "$pid" 2>/dev/null || true
             fi
         fi
+        # Teste do religamento do servidor (1.0.7): criar a pasta $DATA_DIR/servidor-teste-queda
+        # manda SIGSEGV só ao supermemory-server; o laço do entrypoint o religa e anota em quedas.log.
+        if [ -d "$SERVER_TEST_TRIGGER" ]; then
+            rmdir "$SERVER_TEST_TRIGGER" 2>/dev/null || rm -rf "$SERVER_TEST_TRIGGER" 2>/dev/null || true
+            if [ -s "$SERVER_PIDFILE" ]; then
+                spid=$(cat "$SERVER_PIDFILE" 2>/dev/null || true)
+                echo "[server-vigia] $(date -u +%Y-%m-%dT%H:%M:%SZ) teste de queda ($SERVER_TEST_TRIGGER): SIGSEGV no supermemory-server pid $spid"
+                [ -n "$spid" ] && kill -SEGV "$spid" 2>/dev/null || true
+            fi
+        fi
         sleep "$LLMPROXY_POLL" & wait $! || true
     done
 }
@@ -132,10 +144,15 @@ echo "[entrypoint] Verificando binário do supermemory-server..."
 SUPERMEMORY_BIN_PATH="$DATA_DIR/bin/supermemory-server" python3 "$APP_DIR/download_supermemory.py"
 
 # 6. Prepara finalização graciosa (trap SIGTERM / SIGINT)
+STOPPING=0
 cleanup() {
+    STOPPING=1
     echo "[entrypoint] Recebido sinal de parada. Encerrando serviços..."
     if [ -n "${SERVER_PID:-}" ]; then
         kill -TERM "$SERVER_PID" 2>/dev/null || true
+    fi
+    if [ -n "${SERVER_PID:-}" ]; then
+        kill -TERM -- "-$SERVER_PID" 2>/dev/null || true
     fi
     if [ -n "${PROXY_PID:-}" ]; then
         kill -TERM "$PROXY_PID" 2>/dev/null || true
@@ -143,27 +160,92 @@ cleanup() {
     if [ -n "${POLL_PID:-}" ]; then
         kill -TERM "$POLL_PID" 2>/dev/null || true
     fi
+    wait "${SERVER_PID:-}" 2>/dev/null || true
+    wait "${PROXY_PID:-}" 2>/dev/null || true
+    # Fecha a ponta de escrita mantida aberta no FIFO: o filtro recebe EOF e sai.
+    exec 3>&- 2>/dev/null || true
     if [ -n "${FILTER_PID:-}" ]; then
         kill -TERM "$FILTER_PID" 2>/dev/null || true
     fi
-    wait "${SERVER_PID:-}" 2>/dev/null || true
-    wait "${PROXY_PID:-}" 2>/dev/null || true
     echo "[entrypoint] Serviços finalizados."
     exit 0
 }
 trap cleanup SIGTERM SIGINT SIGQUIT
 
-# 7. Inicia supermemory-server com saída filtrada para redação da chave
-FIFO=/tmp/sm_stdout.fifo
+# 7. Inicia supermemory-server com saída filtrada para redação da chave,
+#    com vigia que o religa sem derrubar o container (1.0.7).
+#    Motivo: o Bun 1.3.4 embutido no server v0.0.9 cai com segfault/pas panic no GC
+#    (supermemoryai/supermemory#1941, #1983). Antes o entrypoint saía e o Docker
+#    religava o container inteiro (~90 s fora); agora o servidor volta em ~5 s.
+#    Cada queda vai para $DATA_DIR/quedas.log (horário UTC-03, código, sinal).
+#    Mais de SERVER_BURST_MAX quedas em SERVER_BURST_WINDOW s: espera SERVER_BURST_PAUSE s.
+SERVER_BIN="${SERVER_BIN:-$DATA_DIR/bin/supermemory-server}"
+QUEDAS_LOG="${QUEDAS_LOG:-$DATA_DIR/quedas.log}"
+SERVER_RESTART_PAUSE="${SERVER_RESTART_PAUSE:-5}"
+SERVER_BURST_MAX="${SERVER_BURST_MAX:-5}"
+SERVER_BURST_WINDOW="${SERVER_BURST_WINDOW:-300}"
+SERVER_BURST_PAUSE="${SERVER_BURST_PAUSE:-60}"
+FIFO="${SM_FIFO:-/tmp/sm_stdout.fifo}"
+SERVER_PIDFILE="${SERVER_PIDFILE:-/tmp/supermemory-server.pid}"
+
+# Mantém só as últimas 1000 linhas do log de quedas.
+[ -f "$QUEDAS_LOG" ] && tail -n 1000 "$QUEDAS_LOG" > "$QUEDAS_LOG.tmp" 2>/dev/null && mv "$QUEDAS_LOG.tmp" "$QUEDAS_LOG" 2>/dev/null || true
+
+hora_brt() { TZ='<-03>3' date '+%Y-%m-%d %H:%M:%S -03'; }
+
 rm -f "$FIFO"
 mkfifo "$FIFO"
+# A shell segura uma ponta de escrita (fd 3) no FIFO: quando o servidor morre,
+# o filtro não recebe EOF e continua vivo para o próximo servidor.
+exec 3<>"$FIFO"
 
 python3 -u "$APP_DIR/filter_stream.py" < "$FIFO" &
 FILTER_PID=$!
 
-echo "[entrypoint] Iniciando supermemory-server na porta 6767..."
-stdbuf -oL -eL "$DATA_DIR/bin/supermemory-server" > "$FIFO" 2>&1 &
-SERVER_PID=$!
+QUEDAS_RECENTES=""
+while [ "$STOPPING" = "0" ]; do
+    echo "[entrypoint] Iniciando supermemory-server na porta 6767..."
+    started=$(date +%s)
+    # Grupo de processos próprio (setsid), para limpar filhos que sobrarem depois de uma queda.
+    if command -v setsid >/dev/null 2>&1; then
+        setsid stdbuf -oL -eL "$SERVER_BIN" > "$FIFO" 2>&1 3>&- &
+    else
+        stdbuf -oL -eL "$SERVER_BIN" > "$FIFO" 2>&1 3>&- &
+    fi
+    SERVER_PID=$!
+    echo "$SERVER_PID" > "$SERVER_PIDFILE"
+    # Confere no log que as variáveis BUN_JSC_* chegaram ao processo (só elas; nada de chaves).
+    ( sleep 3; v=$(tr '\0' '\n' < "/proc/$SERVER_PID/environ" 2>/dev/null | grep '^BUN_JSC_' | tr '\n' ' ' || true); echo "[server-vigia] servidor pid $SERVER_PID no ar; env: ${v:-nenhuma BUN_JSC_}" ) &
 
-# Aguarda supermemory-server finalizar
-wait "$SERVER_PID"
+    # Aguarda supermemory-server finalizar
+    rc=0
+    wait "$SERVER_PID" || rc=$?
+    [ "$STOPPING" = "1" ] && break
+    now=$(date +%s)
+    ran=$(( now - started ))
+    # Mata o que sobrou do grupo do servidor morto (ex.: processos filhos presos em porta).
+    kill -KILL -- "-$SERVER_PID" 2>/dev/null || true
+    rm -f "$SERVER_PIDFILE"
+
+    if [ "$rc" -gt 128 ]; then
+        sig=$(kill -l $(( rc - 128 )) 2>/dev/null || echo "?")
+        motivo="codigo $rc (sinal SIG$sig)"
+    else
+        motivo="codigo $rc (sem sinal)"
+    fi
+
+    # Quedas na janela recente (inclui esta).
+    novo=""; n=0
+    for t in $QUEDAS_RECENTES $now; do
+        if [ $(( now - t )) -lt "$SERVER_BURST_WINDOW" ]; then novo="$novo $t"; n=$(( n + 1 )); fi
+    done
+    QUEDAS_RECENTES="$novo"
+    pausa="$SERVER_RESTART_PAUSE"
+    [ "$n" -gt "$SERVER_BURST_MAX" ] && pausa="$SERVER_BURST_PAUSE"
+
+    linha="$(hora_brt) | queda do supermemory-server | $motivo | rodou ${ran}s | quedas em $(( SERVER_BURST_WINDOW / 60 )) min: $n | religando em ${pausa}s"
+    echo "$linha" >> "$QUEDAS_LOG"
+    echo "[server-vigia] $linha"
+
+    sleep "$pausa" & wait $! || true
+done
