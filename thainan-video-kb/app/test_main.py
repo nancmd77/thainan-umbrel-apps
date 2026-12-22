@@ -2192,6 +2192,10 @@ class TGoSend(unittest.TestCase):
         self.assertFalse(main.aceita_gzip("GZIP;Q=0"))  # q case-insensitive
         self.assertFalse(main.aceita_gzip("gzip;level=9;q=0"))  # parâmetro antes do q não esconde a recusa
         self.assertFalse(main.aceita_gzip("gzip;q="))  # q ilegível: não comprime no escuro
+        self.assertFalse(main.aceita_gzip("gzip;q=2"))  # fora de [0,1] é recusa (RFC 9110)
+        self.assertFalse(main.aceita_gzip("gzip;q=inf"))
+        self.assertFalse(main.aceita_gzip("gzip;q=nan"))
+        self.assertFalse(main.aceita_gzip("gzip;q=-0.5"))
         self.assertFalse(main.aceita_gzip("*;q=1, gzip;q=0"))  # explícito vence o curinga
 
     def _send(self, headers, extra=()):

@@ -3450,8 +3450,9 @@ def reprocessar(so_sb):
 
 def aceita_gzip(cabecalho):
     """True se o Accept-Encoding aceita gzip: parâmetros lidos um a um (ex.: 'gzip;level=9;q=0'
-    vale 0), 'q=' case-insensitive, q ilegível conta como recusa (não comprime no escuro) e o
-    curinga '*' responde por quem não foi listado; menção explícita ao gzip vence o curinga."""
+    vale 0), 'q=' case-insensitive, q ilegível ou fora de [0,1] conta como recusa (RFC 9110; não
+    comprime no escuro) e o curinga '*' responde por quem não foi listado; menção explícita ao
+    gzip vence o curinga."""
     aceitos = {}
     for parte in cabecalho.split(","):
         tok, _, params = parte.strip().partition(";")
@@ -3465,6 +3466,8 @@ def aceita_gzip(cabecalho):
                 try:
                     q = float(p[2:])
                 except ValueError:
+                    q = 0.0
+                if not 0.0 <= q <= 1.0:  # q=2, q=inf e q=nan: fora do intervalo válido é recusa
                     q = 0.0
                 break
         aceitos[tok] = q
