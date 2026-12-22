@@ -3384,6 +3384,8 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="text/html; charset=utf-8", extra=(), cache="no-store"):
         b = body.encode() if isinstance(body, str) else body
         extra = list(extra)
+        if ctype.startswith("text/") and not any(k.lower() == "vary" for k, _ in extra):
+            extra.append(("Vary", "Accept-Encoding"))
         if b and ctype.startswith("text/") and not any(k.lower() == "content-encoding" for k, _ in extra):
             aceitos = {}
             for parte in (self.headers.get("Accept-Encoding") or "").split(","):
@@ -3394,7 +3396,7 @@ class H(BaseHTTPRequestHandler):
                     aceitos[tok.strip().lower()] = 1.0
             if aceitos.get("gzip", 0) > 0:
                 b = gzip.compress(b)
-                extra += [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
+                extra += [("Content-Encoding", "gzip")]
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
