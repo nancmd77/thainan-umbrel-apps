@@ -1639,26 +1639,72 @@ def sb_put(c, path, data, ctype="text/markdown"):
         return r.status
 
 
-def sb_remover_pagina(j):
-    page = (j["data"].get("sb") or {}).get("page")
-    if not SB_LOCAL or not page:
-        return
-    path = sb_local(page + ".md")
+def sb_apagar(path):
+    """Apaga um arquivo do SilverBullet pela pasta local (SB_LOCAL já conferida por quem chama).
+    True se o arquivo sumiu ou já não existia; o que ficar para trás vai pro log."""
+    if not isinstance(path, str):
+        log("remoção do SilverBullet: caminho inválido, não apaguei:", path)
+        return False
     try:
-        with open(path, encoding="utf-8") as f:
-            fm = re.match(r"\s*---\n(.*?)\n---(?:\n|$)", f.read(), re.S)
-        if not fm:
-            return
-        campos = dict(line.split(": ", 1) for line in fm[1].splitlines() if ": " in line and not line[0].isspace())
-        # Páginas antigas identificam o dono pelo link; sem identidade verificável, preserve o arquivo.
-        if "vkb_job_url" in campos:
-            pertence = campos["vkb_job_url"] == json.dumps(j["url"], ensure_ascii=False)
-        else:
-            pertence = j["orig"] and campos.get("link") == json.dumps(j["orig"], ensure_ascii=False)
-        if pertence:
-            os.remove(path)
-    except (FileNotFoundError, UnicodeError):
+        f = sb_local(path)
+    except ValueError:
+        log("remoção do SilverBullet: caminho fora da pasta, não apaguei:", path)
+        return False
+    try:
+        os.remove(f)
+    except FileNotFoundError:
+        pass  # já não existia: excluir de novo não quebra
+    except OSError as e:
+        log("remoção do SilverBullet falhou:", path, scrub(e)[:120])
+        return False
+    return True
+
+
+def _pagina_compartilhada(jid, page):
+    """True se outro job aponta pra mesma página do SilverBullet. Filtra no SQL com
+    json_extract; se o SQLite local não tiver JSON1, cai pra varredura em Python."""
+    try:
+        return bool(q("SELECT 1 FROM jobs WHERE id != ? AND json_extract(data, '$.sb.page') = ? LIMIT 1", (jid, page)))
+    except sqlite3.Error:
         pass
+    for r in q("SELECT data FROM jobs WHERE id != ?", (jid,)):
+        try:
+            outra = (json.loads(r["data"] or "{}").get("sb") or {}).get("page")
+        except (ValueError, AttributeError):
+            continue
+        if outra == page:
+            return True
+    return False
+
+
+def sb_remover_pagina(j):
+    """Exclusão do job: apaga página, vídeo, capa e quadros pelos caminhos guardados em
+    j["data"]["sb"], sem depender do frontmatter da página. Página que outro job ainda
+    referencia fica de pé, com a mídia dela: não é órfã enquanto o outro dono existir."""
+    sb = (j.get("data") or {}).get("sb") or {}
+    page, alvos, quadros = sb.get("page"), [], []
+    if page:
+        if _pagina_compartilhada(j["id"], page):
+            log(f"job {j['id']}: página {page} ainda é de outro job, não apaguei")
+        else:
+            alvos.append(page + ".md")
+            for chave in ("video", "capa"):
+                if sb.get(chave):
+                    alvos.append(sb[chave])
+            quadros = [item["img"] for item in sb.get("linha") or [] if isinstance(item, dict) and item.get("img")]
+            alvos += quadros
+    if not alvos:
+        return
+    if not SB_LOCAL:
+        log(f"job {j['id']}: sem pasta local do SilverBullet, não apaguei:", ", ".join(alvos))
+        return
+    for alvo in alvos:
+        sb_apagar(alvo)
+    if quadros:  # a pasta dos quadros só sai se esvaziou
+        try:
+            os.rmdir(os.path.dirname(sb_local(quadros[0])))
+        except (OSError, ValueError):
+            pass
 
 
 def sb_orfas(page, orig):
@@ -1893,6 +1939,29 @@ def duracao(path):
         return 0
 
 
+def codec_video(path):
+    """Codec de vídeo pelo ffprobe (ex.: 'h264', 'hevc'). '' = não deu pra medir."""
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
+        return p.stdout.strip().splitlines()[0].strip().lower() if p.stdout.strip() else ""
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        return ""
+
+
+def prepara_upload(media, cmp, acao, lim, dur, alt):
+    """Arquivo pronto pra subir pro SilverBullet, sempre H.264 (HEVC não decodifica no Chrome do Windows).
+    'enviar' com codec conhecido fora do H.264 passa pelo comprimir() (H.264 + faststart); codec desconhecido
+    mantém o comportamento antigo. Devolve None quando nada pode subir."""
+    if acao == "link":
+        return None
+    if acao == "comprimir":
+        return comprimir(media, cmp, lim, dur, alt)
+    codec = codec_video(media)
+    if codec and codec != "h264":
+        return comprimir(media, cmp, lim, dur, alt)
+    return media
+
+
 def plano_video(c, tamanho, dur):
     """O que fazer com o vídeo no SilverBullet: ("enviar"|"comprimir"|"link", limite em bytes, altura máx. ou None).
     Curto (dur desconhecida conta como curto: IG/TikTok): cabe = original; não cabe = comprime mantendo a resolução.
@@ -1946,12 +2015,14 @@ def sb_midia(j, c):
             raise RuntimeError("só áudio, sem vídeo")
         dur = duracao(media) or d.get("dur", 0)
         acao, lim, alt = plano_video(c, os.path.getsize(media), dur)
-        enviar = media if acao == "enviar" else comprimir(media, cmp, lim, dur, alt) if acao == "comprimir" else None
+        enviar = prepara_upload(media, cmp, acao, lim, dur, alt)
         if enviar:
             sb_put(c, f"{R}/videos/{j['id']}.mp4", open(enviar, "rb").read(), "video/mp4")
             sb["video"] = f"{R}/videos/{j['id']}.mp4"
         elif acao == "comprimir":
             log(f"job {j['id']}: vídeo não coube em {lim // MB} MB nem comprimido; página fica com capa e link")
+        elif acao == "enviar":
+            log(f"job {j['id']}: vídeo fora do H.264 e a transcodificação não coube em {lim // MB} MB; página fica com capa e link")
         run_crv(media, out, 24)
         with open(os.path.join(out, "frames.json")) as f:
             frames = json.load(f)["frames"]
@@ -3521,6 +3592,7 @@ class H(BaseHTTPRequestHandler):
                 sb_remover_pagina(j)
                 q("INSERT OR IGNORE INTO removidos VALUES(?)", (j["url"],))
             q("DELETE FROM jobs WHERE id=?", (int(m[1]),))  # só tira da fila do Video KB; `seen` fica, coletor não re-adiciona
+            q("INSERT OR REPLACE INTO kv VALUES('mural_sujo','1')")  # mural do SilverBullet tira o card do excluído
             self.go("Removido.", (form.get("volta") or [""])[0], f"item-{m[1]}")
         elif m := re.fullmatch(r"/item/(\d+)/reprocessar", path):
             reprocessar_item(int(m[1]))
