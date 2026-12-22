@@ -2178,6 +2178,11 @@ class TGoSend(unittest.TestCase):
         self.assertEqual(self._go(volta="http://exemplo.com:porta_invalida/"), "/")
         self.assertEqual(self._go(volta="http://[", flash="apagado"), "/?m=apagado")
 
+    def test_go_volta_vazio_vai_pra_home(self):
+        self.assertEqual(self._go(), "/")  # sem volta: u nasce None no ternário, sem NameError
+        self.assertEqual(self._go(volta=""), "/")
+        self.assertEqual(self._go(volta="", flash="feito"), "/?m=feito")
+
     def test_go_volta_valido_filtra_e_ancora(self):
         self.assertEqual(self._go(volta="/?status=fila&foo=bar", ancora="item-3"), "/?status=fila#item-3")
         self.assertEqual(self._go(volta="https://evil.com/?status=fila"), "/")  # externo nunca é destino
@@ -2196,6 +2201,8 @@ class TGoSend(unittest.TestCase):
         self.assertFalse(main.aceita_gzip("gzip;q=inf"))
         self.assertFalse(main.aceita_gzip("gzip;q=nan"))
         self.assertFalse(main.aceita_gzip("gzip;q=-0.5"))
+        self.assertFalse(main.aceita_gzip("gzip; q = 0"))  # espaços em torno do '=' não escondem a recusa
+        self.assertTrue(main.aceita_gzip("gzip; q = 0.5"))
         self.assertFalse(main.aceita_gzip("*;q=1, gzip;q=0"))  # explícito vence o curinga
 
     def _send(self, headers, extra=()):

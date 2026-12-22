@@ -3461,10 +3461,10 @@ def aceita_gzip(cabecalho):
             continue
         q = 1.0
         for p in params.split(";"):
-            p = p.strip()
-            if p.lower().startswith("q="):
+            chave, _, valor = p.partition("=")  # espaços em torno do '=' são válidos (RFC 9110)
+            if chave.strip().lower() == "q":
                 try:
-                    q = float(p[2:])
+                    q = float(valor.strip())
                 except ValueError:
                     q = 0.0
                 if not 0.0 <= q <= 1.0:  # q=2, q=inf e q=nan: fora do intervalo válido é recusa
