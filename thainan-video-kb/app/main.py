@@ -4,6 +4,7 @@ Só stdlib (+ yt-dlp opcional, fallback do Cobalt). Tudo num arquivo de propósi
 """
 import base64
 import glob
+import gzip
 import html
 import ipaddress
 import io
@@ -3022,11 +3023,12 @@ LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32
         '<path d="M13 10.5v11l9-5.5z" fill="var(--accfg)"/></svg>')
 
 
-def page(active, body, flash=""):
+def page(active, body, flash="", refresh=False):
     nav = "".join(f'<a href="{h}"{" aria-current=page" if h == active else ""}>{t}</a>' for h, t in (("/", "Itens"), ("/config", "Configurações")))
     fl = f'<p class="flash" role="status">{e(flash)}</p>' if flash else ""
     tema = {"claro": ' data-tema="claro"', "escuro": ' data-tema="escuro"'}.get(cfg().get("ui_tema"), "")
-    return (f'<!doctype html><html lang="pt-BR"{tema}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    refresh = '<meta http-equiv="refresh" content="15">' if refresh else ""
+    return (f'<!doctype html><html lang="pt-BR"{tema}><head><meta charset="utf-8">{refresh}<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Video KB</title><style>{CSS}</style></head><body><header class="top"><a class="brand" href="/">{LOGO}VIDEO KB</a>'
             '<form class="add" method="post" action="/add"><label for="u" class="vh">Adicionar link</label>'
             '<input id="u" name="url" type="url" required placeholder="Cole um link (Reels, TikTok, YouTube, página, PDF)" autocomplete="off">'
@@ -3086,7 +3088,7 @@ def url_com(p, **mudar):
     return "/" + ("?" + urlencode(v) if v else "")
 
 
-def item_html(i, sb_url):
+def item_html(i, sb_url, volta=""):
     tags = "".join(f'<a class="tag" href="{e(url_com({}, tag=t))}">#{e(t)}</a>' for t in i["tags"])
     thumb = (f'<img src="/capa/{i["id"]}" alt="" loading="lazy" width="54" height="72">' if i["capa"] else e(i["fonte"][:1] or "?"))
     link = f' href="{e(i["orig"])}" rel="noreferrer"' if i["orig"] else ""
@@ -3096,11 +3098,12 @@ def item_html(i, sb_url):
     if i["page"] and sb_url:
         acoes.append(f'<a href="{e(sb_url.rstrip("/") + "/" + urllib.request.quote(i["page"]))}" rel="noreferrer">Abrir no SilverBullet</a>')
     conf = "" if i["status"] in ("erro", "ignorado") else ' onsubmit="return confirm(\'Refazer este item do zero? Baixa, transcreve e resume de novo.\')"'
-    acoes.append(f'<form method="post" action="/item/{i["id"]}/reprocessar"{conf}><button class="lnk" type="submit">'
+    volta_h = f'<input type="hidden" name="volta" value="{e(volta)}">' if volta else ""
+    acoes.append(f'<form method="post" action="/item/{i["id"]}/reprocessar"{conf}>{volta_h}<button class="lnk" type="submit">'
                  f'{"Tentar de novo" if i["status"] == "erro" else "Guardar mesmo assim" if i["status"] == "ignorado" else "Reprocessar"}</button></form>')
-    acoes.append(f'<form method="post" action="/remover/{i["id"]}" onsubmit="return confirm(\'Apagar este item do Video KB?\')">'
+    acoes.append(f'<form method="post" action="/remover/{i["id"]}" onsubmit="return confirm(\'Apagar este item do Video KB?\')">{volta_h}'
                  '<button class="lnk" type="submit">Apagar</button></form>')
-    return (f'<li class="item"><a class="thumb"{link} tabindex="-1" aria-hidden="true">{thumb}</a><div>'
+    return (f'<li class="item"><a class="thumb"{link} tabindex="-1" aria-hidden="true">{thumb}</a><div id="item-{i["id"]}">'
             f'<h2><a{link}>{e(i["titulo"])}</a></h2>'
             + (f'<p class="desc">{tags}{e(i["texto"])}</p>' if tags or i["texto"] else "")
             + f'<div class="meta"><span>{quando(i["created"])}</span><span>{e(i["fonte"])}</span><span>{KIND_PT.get(i["kind"], "Tipo ?")}</span>{st}'
@@ -3127,7 +3130,7 @@ def queue_page(flash="", p=None):
     chips = (f'<p class="chips">{" · ".join(chips)} <a href="/">Limpar filtros</a></p>' if p else "")
     vazio = ('<p class="empty">Nada encontrado com esses filtros. <a href="/">Limpar filtros</a></p>' if todos
              else '<p class="empty">Nenhum item ainda. Cole um link no topo ou ligue um coletor.</p>')
-    corpo = (f'<ul class="lista">{"".join(item_html(i, sb_url) for i in lista[:200])}</ul>' if lista else vazio)
+    corpo = (f'<ul class="lista">{"".join(item_html(i, sb_url, url_com(p)) for i in lista[:200])}</ul>' if lista else vazio)
     if len(lista) > 200:
         corpo += f'<p class="hint">Mostrando 200 de {len(lista)}. Refine a busca.</p>'
     # lateral: assuntos e tags com contagem (sobre todos os itens), tags agrupadas pela inicial como no Linkding
@@ -3167,7 +3170,7 @@ def queue_page(flash="", p=None):
             + (f'<h2 class="side">Coletores</h2><ul class="cols">{"".join(cols)}</ul>' if cols else "")
             + ("" if lt or nuvem or cols else '<h2 class="side">Assuntos</h2><p class="hint">Aparecem aqui quando o primeiro item ficar pronto.</p>')
             + "</aside></div>")
-    return page("/", body, flash)
+    return page("/", body, flash, refresh=any(i["status"] in ("fila", "rodando") for i in todos))
 
 
 def campo(k, label, t, hint, v):
@@ -3380,6 +3383,18 @@ class H(BaseHTTPRequestHandler):
 
     def send(self, code, body, ctype="text/html; charset=utf-8", extra=(), cache="no-store"):
         b = body.encode() if isinstance(body, str) else body
+        extra = list(extra)
+        if b and ctype.startswith("text/") and not any(k.lower() == "content-encoding" for k, _ in extra):
+            aceitos = {}
+            for parte in (self.headers.get("Accept-Encoding") or "").split(","):
+                tok, _, qv = parte.strip().partition(";")
+                try:
+                    aceitos[tok.strip().lower()] = float(qv.strip()[2:]) if qv.strip().startswith("q=") else 1.0
+                except ValueError:
+                    aceitos[tok.strip().lower()] = 1.0
+            if aceitos.get("gzip", 0) > 0:
+                b = gzip.compress(b)
+                extra += [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
@@ -3390,8 +3405,13 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def go(self, flash=""):
-        self.send(303, "", extra=[("Location", "/?m=" + urllib.request.quote(flash) if flash else "/")])
+    def go(self, flash="", volta="", ancora=""):
+        u = urlsplit(volta) if volta else None
+        qs = [(k, v) for k, v in parse_qsl(u.query) if k in ("q", "status", "fonte", "tag", "tema")] if u and not u.scheme and not u.netloc and u.path == "/" else []
+        if flash:
+            qs.append(("m", flash))
+        dest = "/" + ("?" + urlencode(qs) if qs else "") + (f"#{ancora}" if re.fullmatch(r"item-\d+", ancora or "") else "")
+        self.send(303, "", extra=[("Location", dest)])
 
     def do_GET(self):
         u = urlsplit(self.path)
@@ -3499,10 +3519,10 @@ class H(BaseHTTPRequestHandler):
                 sb_remover_pagina(j)
                 q("INSERT OR IGNORE INTO removidos VALUES(?)", (j["url"],))
             q("DELETE FROM jobs WHERE id=?", (int(m[1]),))  # só tira da fila do Video KB; `seen` fica, coletor não re-adiciona
-            self.go("Removido.")
+            self.go("Removido.", (form.get("volta") or [""])[0], f"item-{m[1]}")
         elif m := re.fullmatch(r"/item/(\d+)/reprocessar", path):
             reprocessar_item(int(m[1]))
-            self.go("Reprocessando.")
+            self.go("Reprocessando.", (form.get("volta") or [""])[0], f"item-{m[1]}")
         else:
             self.send(404, "não encontrado", "text/plain")
 
