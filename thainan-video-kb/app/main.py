@@ -1943,8 +1943,11 @@ def codec_video(path):
     """Codec de vídeo pelo ffprobe (ex.: 'h264', 'hevc'). '' = não deu pra medir."""
     try:
         p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
-        return p.stdout.strip().splitlines()[0].strip().lower() if p.stdout.strip() else ""
-    except (OSError, IndexError, subprocess.TimeoutExpired):
+        for linha in p.stdout.splitlines():  # primeira linha com conteúdo, só o primeiro campo
+            if linha.strip():
+                return linha.strip().split(",", 1)[0].strip().lower()
+        return ""
+    except (OSError, subprocess.TimeoutExpired):
         return ""
 
 
@@ -2020,9 +2023,9 @@ def sb_midia(j, c):
             sb_put(c, f"{R}/videos/{j['id']}.mp4", open(enviar, "rb").read(), "video/mp4")
             sb["video"] = f"{R}/videos/{j['id']}.mp4"
         elif acao == "comprimir":
-            log(f"job {j['id']}: vídeo não coube em {lim // MB} MB nem comprimido; página fica com capa e link")
+            log(f"job {j['id']}: compressão falhou ou não coube em {lim // MB} MB; página fica com capa e link")
         elif acao == "enviar":
-            log(f"job {j['id']}: vídeo fora do H.264 e a transcodificação não coube em {lim // MB} MB; página fica com capa e link")
+            log(f"job {j['id']}: vídeo fora do H.264 e a transcodificação falhou ou não coube em {lim // MB} MB; página fica com capa e link")
         run_crv(media, out, 24)
         with open(os.path.join(out, "frames.json")) as f:
             frames = json.load(f)["frames"]
