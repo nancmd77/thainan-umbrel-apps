@@ -854,6 +854,10 @@ class T(unittest.TestCase):
             self.assertEqual(main.codec_video("x.mp4"), "h264")
         with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="")):
             self.assertEqual(main.codec_video("x.mp4"), "")  # sem leitura: desconhecido, não bloqueia
+        with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="hevc,extra\n")):
+            self.assertEqual(main.codec_video("x.mp4"), "hevc")  # só o primeiro campo da linha
+        with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="\n\nh264\n")):
+            self.assertEqual(main.codec_video("x.mp4"), "h264")  # linhas vazias antes são ignoradas
 
     def test_prepara_upload_so_sobe_h264(self):
         with mock.patch.object(main, "comprimir", lambda *a: "cmp.mp4") as _:
