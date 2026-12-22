@@ -847,6 +847,27 @@ class T(unittest.TestCase):
             self.assertEqual(main.comprimir(src, dst, 950, 10), dst)
         self.assertIsNone(main.comprimir(src, dst, 950, 0))  # sem duração não dá pra calcular bitrate
 
+    def test_codec_video(self):
+        with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="hevc\n")):
+            self.assertEqual(main.codec_video("x.mp4"), "hevc")
+        with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="h264\n")):
+            self.assertEqual(main.codec_video("x.mp4"), "h264")
+        with mock.patch.object(main.subprocess, "run", lambda *a, **k: mock.Mock(stdout="")):
+            self.assertEqual(main.codec_video("x.mp4"), "")  # sem leitura: desconhecido, não bloqueia
+
+    def test_prepara_upload_so_sobe_h264(self):
+        with mock.patch.object(main, "comprimir", lambda *a: "cmp.mp4") as _:
+            with mock.patch.object(main, "codec_video", lambda p: "h264"):
+                self.assertEqual(main.prepara_upload("m.mp4", "c.mp4", "enviar", 10, 5, None), "m.mp4")  # H.264: original, sem reencodar
+            with mock.patch.object(main, "codec_video", lambda p: "hevc"):
+                self.assertEqual(main.prepara_upload("m.mp4", "c.mp4", "enviar", 10, 5, None), "cmp.mp4")  # HEVC: transcodifica
+            with mock.patch.object(main, "codec_video", lambda p: ""):
+                self.assertEqual(main.prepara_upload("m.mp4", "c.mp4", "enviar", 10, 5, None), "m.mp4")  # desconhecido: mantém
+            self.assertEqual(main.prepara_upload("m.mp4", "c.mp4", "comprimir", 10, 5, None), "cmp.mp4")
+            self.assertIsNone(main.prepara_upload("m.mp4", "c.mp4", "link", 0, 5, None))
+        with mock.patch.object(main, "comprimir", lambda *a: None), mock.patch.object(main, "codec_video", lambda p: "hevc"):
+            self.assertIsNone(main.prepara_upload("m.mp4", "c.mp4", "enviar", 10, 5, None))  # HEVC sem transcode viável: não sobe quebrado
+
     def test_valida_numeros(self):
         self.assertEqual(main.valida("curto_mb", " 80 "), "80")
         for ruim in ("abc", "4", "2001", "1.5", ""):
