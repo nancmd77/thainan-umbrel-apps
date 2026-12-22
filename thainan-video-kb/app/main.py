@@ -1938,6 +1938,29 @@ def duracao(path):
         return 0
 
 
+def codec_video(path):
+    """Codec de vídeo pelo ffprobe (ex.: 'h264', 'hevc'). '' = não deu pra medir."""
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
+        return p.stdout.strip().splitlines()[0].strip().lower() if p.stdout.strip() else ""
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        return ""
+
+
+def prepara_upload(media, cmp, acao, lim, dur, alt):
+    """Arquivo pronto pra subir pro SilverBullet, sempre H.264 (HEVC não decodifica no Chrome do Windows).
+    'enviar' com codec conhecido fora do H.264 passa pelo comprimir() (H.264 + faststart); codec desconhecido
+    mantém o comportamento antigo. Devolve None quando nada pode subir."""
+    if acao == "link":
+        return None
+    if acao == "comprimir":
+        return comprimir(media, cmp, lim, dur, alt)
+    codec = codec_video(media)
+    if codec and codec != "h264":
+        return comprimir(media, cmp, lim, dur, alt)
+    return media
+
+
 def plano_video(c, tamanho, dur):
     """O que fazer com o vídeo no SilverBullet: ("enviar"|"comprimir"|"link", limite em bytes, altura máx. ou None).
     Curto (dur desconhecida conta como curto: IG/TikTok): cabe = original; não cabe = comprime mantendo a resolução.
@@ -1991,12 +2014,14 @@ def sb_midia(j, c):
             raise RuntimeError("só áudio, sem vídeo")
         dur = duracao(media) or d.get("dur", 0)
         acao, lim, alt = plano_video(c, os.path.getsize(media), dur)
-        enviar = media if acao == "enviar" else comprimir(media, cmp, lim, dur, alt) if acao == "comprimir" else None
+        enviar = prepara_upload(media, cmp, acao, lim, dur, alt)
         if enviar:
             sb_put(c, f"{R}/videos/{j['id']}.mp4", open(enviar, "rb").read(), "video/mp4")
             sb["video"] = f"{R}/videos/{j['id']}.mp4"
         elif acao == "comprimir":
             log(f"job {j['id']}: vídeo não coube em {lim // MB} MB nem comprimido; página fica com capa e link")
+        elif acao == "enviar":
+            log(f"job {j['id']}: vídeo fora do H.264 e a transcodificação não coube em {lim // MB} MB; página fica com capa e link")
         run_crv(media, out, 24)
         with open(os.path.join(out, "frames.json")) as f:
             frames = json.load(f)["frames"]
