@@ -10,6 +10,9 @@ services:
     image: python:3.12-slim
     restart: unless-stopped
     mem_limit: 4g
+    # Sem core dump (1.0.8): cada queda do Bun gravava ~3 GB e atrasava a saida em ~65 s.
+    ulimits:
+      core: 0
     healthcheck:
       test: ["CMD", "python3", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 6767), timeout=5); s.close()"]
       interval: 30s
@@ -22,7 +25,7 @@ services:
       # Copia a chave sm_ pro app tailscale (o Hark le por la), igual ao padrao da instancia original.
       - ${APP_DATA_DIR}/../tailscale/data:/ts
     environment:
-      REF: thainan-supermemory-pt-v1.0.7
+      REF: thainan-supermemory-pt-v1.0.8
       DATA_DIR: /data
       APP_DIR: /data/app
       SUPERMEMORY_DATA_DIR: /data

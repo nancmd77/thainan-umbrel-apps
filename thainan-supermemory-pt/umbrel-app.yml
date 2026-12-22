@@ -4,7 +4,7 @@ name: Supermemory_PTBR
 tagline: Motor de memória e continual learning para agentes de IA
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-pt/icon.png
 category: AI
-version: "1.0.7"
+version: "1.0.8"
 port: 8616
 description: >-
   Segunda instancia do Supermemory Local, hoje a memoria principal em portugues. Embeddings multilingues gemini-embedding-2-1024 (Gemini Embedding 2, 1024 dimensoes) pelo LiteLLM do Nonve e LLM gpt-6.2-sol-low-fast pelo CLIProxyAPI, passando pelo llmproxy local (porta 20129), que repara o JSON das respostas.
@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  Menos quedas e quedas quase invisiveis: o GC do Bun embutido roda sem modo concorrente e com 1 marcador (BUN_JSC_useConcurrentGC=0, BUN_JSC_numberOfGCMarkers=1), e o entrypoint religa so o supermemory-server em ~5 s quando ele cai, sem reiniciar o container (mais de 5 quedas em 5 min: espera 60 s). Cada queda fica em data/quedas.log com horario (UTC-03), codigo e sinal. Criar a pasta data/servidor-teste-queda simula uma queda para teste.
+  Quedas mais curtas: o core dump do supermemory-server foi desligado (ulimit -c 0 no entrypoint e ulimits core 0 no compose). Antes cada queda do Bun gravava ~3 GB no SSD e o processo levava ~65 s pra morrer antes do religamento. O log mostra o limite de core a cada subida.
 dependencies: []
 path: ""
 defaultUsername: ""

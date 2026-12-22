@@ -202,6 +202,11 @@ exec 3<>"$FIFO"
 python3 -u "$APP_DIR/filter_stream.py" < "$FIFO" &
 FILTER_PID=$!
 
+# Sem core dump (1.0.8): o Bun gravava ~3 GB em / do container a cada queda e o processo
+# levava ~65 s pra morrer, atrasando o religamento. Vale pra este shell e tudo que ele inicia.
+ulimit -c 0 2>/dev/null || ulimit -S -c 0 2>/dev/null || true
+echo "[entrypoint] limite de core dump: soft $(ulimit -S -c) / hard $(ulimit -H -c) (0 = desligado)"
+
 QUEDAS_RECENTES=""
 while [ "$STOPPING" = "0" ]; do
     echo "[entrypoint] Iniciando supermemory-server na porta 6767..."
@@ -215,7 +220,7 @@ while [ "$STOPPING" = "0" ]; do
     SERVER_PID=$!
     echo "$SERVER_PID" > "$SERVER_PIDFILE"
     # Confere no log que as variáveis BUN_JSC_* chegaram ao processo (só elas; nada de chaves).
-    ( sleep 3; v=$(tr '\0' '\n' < "/proc/$SERVER_PID/environ" 2>/dev/null | grep '^BUN_JSC_' | tr '\n' ' ' || true); echo "[server-vigia] servidor pid $SERVER_PID no ar; env: ${v:-nenhuma BUN_JSC_}" ) &
+    ( sleep 3; v=$(tr '\0' '\n' < "/proc/$SERVER_PID/environ" 2>/dev/null | grep '^BUN_JSC_' | tr '\n' ' ' || true); c=$(awk '/^Max core file size/ {print $5 "/" $6}' "/proc/$SERVER_PID/limits" 2>/dev/null || true); echo "[server-vigia] servidor pid $SERVER_PID no ar; core: ${c:-?}; env: ${v:-nenhuma BUN_JSC_}" ) &
 
     # Aguarda supermemory-server finalizar
     rc=0

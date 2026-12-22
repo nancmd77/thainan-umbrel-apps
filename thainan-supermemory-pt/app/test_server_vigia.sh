@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Teste do religamento do supermemory-server (entrypoint.sh, 1.0.7), com servidor falso.
+# Teste do religamento do supermemory-server (entrypoint.sh, 1.0.7/1.0.8), com servidor falso.
 # Uso: bash test_server_vigia.sh   (não usa rede nem o binário real)
 set -eo pipefail
 APP="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +23,8 @@ MAIN=$!
 pidup(){ for i in $(seq 1 40); do [ -s $T/server.pid ] && [ "$(cat $T/server.pid)" != "${1:-}" ] && kill -0 "$(cat $T/server.pid)" 2>/dev/null && return 0; sleep 0.25; done; return 1; }
 pidup || { echo "FALHA: servidor nao subiu"; cat $T/out.log; exit 1; }
 P1=$(cat $T/server.pid); F1=$(cat $T/filho.pid); echo "1) servidor falso no ar pid $P1"
-sleep 3.5; grep -q "env: BUN_JSC_" $T/out.log && echo "2) env conferida no log: $(grep -o 'env: .*' $T/out.log | head -1)" || { echo "FALHA: env nao logada"; cat $T/out.log; exit 1; }
+sleep 3.5; grep -q "limite de core dump: soft 0 / hard 0" $T/out.log && grep -q "core: 0/0;" $T/out.log && echo "2a) core dump desligado: $(grep -o 'core: [^;]*' $T/out.log | head -1)" || { echo "FALHA: core dump nao desligado"; cat $T/out.log; exit 1; }
+grep -q "env: BUN_JSC_" $T/out.log && echo "2) env conferida no log: $(grep -o 'env: .*' $T/out.log | head -1)" || { echo "FALHA: env nao logada"; cat $T/out.log; exit 1; }
 t0=$(date +%s); kill -SEGV $P1
 pidup $P1 || { echo "FALHA: nao religou"; cat $T/out.log; exit 1; }
 t1=$(date +%s); echo "3) SIGSEGV em $P1 -> religado $(cat $T/server.pid) em $((t1-t0)) s"
