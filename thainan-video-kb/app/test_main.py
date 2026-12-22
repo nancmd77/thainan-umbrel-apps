@@ -1686,6 +1686,38 @@ class TDuplicadas(unittest.TestCase):
         for rel in arquivos:
             self.assertFalse((Path(self.sb) / rel).exists(), rel)
 
+    def test_remover_preserva_midia_compartilhada_com_outra_pagina(self):
+        # Páginas diferentes, mesmo vídeo: excluir um job não pode apagar o vídeo do outro.
+        video = "midia/mesmo.mp4"
+        for rel in ("Reels/Um.md", "Reels/Dois.md", video):
+            p = Path(self.sb) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x")
+        um = self._job(page="Reels/Um")
+        um["data"]["sb"] = {"page": "Reels/Um", "video": video}
+        main.save(um)
+        main.add_job("https://example.com/dois")
+        dois = main.job(2)
+        dois["data"]["sb"] = {"page": "Reels/Dois", "video": video}
+        main.save(dois)
+        main.sb_remover_pagina(main.job(1))
+        self.assertFalse((Path(self.sb) / "Reels/Um.md").exists())
+        self.assertTrue((Path(self.sb) / video).is_file())
+        self.assertTrue((Path(self.sb) / "Reels/Dois.md").is_file())
+        main.q("DELETE FROM jobs WHERE id=1")  # a rota /remover apaga a linha depois da página
+        main.sb_remover_pagina(main.job(2))
+        self.assertFalse((Path(self.sb) / video).exists())
+
+    def test_remover_resume_falhas_no_log(self):
+        import contextlib
+        j = self._job(page="Reels/Falha")
+        j["data"]["sb"] = {"page": "Reels/Falha", "video": "../fora.mp4"}  # fora da pasta: sb_apagar recusa
+        main.save(j)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main.sb_remover_pagina(main.job(1))
+        self.assertIn("1 arquivo(s) não apagado(s)", buf.getvalue())
+
     def test_github_dono_com_license(self):
         import base64
 
