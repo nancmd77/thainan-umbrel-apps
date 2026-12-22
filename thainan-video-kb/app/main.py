@@ -1641,6 +1641,9 @@ def sb_put(c, path, data, ctype="text/markdown"):
 def sb_apagar(path):
     """Apaga um arquivo do SilverBullet pela pasta local (SB_LOCAL já conferida por quem chama).
     True se o arquivo sumiu ou já não existia; o que ficar para trás vai pro log."""
+    if not isinstance(path, str):
+        log("remoção do SilverBullet: caminho inválido, não apaguei:", path)
+        return False
     try:
         f = sb_local(path)
     except ValueError:
@@ -1656,31 +1659,39 @@ def sb_apagar(path):
     return True
 
 
+def _pagina_compartilhada(jid, page):
+    """True se outro job aponta pra mesma página do SilverBullet. Filtra no SQL com
+    json_extract; se o SQLite local não tiver JSON1, cai pra varredura em Python."""
+    try:
+        return bool(q("SELECT 1 FROM jobs WHERE id != ? AND json_extract(data, '$.sb.page') = ? LIMIT 1", (jid, page)))
+    except sqlite3.Error:
+        pass
+    for r in q("SELECT data FROM jobs WHERE id != ?", (jid,)):
+        try:
+            outra = (json.loads(r["data"] or "{}").get("sb") or {}).get("page")
+        except (ValueError, AttributeError):
+            continue
+        if outra == page:
+            return True
+    return False
+
+
 def sb_remover_pagina(j):
     """Exclusão do job: apaga página, vídeo, capa e quadros pelos caminhos guardados em
     j["data"]["sb"], sem depender do frontmatter da página. Página que outro job ainda
-    referencia fica de pé: não é órfã enquanto o outro dono existir."""
+    referencia fica de pé, com a mídia dela: não é órfã enquanto o outro dono existir."""
     sb = (j.get("data") or {}).get("sb") or {}
-    page, alvos = sb.get("page"), []
+    page, alvos, quadros = sb.get("page"), [], []
     if page:
-        compartilhada = False
-        for r in q("SELECT data FROM jobs WHERE id != ?", (j["id"],)):
-            try:
-                outra = (json.loads(r["data"] or "{}").get("sb") or {}).get("page")
-            except (ValueError, AttributeError):
-                continue
-            if outra == page:
-                compartilhada = True
-                break
-        if compartilhada:
+        if _pagina_compartilhada(j["id"], page):
             log(f"job {j['id']}: página {page} ainda é de outro job, não apaguei")
         else:
             alvos.append(page + ".md")
-    for chave in ("video", "capa"):
-        if sb.get(chave):
-            alvos.append(sb[chave])
-    quadros = [item["img"] for item in sb.get("linha") or [] if isinstance(item, dict) and item.get("img")]
-    alvos += quadros
+            for chave in ("video", "capa"):
+                if sb.get(chave):
+                    alvos.append(sb[chave])
+            quadros = [item["img"] for item in sb.get("linha") or [] if isinstance(item, dict) and item.get("img")]
+            alvos += quadros
     if not alvos:
         return
     if not SB_LOCAL:

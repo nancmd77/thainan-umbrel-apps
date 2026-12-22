@@ -1636,6 +1636,35 @@ class TDuplicadas(unittest.TestCase):
         self.assertIsNone(main.job(1))
         self.assertFalse((Path(self.sb) / page).exists())
 
+    def test_remover_pagina_compartilhada_preserva_midia(self):
+        sbinfo = {
+            "page": "Reels/Compartilhado",
+            "video": "midia/compartilhado.mp4",
+            "capa": "midia/compartilhado.jpg",
+            "linha": [{"img": "quadros/7/q1.jpg"}, {"img": "quadros/7/q2.jpg"}],
+        }
+        arquivos = ["Reels/Compartilhado.md", sbinfo["video"], sbinfo["capa"]] + [item["img"] for item in sbinfo["linha"]]
+        for rel in arquivos:
+            p = Path(self.sb) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x")
+        dono = self._job(page=sbinfo["page"])
+        dono["data"]["sb"] = sbinfo
+        main.save(dono)
+        main.add_job("https://example.com/outro")
+        outro = main.job(2)
+        outro["data"]["sb"] = sbinfo
+        main.save(outro)
+        # Excluir um dos donos não apaga página nem mídia: o outro job ainda usa.
+        main.sb_remover_pagina(main.job(2))
+        for rel in arquivos:
+            self.assertTrue((Path(self.sb) / rel).is_file(), rel)
+        # Sem o segundo dono no banco, excluir o último apaga tudo.
+        main.q("DELETE FROM jobs WHERE id=2")
+        main.sb_remover_pagina(main.job(1))
+        for rel in arquivos:
+            self.assertFalse((Path(self.sb) / rel).exists(), rel)
+
     def test_github_dono_com_license(self):
         import base64
 
