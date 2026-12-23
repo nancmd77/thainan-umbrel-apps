@@ -123,7 +123,8 @@ services:
         fi
         # Origem do próprio nó (https://agentation.<tailnet>.ts.net), escrita pelo container tailscale:
         # o navegador manda Origin até em POST da mesma origem, então as páginas de /esbocos precisam dela.
-        i=0; while [ ! -s /data/.origem-tailnet ] && [ $$i -lt 45 ]; do sleep 2; i=$$((i+1)); done
+        # Sem esse arquivo o nó ainda não foi aprovado e nada chega aqui pela tailnet: esperar o tempo que for.
+        i=0; while [ ! -s /data/.origem-tailnet ]; do [ $$((i % 30)) -eq 0 ] && echo "esperando o nó Tailscale (data/agentation/.origem-tailnet)"; sleep 2; i=$$((i+1)); done
         O=$$(grep -E '^https://[a-z0-9.-]+[.]ts[.]net$$' /data/.origem-tailnet 2>/dev/null | head -1)
         if [ -n "$$O" ]; then export AGENTATION_CORS_ORIGINS="$$AGENTATION_CORS_ORIGINS,$$O"; fi
         echo "CORS: $$AGENTATION_CORS_ORIGINS"
