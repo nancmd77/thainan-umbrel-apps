@@ -27,13 +27,16 @@ services:
       - ${APP_DATA_DIR}/data/tailscale:/var/lib/tailscale
       - ${APP_DATA_DIR}/data/www:/www
       - ${APP_DATA_DIR}/data/agentation:/agentation-data
+      - ${APP_DATA_DIR}/data/esbocos:/esbocos-data
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         S=/tmp/tailscaled.sock
         T="tailscale --socket=$$S"
-        mkdir -p /www /agentation-data
-        chown 1000:1000 /agentation-data
+        mkdir -p /www /agentation-data /esbocos-data
+        chown 1000:1000 /agentation-data /esbocos-data
+        # /esbocos/x.html funciona com ou sem o serve tirar o prefixo do caminho.
+        [ -e /esbocos-data/esbocos ] || ln -s . /esbocos-data/esbocos
         pagina() {
           cat > /www/index.tmp <<HTML
         <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="20"><title>Agentation (Nonve)</title>
@@ -42,6 +45,7 @@ services:
         <p>Estado do nó Tailscale: <code>$$1</code></p>
         $$2
         <p>Barra no clube (só build de teste): <code>&lt;Agentation endpoint="https://$$3" /&gt;</code></p>
+        <p>Páginas estáticas para anotar (pasta data/esbocos): <code>https://$$3/esbocos/</code></p>
         <p>Hark (MCP stdio): <code>agentation-mcp server --mcp-only --http-url https://$$3</code></p>
         <p>Só acessível por quem está na tailnet. Atualizado: $$(date -u +%FT%TZ)</p>
         </body></html>
@@ -67,7 +71,11 @@ services:
           if [ "$$EST" = "Running" ]; then
             if [ -z "$$SERVE_OK" ]; then
               # Só tailnet: serve (HTTPS 443 com certificado do ts.net) -> agentation no mesmo namespace de rede.
-              $$T serve --bg --https=443 http://127.0.0.1:4747 && SERVE_OK=1 && echo "serve ok em https://$$DNS"
+              $$T serve --bg --https=443 http://127.0.0.1:4747 && $$T serve --bg --https=443 --set-path=/esbocos http://127.0.0.1:8081 && SERVE_OK=1 && echo "serve ok em https://$$DNS (/ e /esbocos)"
+            fi
+            # O próprio endereço do nó entra no CORS do agentation (páginas servidas em /esbocos, mesma origem).
+            if [ -n "$$DNS" ] && [ "$$(cat /agentation-data/.origem-tailnet 2>/dev/null)" != "https://$$DNS" ]; then
+              echo "https://$$DNS" > /agentation-data/.origem-tailnet
             fi
             pagina "conectado" "" "$$DNS"
           elif [ -n "$$URL" ]; then
@@ -97,7 +105,8 @@ services:
       NPM_CONFIG_CACHE: /data/.npm
       NPM_CONFIG_UPDATE_NOTIFIER: "false"
       AGENTATION_MCP_VERSION: "1.3.2"
-      # Origens exatas que podem usar a barra. Hoje só o clube em modo dev no PC (vite, porta 5000).
+      # Origens exatas que podem usar a barra: o clube em modo dev no PC (vite, porta 5000).
+      # O endereço do próprio nó (https://agentation.<tailnet>.ts.net, páginas de /esbocos) é somado no início.
       # Para um servidor de teste, acrescentar a origem exata dele aqui (nunca a produção).
       AGENTATION_CORS_ORIGINS: "http://localhost:5000,http://127.0.0.1:5000"
     volumes:
@@ -112,5 +121,35 @@ services:
           until npm install --prefix /data/app --no-audit --no-fund "agentation-mcp@$$V"; do echo "npm falhou, nova tentativa em 30 s"; sleep 30; done
           echo "$$V" > /data/app/.versao
         fi
+        # Origem do próprio nó (https://agentation.<tailnet>.ts.net), escrita pelo container tailscale:
+        # o navegador manda Origin até em POST da mesma origem, então as páginas de /esbocos precisam dela.
+        i=0; while [ ! -s /data/.origem-tailnet ] && [ $$i -lt 45 ]; do sleep 2; i=$$((i+1)); done
+        O=$$(grep -E '^https://[a-z0-9.-]+[.]ts[.]net$$' /data/.origem-tailnet 2>/dev/null | head -1)
+        if [ -n "$$O" ]; then export AGENTATION_CORS_ORIGINS="$$AGENTATION_CORS_ORIGINS,$$O"; fi
+        echo "CORS: $$AGENTATION_CORS_ORIGINS"
         # Anotações persistem em /data/.agentation/store.db (SQLite).
         exec /data/app/node_modules/.bin/agentation-mcp server --host 0.0.0.0 --port 4747
+
+  # Páginas estáticas (esboços) para anotar com a barra, servidas na MESMA origem do nó
+  # em https://agentation.<tailnet>.ts.net/esbocos/ (tailscale serve --set-path). Só tailnet.
+  # Arquivos em data/esbocos; só escuta em 127.0.0.1 dentro do namespace do nó.
+  esbocos:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 32m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${APP_DATA_DIR}/data/esbocos:/srv:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '%s\n' '.html:text/html; charset=utf-8' '.css:text/css; charset=utf-8' '.js:text/javascript; charset=utf-8' '.woff2:font/woff2' '.png:image/png' '.svg:image/svg+xml' '.txt:text/plain; charset=utf-8' > /tmp/httpd.conf
+        exec httpd -f -p 127.0.0.1:8081 -h /srv -c /tmp/httpd.conf
