@@ -18,8 +18,13 @@ import logging
 import feedparser
 import httpx
 
-# o Scrapling (reserva pra página que barra o httpx) loga cada página em INFO; no log do app só interessa o resumo
-logging.getLogger("scrapling").setLevel(logging.ERROR)
+# o Scrapling (reserva pra página que barra o httpx) loga cada página em INFO e põe o nível no import; no log do app
+# só interessa o resumo, então importa antes e cala depois
+try:
+    import scrapling.core.utils  # noqa: F401
+except Exception:
+    pass
+logging.getLogger("scrapling").setLevel(logging.CRITICAL)
 
 PROXY = os.environ.get("RADAR_PROXY", "socks5://localhost:1055")
 # Scrapling (curl_cffi) quer socks5h pra resolver DNS pelo proxy; sem proxy (no Nonve, que já é o exit node) vai None
@@ -172,7 +177,7 @@ BUSCA_MOTORES = [m.strip() for m in os.environ.get("RADAR_BUSCA_MOTORES", "paral
 BUSCA_INTERVALO_H = float(os.environ.get("RADAR_BUSCA_INTERVALO_H", "3"))
 BUSCA_STATUS = {}          # consulta -> texto pra saude_fontes / log
 BUSCA_IDS_RODADA = set()   # ids do Reddit vistos nas buscas desta rodada (corrige a âncora no fim)
-BUSCA_SEM = threading.BoundedSemaphore(int(os.environ.get("RADAR_BUSCA_PARALELAS", "2")))  # o Parallel barra rajada
+BUSCA_SEM = threading.BoundedSemaphore(int(os.environ.get("RADAR_BUSCA_PARALELAS", "1")))  # o Parallel barra rajada
 BUSCA_FORCAR = {"sim": False}
 EVITAR = set()             # domínios do brief ("## Evitar fontes")
 _LOCK_DB = threading.Lock()
@@ -221,15 +226,21 @@ def buscar(q, max_results=10):
         body = {"query": q, "max_results": max_results}
         if m != "auto":
             body["engine"] = m
-        try:
-            with BUSCA_SEM:
-                r = _busca_cli().post("/search", json=body)
-            js = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-            if r.status_code == 200 and js.get("results"):
-                return js["results"], js.get("engine") or m, erros
-            erros.append(f"{m}: HTTP {r.status_code} {str((js.get('error') or {}).get('message', ''))[:90]}")
-        except Exception as e:  # noqa
-            erros.append(f"{m}: {type(e).__name__} {str(e)[:90]}")
+        for tentativa in range(2):  # rajada barrada (429/502 do motor): espera e tenta o mesmo motor 1 vez
+            try:
+                with BUSCA_SEM:
+                    r = _busca_cli().post("/search", json=body)
+                js = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+                if r.status_code == 200 and js.get("results"):
+                    return js["results"], js.get("engine") or m, erros
+                msg = str((js.get("error") or {}).get("message", ""))
+                erros.append(f"{m}: HTTP {r.status_code} {msg[:90]}")
+                if tentativa == 0 and m != "auto" and (r.status_code == 429 or "cooling" in msg or "rate" in msg.lower()):
+                    time.sleep(min(60, int(r.headers.get("retry-after"))) if str(r.headers.get("retry-after") or "").isdigit() else 30)
+                    continue
+            except Exception as e:  # noqa
+                erros.append(f"{m}: {type(e).__name__} {str(e)[:90]}")
+            break
     return [], None, erros
 
 
