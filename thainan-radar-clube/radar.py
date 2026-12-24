@@ -28,15 +28,16 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import sys
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.error import HTTPError
+from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
@@ -789,95 +790,178 @@ class ClubeSemRedirecionamento(HTTPRedirectHandler):
         return None  # não repassa a chave a outro destino
 
 
-def envia_clube(envelope):
-    """Envia o feed ao PostgREST. Retorna False em falha, inclusive parcial."""
+CLUBE_ORCAMENTO = 90
+CLUBE_ERROS_DE_DADO = (400, 409, 422)
+
+
+class ClubeFalha(Exception):
+    """Falha fatal do envio, com mensagem segura para o log."""
+
+
+def linha_clube(post, dia, agora):
+    if not isinstance(post, dict):
+        raise ValueError("post")
+    for campo, limite in (("id", None), ("tema", None), ("titulo", 300), ("resumo", 4000)):
+        valor = post.get(campo)
+        if not isinstance(valor, str) or not valor.strip() or (limite and len(valor) > limite):
+            raise ValueError(campo)
+
+    linha = {campo: post.get(campo) for campo in COLUNAS_CLUBE}
+    # Valores opcionais nulos contam como ausentes; as três listas NOT NULL mantêm o padrão [].
+    for campo in ("links", "creditos", "midia", "fontes", "motores_busca", "fatos", "titulos_itens"):
+        valor = linha[campo]
+        if valor is None:
+            if campo in ("links", "creditos", "midia"):
+                linha[campo] = []
+            else:
+                del linha[campo]
+        elif not isinstance(valor, list):
+            raise ValueError(campo)
+    nota = linha["nota"]
+    if nota is None:
+        del linha["nota"]
+    elif type(nota) not in (int, float) or (isinstance(nota, float) and not math.isfinite(nota)):
+        raise ValueError("nota")
+
+    for origem, destino in (("data", "data_fonte"), ("publicado_em", "publicado_em")):
+        valor = post.get(origem)
+        if valor is not None:
+            try:
+                datetime.fromisoformat(valor)
+            except (TypeError, ValueError):
+                raise ValueError(destino) from None
+            linha[destino] = valor
+    conferencia = linha["conferencia"]
+    linha.update(dia=dia, atualizado_em=agora,
+                 conferencia_ok=isinstance(conferencia, dict) and conferencia.get("ok") is True)
+    if linha["oculto"] is None:
+        linha["oculto"] = False
+
     try:
-        arquivo = os.environ.get("RADAR_CLUBE_KEY_FILE", "/data/segredos/clube-service-role")
+        corpo = json.dumps(linha, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        for campo, valor in linha.items():
+            try:
+                json.dumps(valor, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError(campo) from None
+        raise ValueError("json") from None
+    return frozenset(linha), corpo
+
+
+def _envia_clube(pasta, hoje, prazo):
+    arquivo = os.environ.get("RADAR_CLUBE_KEY_FILE", "/data/segredos/clube-service-role")
+    try:
+        with open(arquivo, encoding="utf-8") as f:
+            chave = f.read().strip()
+    except FileNotFoundError:
+        chave = ""
+    if not chave:
+        raise ClubeFalha("sem chave, envio desligado")
+
+    url = os.environ.get("RADAR_CLUBE_URL", "http://thainan-clube-teste_kong_1:8000/rest/v1").rstrip("/")
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ClubeFalha("URL de envio inválida")
+    opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
+
+    def id_log(post):
+        pid = post.get("id") if isinstance(post, dict) else None
+        return " ".join(pid.replace(chave, "[omitida]").splitlines())[:100] if isinstance(pid, str) and pid else "?"
+
+    def postar(lote):
+        req = Request(f"{url}/radar_noticias?on_conflict=id", method="POST",
+                      data=b"[" + b",".join(corpo for _, corpo in lote) + b"]",
+                      headers={"apikey": chave, "Authorization": f"Bearer {chave}",
+                               "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"})
+        restante = prazo - time.monotonic()
+        if restante <= 0:
+            raise ClubeFalha("prazo de envio esgotado")
         try:
-            with open(arquivo, encoding="utf-8") as f:
-                chave = f.read().strip()
+            with opener.open(req, timeout=min(20, restante)) as resposta:
+                status = resposta.status
+        except HTTPError as erro:
+            with erro:
+                status = erro.code
+        except (OSError, HTTPException):
+            if time.monotonic() >= prazo:
+                raise ClubeFalha("prazo de envio esgotado") from None
+            raise ClubeFalha("erro de rede") from None
+        if not 200 <= status < 300 and status not in CLUBE_ERROS_DE_DADO:
+            raise ClubeFalha(f"HTTP {status}")
+        return status
+
+    ok = True
+    agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for atraso in range(3):
+        nome = f"radar-{hoje - timedelta(days=atraso)}.json"
+        try:
+            with open(os.path.join(pasta, nome), encoding="utf-8") as f:
+                envelope = json.load(f)
+            dia, posts = envelope["dia"], envelope["posts"]
+            if date.fromisoformat(dia).isoformat() != dia or not isinstance(posts, list):
+                raise ValueError("envelope")
         except FileNotFoundError:
-            chave = ""
-        if not chave:
-            print("[clube] sem chave, envio desligado")
-            return True
+            if atraso == 0:
+                print(f"[clube] arquivo ausente: {nome}")
+                ok = False
+            continue
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            print(f"[clube] não foi possível ler {nome}")
+            ok = False
+            continue
 
-        dia = envelope["dia"]
-        agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        linhas = []
-        for post in envelope["posts"]:
-            linha = {coluna: post.get(coluna) for coluna in COLUNAS_CLUBE}
-            linha.update(dia=dia, data_fonte=post.get("data"), atualizado_em=agora,
-                         conferencia_ok=(post.get("conferencia") or {}).get("ok") is True)
-            for coluna in ("links", "creditos", "midia", "oculto"):
-                if linha[coluna] is None:
-                    linha[coluna] = False if coluna == "oculto" else []
-            if post.get("publicado_em") is not None:
-                linha["publicado_em"] = post["publicado_em"]
-            linhas.append(linha)
+        grupos = {}
+        for post in posts:
+            pid = id_log(post)
+            try:
+                campos, corpo = linha_clube(post, dia, agora)
+            except ValueError as erro:
+                print(f"[clube] id {pid} ignorado: campo {erro}")
+                ok = False
+                continue
+            grupos.setdefault(campos, []).append((pid, corpo))
 
-        url = os.environ.get("RADAR_CLUBE_URL", "http://thainan-clube-teste_kong_1:8000/rest/v1").rstrip("/")
-        if urlparse(url).scheme not in ("http", "https"):
-            print("[clube] URL de envio inválida")
-            return False
-        opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
+        gravadas = 0
+        for lote in grupos.values():
+            status = postar(lote)
+            if 200 <= status < 300:
+                gravadas += len(lote)
+                continue
+            for item in lote:
+                individual = postar([item]) if len(lote) > 1 else status
+                if 200 <= individual < 300:
+                    gravadas += 1
+                else:
+                    print(f"[clube] id {item[0]}: HTTP {individual}")
+                    ok = False
+        print(f"[clube] {gravadas}/{len(posts)} notícias gravadas (dia {dia})")
+    return ok
 
-        def log(texto):
-            texto = " ".join(texto.replace(chave, "[omitida]").splitlines())
-            print(f"[clube] {texto[:230]}")
 
-        def postar(lote):
-            params = {"on_conflict": "id"}
-            prefer = "resolution=merge-duplicates,return=minimal"
-            if any(linha.keys() != lote[0].keys() for linha in lote):
-                # O PostgREST exige chaves uniformes sem `columns`. Com `missing=default`,
-                # um publicado_em omitido usa o default, mesmo quando outra linha o envia.
-                params["columns"] = ",".join(sorted(set().union(*(linha.keys() for linha in lote))))
-                prefer += ",missing=default"
-            req = Request(f"{url}/radar_noticias?{urlencode(params)}", method="POST",
-                          data=json.dumps(lote, ensure_ascii=False, allow_nan=False).encode("utf-8"),
-                          headers={"apikey": chave, "Authorization": f"Bearer {chave}",
-                                   "Content-Type": "application/json", "Prefer": prefer})
-            for tentativa in range(2):
-                try:
-                    with opener.open(req, timeout=20) as resposta:
-                        return resposta.status, ""
-                except HTTPError as erro:
-                    with erro:
-                        if 500 <= erro.code < 600 and tentativa == 0:
-                            continue
-                        try:
-                            corpo = json.loads(erro.read(8192))
-                            msg = corpo.get("message") if isinstance(corpo, dict) else None
-                        except (ValueError, OSError, HTTPException):
-                            msg = None
-                        detalhe = msg if isinstance(msg, str) and msg else "sem mensagem do PostgREST"
-                        return erro.code, f"HTTP {erro.code}: {detalhe}"
-                except (URLError, OSError, HTTPException):
-                    if tentativa == 1:
-                        return 0, "erro de rede após nova tentativa"
+def envia_clube(pasta, hoje):
+    """Reenvia até três dias, sem interferir no resultado da rodada local."""
+    def esgotou(*_):
+        raise ClubeFalha("prazo de envio esgotado")
 
-        if linhas:
-            status, msg = postar(linhas)
-            if 400 <= status < 500:
-                falhas = 0
-                for linha in linhas:
-                    status, msg = postar([linha])
-                    if not 200 <= status < 300:
-                        falhas += 1
-                        log(f"id {linha['id']}: {msg}")
-                if falhas:
-                    log(f"{len(linhas) - falhas}/{len(linhas)} notícias gravadas (dia {dia})")
-                    return False
-            elif not 200 <= status < 300:
-                log(f"lote: {msg}")
-                return False
-        log(f"{len(linhas)} notícias gravadas (dia {dia})")
-        return True
+    try:
+        prazo = time.monotonic() + CLUBE_ORCAMENTO
+        # O timeout do socket é por operação. O alarme limita o envio inteiro no CLI Linux.
+        anterior = signal.signal(signal.SIGALRM, esgotou)
+        try:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                esgotou()
+            signal.setitimer(signal.ITIMER_REAL, restante)
+            return _envia_clube(pasta, hoje, prazo)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, anterior)
+    except ClubeFalha as erro:
+        print(f"[clube] {erro}")
     except Exception:
-        # O envio é opcional. Não exponha credenciais nem detalhes de exceções no log.
+        # Não exponha credenciais nem detalhes de exceções no log.
         print("[clube] falha ao preparar ou enviar as notícias")
-        return False
+    return False
 
 
 ESCONDER_ARQ = os.environ.get("RADAR_ESCONDER", "")
@@ -898,7 +982,6 @@ def gravar(saida, pasta, dia):
             json.dump(saida, open(tmp, "w"), ensure_ascii=False, indent=2, default=str)
             os.replace(tmp, destino)
         fcntl.flock(tv, fcntl.LOCK_UN)
-    envia_clube(saida)
     gravar_md(saida, os.path.join(pasta, f"radar-{dia}.md"))
     return js
 
@@ -915,16 +998,10 @@ def main():
     modos = ap.add_mutually_exclusive_group()
     modos.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
                                                               "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
-    modos.add_argument("--so-clube", action="store_true", help="só envia o latest.json existente ao clube")
+    modos.add_argument("--so-clube", action="store_true", help="só envia os arquivos do radar dos últimos três dias ao clube")
     a = ap.parse_args()
     if a.so_clube:
-        try:
-            with open(os.path.join(a.saida, "latest.json"), encoding="utf-8") as f:
-                envelope = json.load(f)
-        except (OSError, ValueError):
-            print("[clube] não foi possível ler latest.json")
-            return 1
-        return 0 if envia_clube(envelope) else 1
+        return 0 if envia_clube(a.saida, datetime.now(BRT).date()) else 1
     ler_brief(a.brief)
     if a.so_busca:
         return so_busca(a)
@@ -947,6 +1024,8 @@ def main():
         rodada["fim"] = datetime.now(BRT).isoformat(timespec="seconds"); rodada["obs"] = "dia cheio"
         anterior["rodadas"] = (rodadas + [rodada])[-40:]
         gravar(anterior, a.saida, dia)
+        db.close()
+        envia_clube(a.saida, agora_brt.date())
         return
 
     ocultos = eventos_esconder(ESCONDER_ARQ)
@@ -1006,7 +1085,9 @@ def main():
         db.execute("insert or ignore into publicado (dia, url, titulo) values (?,?,?)",
                    (dia, coleta.url_canonica(p["links"][0]["url"]), p["titulo"]))
     db.commit()
+    db.close()
     print(f"[ok] +{len(escolhidos)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
+    envia_clube(a.saida, agora_brt.date())
 
 
 def so_busca(a):
