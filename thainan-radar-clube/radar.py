@@ -17,7 +17,7 @@ Busca: descoberta pelo FreeLLMAPI do Nonve (coleta.a_busca), inclusive os posts 
 Gosto: post escondido (rota POST /esconder do app) vira sinal negativo; os que ficam, sinal fraco positivo; um resumo
 curto do gosto entra na triagem.
 
-Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ] [--so-busca]
+Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ] [--so-busca | --so-clube]
 """
 from __future__ import annotations
 
@@ -28,17 +28,23 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import sys
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
-import yaml
-from rapidfuzz import fuzz
+INICIO_PROCESSO = time.monotonic()
+
+import yaml  # noqa: E402
+from rapidfuzz import fuzz  # noqa: E402
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
@@ -777,6 +783,197 @@ def gravar_md(saida, caminho):
     open(caminho, "w").write("\n".join(L) + "\n")
 
 
+COLUNAS_CLUBE = """id posicao tema tema_nome titulo resumo emoji imagem links creditos midia
+oculto fonte fontes motores_busca nota triagem fatos conferencia modelo_texto titulo_original titulos_itens""".split()
+
+
+class ClubeSemRedirecionamento(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # não repassa a chave a outro destino
+
+
+CLUBE_ORCAMENTO = 90
+CLUBE_ERROS_DE_DADO = (400, 409, 422)
+
+
+class ClubeFalha(Exception):
+    """Falha fatal do envio, com mensagem segura para o log."""
+
+
+def linha_clube(post, dia, agora):
+    if not isinstance(post, dict):
+        raise ValueError("post")
+    for campo, limite in (("id", None), ("tema", None), ("titulo", 300), ("resumo", 4000)):
+        valor = post.get(campo)
+        if not isinstance(valor, str) or not valor.strip() or (limite and len(valor) > limite):
+            raise ValueError(campo)
+
+    linha = {campo: post.get(campo) for campo in COLUNAS_CLUBE}
+    # Valores opcionais nulos contam como ausentes; as três listas NOT NULL mantêm o padrão [].
+    for campo in ("links", "creditos", "midia", "fontes", "motores_busca", "fatos", "titulos_itens"):
+        valor = linha[campo]
+        if valor is None:
+            if campo in ("links", "creditos", "midia"):
+                linha[campo] = []
+            else:
+                del linha[campo]
+        elif not isinstance(valor, list):
+            raise ValueError(campo)
+    nota = linha["nota"]
+    if nota is None:
+        del linha["nota"]
+    elif type(nota) not in (int, float) or (isinstance(nota, float) and not math.isfinite(nota)):
+        raise ValueError("nota")
+
+    for origem, destino in (("data", "data_fonte"), ("publicado_em", "publicado_em")):
+        valor = post.get(origem)
+        if valor is not None:
+            try:
+                datetime.fromisoformat(valor)
+            except (TypeError, ValueError):
+                raise ValueError(destino) from None
+            linha[destino] = valor
+    conferencia = linha["conferencia"]
+    linha.update(dia=dia, atualizado_em=agora,
+                 conferencia_ok=isinstance(conferencia, dict) and conferencia.get("ok") is True)
+    if linha["oculto"] is None:
+        linha["oculto"] = False
+
+    try:
+        corpo = json.dumps(linha, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        for campo, valor in linha.items():
+            try:
+                json.dumps(valor, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError(campo) from None
+        raise ValueError("json") from None
+    return frozenset(linha), corpo
+
+
+def _envia_clube(pasta, hoje, prazo):
+    arquivo = os.environ.get("RADAR_CLUBE_KEY_FILE", "/data/segredos/clube-service-role")
+    try:
+        with open(arquivo, encoding="utf-8") as f:
+            chave = f.read().strip()
+    except FileNotFoundError:
+        chave = ""
+    if not chave:
+        raise ClubeFalha("sem chave, envio desligado")
+
+    url = os.environ.get("RADAR_CLUBE_URL", "http://thainan-clube-teste_kong_1:8000/rest/v1").rstrip("/")
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ClubeFalha("URL de envio inválida")
+    opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
+
+    def id_log(post, posicao):
+        pid = post.get("id") if isinstance(post, dict) else None
+        if isinstance(pid, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}", pid) and chave not in pid:
+            return f"id {pid}"
+        return f"posição {posicao}"
+
+    def postar(lote):
+        req = Request(f"{url}/radar_noticias?on_conflict=id", method="POST",
+                      data=b"[" + b",".join(corpo for _, corpo in lote) + b"]",
+                      headers={"apikey": chave, "Authorization": f"Bearer {chave}",
+                               "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"})
+        restante = prazo - time.monotonic()
+        if restante <= 0:
+            raise ClubeFalha("prazo de envio esgotado")
+        try:
+            with opener.open(req, timeout=min(20, restante)) as resposta:
+                status = resposta.status
+        except HTTPError as erro:
+            with erro:
+                status = erro.code
+        except (OSError, HTTPException):
+            if time.monotonic() >= prazo:
+                raise ClubeFalha("prazo de envio esgotado") from None
+            raise ClubeFalha("erro de rede") from None
+        if not 200 <= status < 300 and status not in CLUBE_ERROS_DE_DADO:
+            raise ClubeFalha(f"HTTP {status}")
+        return status
+
+    ok = True
+    agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # Limites conhecidos: ocultações fora da janela podem não chegar (P1), e falhas não são recuperadas após três dias (P2-4).
+    for atraso in range(3):
+        nome = f"radar-{hoje - timedelta(days=atraso)}.json"
+        try:
+            with open(os.path.join(pasta, nome), encoding="utf-8") as f:
+                envelope = json.load(f)
+            dia, posts = envelope["dia"], envelope["posts"]
+            if date.fromisoformat(dia).isoformat() != dia or not isinstance(posts, list):
+                raise ValueError("envelope")
+        except FileNotFoundError:
+            if atraso == 0:
+                print(f"[clube] arquivo ausente: {nome}")
+                ok = False
+            continue
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            print(f"[clube] não foi possível ler {nome}")
+            ok = False
+            continue
+
+        grupos = {}
+        for posicao, post in enumerate(posts, 1):
+            rotulo = id_log(post, posicao)
+            try:
+                campos, corpo = linha_clube(post, dia, agora)
+            except ValueError as erro:
+                print(f"[clube] {rotulo} ignorado: campo {erro}")
+                ok = False
+                continue
+            grupos.setdefault(campos, []).append((rotulo, corpo))
+
+        gravadas = 0
+        for lote in grupos.values():
+            status = postar(lote)
+            if 200 <= status < 300:
+                gravadas += len(lote)
+                continue
+            for item in lote:
+                individual = postar([item]) if len(lote) > 1 else status
+                if 200 <= individual < 300:
+                    gravadas += 1
+                else:
+                    print(f"[clube] {item[0]}: HTTP {individual}")
+                    ok = False
+        print(f"[clube] {gravadas}/{len(posts)} notícias gravadas (dia {dia})")
+    return ok
+
+
+def envia_clube(pasta, hoje):
+    """Reenvia até três dias, sem interferir no resultado da rodada local."""
+    def esgotou(*_):
+        raise ClubeFalha("prazo de envio esgotado")
+
+    try:
+        agora = time.monotonic()
+        limite_rodada = INICIO_PROCESSO + 2940
+        if limite_rodada - agora < 10:
+            print("[clube] sem tempo na rodada, envio fica pra próxima")
+            return False
+        prazo = min(agora + CLUBE_ORCAMENTO, limite_rodada)
+        # O timeout do socket é por operação. O alarme limita o envio inteiro no CLI Linux.
+        anterior = signal.signal(signal.SIGALRM, esgotou)
+        try:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                esgotou()
+            signal.setitimer(signal.ITIMER_REAL, restante)
+            return _envia_clube(pasta, hoje, prazo)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, anterior)
+    except ClubeFalha as erro:
+        print(f"[clube] {erro}")
+    except Exception:
+        # Não exponha credenciais nem detalhes de exceções no log.
+        print("[clube] falha ao preparar ou enviar as notícias")
+    return False
+
+
 ESCONDER_ARQ = os.environ.get("RADAR_ESCONDER", "")
 
 
@@ -808,9 +1005,13 @@ def main():
     ap.add_argument("--saida", default=os.environ.get("RADAR_SAIDA", os.path.join(AQUI, "saida")))
     ap.add_argument("--estado", default=os.environ.get("RADAR_ESTADO", os.path.join(AQUI, "estado.db")))
     ap.add_argument("--brief", default=os.environ.get("RADAR_BRIEF", os.path.join(AQUI, "brief.md")))
-    ap.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
-                                                             "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
+    modos = ap.add_mutually_exclusive_group()
+    modos.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
+                                                              "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
+    modos.add_argument("--so-clube", action="store_true", help="só envia os arquivos do radar dos últimos três dias ao clube")
     a = ap.parse_args()
+    if a.so_clube:
+        return 0 if envia_clube(a.saida, datetime.now(BRT).date()) else 1
     ler_brief(a.brief)
     if a.so_busca:
         return so_busca(a)
@@ -833,6 +1034,8 @@ def main():
         rodada["fim"] = datetime.now(BRT).isoformat(timespec="seconds"); rodada["obs"] = "dia cheio"
         anterior["rodadas"] = (rodadas + [rodada])[-40:]
         gravar(anterior, a.saida, dia)
+        db.close()
+        envia_clube(a.saida, agora_brt.date())
         return
 
     ocultos = eventos_esconder(ESCONDER_ARQ)
@@ -892,7 +1095,9 @@ def main():
         db.execute("insert or ignore into publicado (dia, url, titulo) values (?,?,?)",
                    (dia, coleta.url_canonica(p["links"][0]["url"]), p["titulo"]))
     db.commit()
+    db.close()
     print(f"[ok] +{len(escolhidos)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
+    envia_clube(a.saida, agora_brt.date())
 
 
 def so_busca(a):
@@ -942,4 +1147,4 @@ def so_busca(a):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
