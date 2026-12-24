@@ -238,7 +238,8 @@ services:
       RADAR_BUSCA_BASE: http://thainan-freellmapi_web_1:3001/v1
       RADAR_BUSCA_KEY_FILE: /data/segredos/freellmapi-key
       RADAR_LEITORES: exa-search,keenable-search
-      RADAR_VERSAO: "0.3.1"
+      RADAR_MODELO_TEXTO: "gpt-6.2-sol(low)"
+      RADAR_VERSAO: "0.3.2"
       VENV_TAG: py3.12-slim-sem-scrapling
       DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
