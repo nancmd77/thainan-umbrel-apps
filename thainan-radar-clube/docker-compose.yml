@@ -39,6 +39,8 @@ services:
         <p>Estado do nó Tailscale: <code>$$1</code></p>
         $$2
         <p>Feed do dia (só tailnet): <code>https://$$3/latest.json</code> · por dia: <code>https://$$3/radar-AAAA-MM-DD.json</code></p>
+        <p>Esconder um post (só tailnet): <code>POST https://$$3/esconder</code> com JSON <code>{"id": "...", "token": "..."}</code> (token em data/segredos/esconder-token; <code>"desfazer": true</code> mostra de novo).</p>
+        <p>Brief (o que entra, tom, buscas): <code>data/brief.md</code> no app (Arquivos do Umbrel: Apps / thainan-radar-clube / data / brief.md). O robô relê a cada rodada.</p>
         <p>Roda no minuto 5 de cada hora (até 15 notícias por dia). Última rodada:</p>
         <pre>$$(cat /www/ultima.txt 2>/dev/null || echo 'ainda não rodou')</pre>
         <p>Atualizado: $$(date -u +%FT%TZ)</p>
@@ -65,7 +67,9 @@ services:
           if [ "$$EST" = "Running" ]; then
             if [ -z "$$SERVE_OK" ]; then
               # Só tailnet: serve (HTTPS 443 com certificado do ts.net) -> httpd dos JSON no mesmo namespace.
-              $$T serve --bg --https=443 http://127.0.0.1:8082 && SERVE_OK=1 && echo "serve ok em https://$$DNS/latest.json"
+              $$T serve --bg --https=443 http://127.0.0.1:8082 && \
+                $$T serve --bg --https=443 --set-path=/esconder http://127.0.0.1:8083 && \
+                SERVE_OK=1 && echo "serve ok em https://$$DNS/latest.json e POST https://$$DNS/esconder"
             fi
             pagina "conectado" "" "$$DNS"
           elif [ -n "$$URL" ]; then
@@ -100,17 +104,118 @@ services:
         printf '%s\n' '.json:application/json; charset=utf-8' '.md:text/markdown; charset=utf-8' > /tmp/httpd.conf
         exec httpd -f -p 127.0.0.1:8082 -h /srv -c /tmp/httpd.conf
 
+  # Rota de esconder (só tailnet, via `tailscale serve --set-path=/esconder`): POST /esconder {"id", "token"[, "desfazer"]}.
+  # Marca o post como oculto no JSON do dia na hora (mesma trava do robô) e grava o evento em data/gosto/esconder.jsonl,
+  # que o robô usa como sinal de gosto. Token gerado na 1ª partida em data/segredos/esconder-token (nunca no repo).
+  acoes:
+    image: python:3.12-slim
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    restart: unless-stopped
+    mem_limit: 64m
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /data/gosto /data/segredos /data/saida /app
+        cat > /app/acoes.py <<'PY'
+        import fcntl, hmac, json, os, re, secrets
+        from datetime import datetime
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from zoneinfo import ZoneInfo
+        BRT = ZoneInfo("America/Sao_Paulo")
+        TOK = "/data/segredos/esconder-token"
+        EV = "/data/gosto/esconder.jsonl"
+        SAIDA = "/data/saida"
+        if not os.path.exists(TOK):
+            with open(TOK, "w") as f:
+                f.write(secrets.token_urlsafe(32))
+            os.chmod(TOK, 0o600)
+            print("token novo gerado em data/segredos/esconder-token", flush=True)
+        def ocultos():
+            est = {}
+            if os.path.exists(EV):
+                for l in open(EV, encoding="utf-8"):
+                    try:
+                        e = json.loads(l); est[e["id"]] = e
+                    except Exception:
+                        pass
+            return {k for k, v in est.items() if v.get("acao") == "esconder"}
+        def grava(caminho, dados):
+            tmp = caminho + ".tmp"
+            json.dump(dados, open(tmp, "w"), ensure_ascii=False, indent=2)
+            os.replace(tmp, caminho)
+        class H(BaseHTTPRequestHandler):
+            def resp(self, cod, obj):
+                b = json.dumps(obj, ensure_ascii=False).encode()
+                self.send_response(cod); self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def do_GET(self):
+                self.resp(405, {"erro": "use POST /esconder com JSON {id, token} (desfazer: true pra mostrar de novo)"})
+            def do_POST(self):
+                if self.path.split("?")[0].rstrip("/") not in ("", "/esconder"):
+                    return self.resp(404, {"erro": "rota desconhecida"})
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n > 10000:
+                        return self.resp(413, {"erro": "corpo grande demais"})
+                    d = json.loads(self.rfile.read(n) or b"{}")
+                except Exception:
+                    return self.resp(400, {"erro": "JSON inválido"})
+                tk = str(d.get("token") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip())
+                if not hmac.compare_digest(tk.encode(), open(TOK).read().strip().encode()):
+                    return self.resp(401, {"erro": "token inválido"})
+                pid = str(d.get("id") or "")
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}", pid):
+                    return self.resp(400, {"erro": "id inválido (formato AAAA-MM-DD-xxxxxxxx, campo id do post)"})
+                dia = pid[:10]
+                arq = os.path.join(SAIDA, "radar-" + dia + ".json")
+                if not os.path.exists(arq):
+                    return self.resp(404, {"erro": "dia sem radar"})
+                with open(os.path.join(SAIDA, ".trava"), "a") as tv:
+                    fcntl.flock(tv, fcntl.LOCK_EX)
+                    js = json.load(open(arq))
+                    post = next((p for p in js.get("posts", []) if p.get("id") == pid), None)
+                    if not post:
+                        return self.resp(404, {"erro": "post não achado nesse dia"})
+                    acao = "mostrar" if d.get("desfazer") else "esconder"
+                    ev = {"id": pid, "dia": dia, "acao": acao, "quando": datetime.now(BRT).isoformat(timespec="seconds"),
+                          "url": (post.get("links") or [{}])[0].get("url"), "titulo": post.get("titulo"),
+                          "titulo_original": post.get("titulo_original"), "tema": post.get("tema"), "fonte": post.get("fonte")}
+                    with open(EV, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                    oc = ocultos()
+                    for p in js.get("posts", []):
+                        p["oculto"] = p.get("id") in oc
+                    grava(arq, js)
+                    lt = os.path.join(SAIDA, "latest.json")
+                    try:
+                        if json.load(open(lt)).get("dia") == dia:
+                            grava(lt, js)
+                    except Exception:
+                        pass
+                    fcntl.flock(tv, fcntl.LOCK_UN)
+                print("post", pid, acao, flush=True)
+                self.resp(200, {"ok": True, "id": pid, "oculto": acao == "esconder"})
+            def log_message(self, *a):
+                pass
+        print("rota de esconder em 127.0.0.1:8083 (tailnet: POST /esconder)", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", 8083), H).serve_forever()
+        PY
+        exec python -u /app/acoes.py
+
   # O robô: baixa o código desta pasta da loja (REF) a cada rodada e roda radar.py no minuto 5
   # de cada hora. Na partida, roda na hora se o dia ainda não tem arquivo. A chave do CLIProxy
   # fica em data/segredos/cliproxy-key (fora do repo). Saída em data/saida, estado em data/estado.db.
-  # Imagem oficial do Playwright (Ubuntu 24.04, x86_64) com o Chromium 1248 e as libs já dentro dela, pro Reddit
-  # pelo Crawl4AI (playwright 1.64.1 e patchright 1.64.4 usam a mesma revisão 1248 em /ms-playwright). O navegador
-  # só abre numa visita ao Reddit (no máximo 1 por rodada) e fecha no fim dela (subprocesso que termina).
+  # Desde a 0.3.0: descoberta por busca no FreeLLMAPI do Nonve (chave em data/segredos/freellmapi-key, fora do repo),
+  # guiada pelo brief editável data/brief.md (cópia inicial do brief.md desta pasta). Sem navegador: imagem leve de novo.
   radar:
-    image: mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031
+    image: python:3.12-slim
     restart: unless-stopped
     init: true
-    mem_limit: 2g
+    mem_limit: 1g
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:
@@ -127,17 +232,22 @@ services:
       RADAR_MAX: "15"
       RADAR_MINUTO: "5"
       RADAR_CACHE: /data/cache
-      RADAR_REDDIT_PROXY: ""
-      CRAWL4_AI_BASE_DIRECTORY: /data/crawl4ai
-      VENV_TAG: pw-1.64.1-noble
-      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata crawl4ai==0.9.6 playwright==1.64.1 patchright==1.64.4
+      RADAR_BRIEF: /data/brief.md
+      RADAR_ESCONDER: /data/gosto/esconder.jsonl
+      RADAR_TESTE_SAIDA: /data/logs/teste-busca.json
+      RADAR_BUSCA_BASE: http://thainan-freellmapi_web_1:3001/v1
+      RADAR_BUSCA_KEY_FILE: /data/segredos/freellmapi-key
+      RADAR_BUSCA_MOTORES: parallel-search,firecrawl-search,auto
+      RADAR_VERSAO: "0.3.0"
+      VENV_TAG: py3.12-slim
+      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -f
-        mkdir -p /app /data/cache /data/saida /data/segredos /data/logs /data/www /data/crawl4ai
+        mkdir -p /app /data/cache /data/saida /data/segredos /data/logs /data/www /data/gosto
         if [ "$$(cat /data/venv/.deps 2>/dev/null)" != "$$VENV_TAG $$DEPS" ]; then
-          rm -rf /data/venv && python -m virtualenv -q /data/venv
+          rm -rf /data/venv && python -m venv /data/venv
           until /data/venv/bin/pip install -q $$DEPS; do echo "pip falhou, nova tentativa em 60 s"; sleep 60; done
           echo "$$VENV_TAG $$DEPS" > /data/venv/.deps
         fi
@@ -146,7 +256,7 @@ services:
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
         BRT = ZoneInfo("America/Sao_Paulo")
-        ARQS = ["radar.py", "coleta.py", "llm.py", "fontes.yaml"]
+        ARQS = ["radar.py", "coleta.py", "llm.py", "fontes.yaml", "brief.md"]
         MIN = int(os.environ.get("RADAR_MINUTO", "5"))
         def baixa():
             b = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/" + os.environ.get("REF", "main") + "/thainan-radar-clube/"
@@ -156,7 +266,12 @@ services:
                     open("/app/" + f, "wb").write(d); open("/data/cache/" + f, "wb").write(d)
                 except Exception as e:
                     print("falhou baixar", f, e, "- usando cache", flush=True)
-                    shutil.copy("/data/cache/" + f, "/app/" + f)
+                    if os.path.exists("/data/cache/" + f):
+                        shutil.copy("/data/cache/" + f, "/app/" + f)
+            # brief editável: a cópia do repo só vira /data/brief.md na 1ª vez; depois quem manda é o arquivo do nan
+            if not os.path.exists(os.environ["RADAR_BRIEF"]) and os.path.exists("/app/brief.md"):
+                shutil.copy("/app/brief.md", os.environ["RADAR_BRIEF"])
+                print("brief inicial copiado para", os.environ["RADAR_BRIEF"], flush=True)
         def resumo(rc, ini):
             try:
                 d = json.load(open("/data/saida/latest.json"))
@@ -195,24 +310,20 @@ services:
             baixa()
             rc, ini = executa(["/app/radar.py"], "rodada")
             resumo(rc, ini)
-        def teste_reddit():
-            # teste de 1 sub pedido no fontes.yaml (_teste_reddit: {sub, ate}); roda 1 vez na partida, nunca resolve
-            # captcha e respeita as 6 h por sub (o radar.py confere no estado)
+        def teste_busca():
+            # 1 vez por versão do app, na partida: roda as buscas do brief (forçadas), janela e triagem, sem mexer no
+            # feed; relatório em data/logs/teste-busca.json e linhas [teste-busca] no log do app
+            marca = "/data/cache/teste-busca-" + os.environ.get("RADAR_VERSAO", "x")
+            if os.path.exists(marca):
+                return
+            open(marca, "w").write(datetime.now(BRT).isoformat())
             try:
-                import yaml
-                t = (yaml.safe_load(open("/app/fontes.yaml")) or {}).get("_teste_reddit") or {}
-                if not t.get("sub") or datetime.now(BRT) >= datetime.fromisoformat(str(t["ate"])):
-                    return
-                marca = "/data/cache/teste-reddit-" + "".join(c for c in f"{t['sub']}-{t['ate']}" if c.isalnum() or c in "-_")
-                if os.path.exists(marca):
-                    return
-                open(marca, "w").write(datetime.now(BRT).isoformat())
-                executa(["/app/radar.py", "--so-reddit", str(t["sub"])], "teste-reddit", 900)
+                executa(["/app/radar.py", "--so-busca"], "teste-busca", 900)
             except Exception as e:
-                print("teste-reddit falhou:", e, flush=True)
+                print("teste-busca falhou:", e, flush=True)
         espera_chave()
         baixa()
-        teste_reddit()
+        teste_busca()
         hoje = datetime.now(BRT).strftime("%Y-%m-%d")
         if not os.path.exists(f"/data/saida/radar-{hoje}.json"):
             roda()

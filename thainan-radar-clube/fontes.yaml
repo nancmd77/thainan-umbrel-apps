@@ -1,8 +1,7 @@
 # Fontes do radar, só as que responderam no teste (testa_fontes.py). Temas = chaves.
-# Reddit: só pelo tipo reddit_crawl4ai (navegador indetectável do Crawl4AI, sem login, sem resolver captcha), decisão
-# do nan 23/12/2026 22:25. Cada sub no máximo 1 visita a cada 6 h; slot = hora de Brasília % 6 em que o sub é visitado
-# (gta6pc recomp 4 = 04/10/16/22h, decomps 0 = 00/06/12/18h, desktops 1 = 01/07/13/19h, gaming 2 = 02/08/14/20h).
-# Captcha/403 = pula o sub naquela janela. Só posts com notícia, repositório ou vídeo concretos.
+# Descoberta por busca (FreeLLMAPI do Nonve) desde 24/12/2026: as consultas ficam no brief (seção "## Buscas"), não aqui,
+# inclusive os 4 subs do Reddit (site:reddit.com/r/GTA6PCRecomp, decomps, desktops, gaming). O Crawl4AI saiu (0.3.0).
+# Só posts do Reddit com notícia, repositório ou vídeo concretos; crédito = sub + link do post.
 ia:
 - nome: The Verge IA
   tipo: rss
@@ -103,23 +102,6 @@ placas:
   descoberta: true
   testada: 2026-12-23 23:11 UTC
 gta6pc:
-- nome: Reddit r/GTA6PCRecomp
-  tipo: reddit_crawl4ai
-  sub: GTA6PCRecomp
-  pagina: new
-  slot: 4
-  min_votos: 0
-  aceita_video_reddit: true
-  peso: 1.0
-- nome: Reddit r/decomps
-  tipo: reddit_crawl4ai
-  sub: decomps
-  pagina: new
-  slot: 0
-  min_votos: 0
-  aceita_video_reddit: true
-  filtro: gta|grand theft|rockstar|recomp|\bpc port\b|\bported\b
-  peso: 0.8
 - nome: GitHub repos GTA 6 (recomp/decomp/mods)
   tipo: github_busca
   qs:
@@ -221,14 +203,6 @@ jogospc:
   peso: 0.5
   testada: 2026-12-23 23:11 UTC
 hypados:
-- nome: Reddit r/gaming
-  tipo: reddit_crawl4ai
-  sub: gaming
-  pagina: top
-  slot: 2
-  min_votos: 3000
-  sem_console: true
-  peso: 0.8
 - nome: Gematsu
   tipo: rss
   url: https://www.gematsu.com/feed
@@ -240,13 +214,6 @@ hypados:
   peso: 0.8
   testada: 2026-12-23 23:11 UTC
 windows:
-- nome: Reddit r/desktops
-  tipo: reddit_crawl4ai
-  sub: desktops
-  pagina: top
-  slot: 1
-  min_votos: 30
-  peso: 0.6
 - nome: Windows Blog
   tipo: rss
   url: https://blogs.windows.com/feed/
@@ -281,7 +248,3 @@ windows:
   peso: 0.8
   filtro: windows|microsoft
   testada: 2026-12-23 23:11 UTC
-# Teste de 1 sub na partida do app (laco.py): roda 1 vez até a hora "ate" (Brasília) e respeita as 6 h por sub.
-_teste_reddit:
-  sub: r/desktops
-  ate: "2026-12-24T00:30:00-03:00"

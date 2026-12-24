@@ -11,11 +11,19 @@ nem muda de posição; vaga livre só entra com nota >= 7 (>= 6 a partir das 22h
 texto pra notícia que entra; triagem fica em cache por URL (só item novo vai pra IA).
 Modo dia (protótipo): escolhe as 15 de uma vez com nota >= 5,5.
 
-Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ]
+Brief (desde 24/12/2026): um arquivo de texto (RADAR_BRIEF, /data/brief.md no Nonve) guia temas, tom, o que entra e o que
+não entra, as consultas da busca ("## Buscas") e os domínios evitados ("## Evitar fontes"). Relido a cada rodada.
+Busca: descoberta pelo FreeLLMAPI do Nonve (coleta.a_busca), inclusive os posts dos subs do Reddit.
+Gosto: post escondido (rota POST /esconder do app) vira sinal negativo; os que ficam, sinal fraco positivo; um resumo
+curto do gosto entra na triagem.
+
+Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ] [--so-busca]
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hashlib
 import json
 import math
 import os
@@ -95,6 +103,123 @@ def iso_brt(d):
     return d.astimezone(BRT).isoformat(timespec="minutes") if d else None
 
 
+# ---------------- brief (arquivo editável pelo nan) ----------------
+BRIEF = {"texto": "", "buscas": [], "evitar": set(), "arquivo": None}
+
+
+def ler_brief(caminho):
+    """Lê o brief: texto de instrução (sem as seções de máquina), consultas (tema, consulta) e domínios evitados."""
+    if not caminho or not os.path.exists(caminho):
+        print(f"[brief] não achei {caminho}; seguindo sem brief")
+        return BRIEF
+    txt = open(caminho, encoding="utf-8").read()
+    secoes, atual = {}, "_topo"
+    for linha in txt.splitlines():
+        m = re.match(r"^##\s+(.+?)\s*$", linha)
+        if m:
+            atual = m.group(1).strip().lower()
+            secoes[atual] = []
+            continue
+        secoes.setdefault(atual, []).append(linha)
+    buscas = []
+    for l in secoes.get("buscas", []):
+        m = re.match(r"^\s*[-*]\s*([a-z0-9]+)\s*:\s*(.+?)\s*$", l)
+        if m and m.group(1) in TEMAS:
+            buscas.append((m.group(1), m.group(2)))
+    evitar = set()
+    for l in secoes.get("evitar fontes", []):
+        m = re.match(r"^\s*[-*]\s*(?:https?://)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})", l.strip().lower())
+        if m:
+            evitar.add(m.group(1))
+    instr = []
+    for nome, linhas in secoes.items():
+        if nome in ("buscas", "evitar fontes"):
+            continue
+        instr.append(("" if nome == "_topo" else f"## {nome}\n") + "\n".join(linhas).strip())
+    BRIEF.update(texto="\n\n".join(i for i in instr if i.strip())[:6000], buscas=buscas, evitar=evitar, arquivo=caminho)
+    coleta.EVITAR.clear(); coleta.EVITAR.update(evitar)
+    print(f"[brief] {caminho}: {len(BRIEF['texto'])} caracteres de instrução, {len(buscas)} consultas, {len(evitar)} domínios evitados")
+    return BRIEF
+
+
+def com_brief(sistema, papel):
+    if not BRIEF["texto"]:
+        return sistema
+    return (sistema + f"\n\nBRIEF DO NAN ({papel}). Ele é a palavra final sobre temas, tom, o que entra e o que não entra;"
+            " se algo acima conflitar com o brief, siga o brief (mas nunca invente fato nem link):\n" + BRIEF["texto"])
+
+
+# ---------------- gosto (aprendido pelo esconder) ----------------
+GOSTO = {"resumo": "", "escondidos": 0}
+
+
+def post_id(dia, url):
+    return f"{dia}-{hashlib.sha1(coleta.url_canonica(url).encode()).hexdigest()[:8]}"
+
+
+def eventos_esconder(arquivo):
+    """Eventos gravados pela rota POST /esconder (um JSON por linha). O último evento de cada post vale."""
+    estado = {}
+    if arquivo and os.path.exists(arquivo):
+        for l in open(arquivo, encoding="utf-8"):
+            try:
+                e = json.loads(l)
+                estado[e["id"]] = e
+            except Exception:
+                continue
+    return {k: v for k, v in estado.items() if v.get("acao", "esconder") == "esconder"}
+
+
+def aplicar_ocultos(saida, ocultos):
+    for p in saida.get("posts", []):
+        p["oculto"] = p.get("id") in ocultos
+
+
+SIS_GOSTO = """Você resume o gosto do nan para o radar de notícias do clube, a partir do que ele ESCONDEU do feed
+(sinal forte de que não quer aquilo) e do que FICOU publicado (sinal fraco de que serve). Escreva até 500 caracteres,
+em tópicos curtos, dizendo o que evitar e o que preferir (assunto, tipo de notícia, fonte), sem citar título inteiro.
+Se o padrão não estiver claro, diga só o que dá pra afirmar. Responda JSON {"resumo": "..."}."""
+
+
+def atualizar_gosto(db, ocultos, saida_dir):
+    """Refaz o resumo do gosto só quando o conjunto de escondidos muda (1 chamada de IA)."""
+    db.execute("create table if not exists gosto (k text primary key, resumo text, assinatura text, quando text)")
+    GOSTO["escondidos"] = len(ocultos)
+    if not ocultos:
+        GOSTO["resumo"] = ""
+        return
+    ass = hashlib.sha1(json.dumps(sorted(ocultos), ensure_ascii=False).encode()).hexdigest()
+    row = db.execute("select resumo, assinatura from gosto where k='g'").fetchone()
+    if row and row[1] == ass:
+        GOSTO["resumo"] = row[0]
+        return
+    neg = [{"tema": e.get("tema"), "titulo": e.get("titulo"), "fonte": e.get("fonte")} for e in
+           sorted(ocultos.values(), key=lambda e: e.get("quando", ""))[-30:]]
+    pos = []
+    lim = (datetime.now(BRT) - timedelta(days=14)).strftime("%Y-%m-%d")
+    for nome in sorted(os.listdir(saida_dir), reverse=True):
+        m = re.match(r"radar-(\d{4}-\d{2}-\d{2})\.json$", nome)
+        if not m or m.group(1) < lim:
+            continue
+        try:
+            for p in json.load(open(os.path.join(saida_dir, nome))).get("posts", []):
+                if p.get("id") not in ocultos:
+                    pos.append({"tema": p.get("tema"), "titulo": p.get("titulo")})
+        except Exception:
+            continue
+    try:
+        out = llm.chat_json(SIS_GOSTO, "ESCONDEU:\n" + json.dumps(neg, ensure_ascii=False) +
+                            "\n\nFICOU (sinal fraco):\n" + json.dumps(pos[:40], ensure_ascii=False))
+        resumo = str(out.get("resumo") or "")[:600]
+    except Exception as e:  # noqa
+        print(f"[gosto] falhou ao resumir: {e}")
+        resumo = row[0] if row else ""
+    db.execute("insert or replace into gosto values ('g', ?, ?, ?)", (resumo, ass, datetime.now(BRT).isoformat()))
+    db.commit()
+    GOSTO["resumo"] = resumo
+    print(f"[gosto] resumo refeito ({len(ocultos)} escondidos): {resumo[:200]}")
+
+
 # ---------------- estado (sqlite) ----------------
 def abrir_estado(caminho):
     db = sqlite3.connect(caminho)
@@ -106,15 +231,20 @@ def abrir_estado(caminho):
 
 
 # ---------------- 1. coleta ----------------
+def jobs_busca():
+    return [{"nome": f"Busca: {q}", "tipo": "busca", "q": q, "tema": t, "peso": 0.9, "descoberta": True}
+            for t, q in BRIEF["buscas"]]
+
+
 def coletar(fontes: dict):
-    jobs = [dict(f, tema=t) for t, fs in fontes.items() if not t.startswith("_") for f in fs]
+    jobs = [dict(f, tema=t) for t, fs in fontes.items() if not t.startswith("_") for f in fs] + jobs_busca()
     saude = []
 
     def um(f):
         t0 = time.time()
         err = None
-        # o túnel do exit node às vezes derruba a conexão: tenta de novo (Reddit nunca: 1 visita e pronto)
-        for tentativa in range(1 if f["tipo"] == "reddit_crawl4ai" else 3):
+        # o túnel do exit node às vezes derruba a conexão: tenta de novo (busca: o adaptador já tenta os motores)
+        for tentativa in range(1 if f["tipo"] == "busca" else 3):
             try:
                 its = coleta.coletar_fonte(f)
                 return f, its, "ok", None, time.time() - t0
@@ -130,8 +260,8 @@ def coletar(fontes: dict):
         for f, its, st, err, dt in ex.map(um, jobs):
             s = {"fonte": f["nome"], "tema": f["tema"], "status": st, "itens": len(its), "erro": err,
                  "segundos": round(dt, 1)}
-            if f["tipo"] == "reddit_crawl4ai":
-                s["obs"] = coleta.REDDIT_STATUS.get(f["sub"].removeprefix("r/"))
+            if f["tipo"] == "busca":
+                s["obs"] = coleta.BUSCA_STATUS.get(f["q"])
             saude.append(s)
             itens += its
     return itens, saude
@@ -143,7 +273,7 @@ def filtrar_janela(itens, db, janela_h):
     lim = agora - timedelta(hours=janela_h)
     out = []
     for it in itens:
-        if not it["url"] or not it["titulo"]:
+        if not it["url"] or not it["titulo"] or coleta.evitado(it["url"]):
             continue
         can = coleta.url_canonica(it["url"])
         it["url_canonica"] = can
@@ -261,7 +391,11 @@ def triar(grupos, por_tema=40, lote=45, db=None):
             linhas.append(json.dumps({"id": g["id"], "tema_da_fonte": p["tema"], "titulo": p["titulo"],
                                       "trecho": p["resumo_fonte"][:280], "fontes": fontes,
                                       "data": iso_brt(p["ref"])}, ensure_ascii=False))
-        return llm.chat_json(SIS_TRIAGEM, "Itens:\n" + "\n".join(linhas))
+        sis = com_brief(SIS_TRIAGEM, "o que entra e o que não entra")
+        if GOSTO["resumo"]:
+            sis += ("\n\nGOSTO DO NAN, aprendido com o que ele escondeu do feed (pese na relevância; não é regra absoluta):\n"
+                    + GOSTO["resumo"])
+        return llm.chat_json(sis, "Itens:\n" + "\n".join(linhas))
 
     with ThreadPoolExecutor(4) as ex:
         for out in ex.map(faz, lotes):
@@ -524,7 +658,7 @@ def escrever(g):
     feedback = ""
     final = None
     for tentativa in range(3):
-        out, modelo_usado = llm.texto_json(SIS_TEXTO, pedido + feedback)
+        out, modelo_usado = llm.texto_json(com_brief(SIS_TEXTO, "tom e o que entra"), pedido + feedback)
         txt = f"{out.get('titulo','')} {out.get('resumo','')}"
         cop = copia(txt, g)
         fora, usados = links_fora(out.get("resumo", ""), g)
@@ -571,6 +705,7 @@ def montar_saida(escolhidos, saude, dia, stats, existentes=None):
                 links.append({"url": cu, "fonte": x["fonte"], "veiculo": x["extra"].get("credito"), "credito": True})
         p = g["principal"]
         posts.append({
+            "id": post_id(dia, links[0]["url"] if links else p["url"]),
             "posicao": i,
             "tema": g["tema"], "tema_nome": TEMAS[g["tema"]][0],
             "titulo": t.get("titulo"), "resumo": t.get("resumo"),
@@ -633,13 +768,24 @@ def gravar_md(saida, caminho):
     open(caminho, "w").write("\n".join(L) + "\n")
 
 
+ESCONDER_ARQ = os.environ.get("RADAR_ESCONDER", "")
+
+
 def gravar(saida, pasta, dia):
-    """radar-AAAA-MM-DD.json/.md + latest.json, gravação atômica (o servidor nunca lê arquivo pela metade)."""
+    """radar-AAAA-MM-DD.json/.md + latest.json, gravação atômica (o servidor nunca lê arquivo pela metade).
+    Trava saida/.trava (a rota /esconder usa a mesma) e reaplica os escondidos na hora de gravar."""
     js = os.path.join(pasta, f"radar-{dia}.json")
-    for destino in (js, os.path.join(pasta, "latest.json")):
-        tmp = destino + ".tmp"
-        json.dump(saida, open(tmp, "w"), ensure_ascii=False, indent=2, default=str)
-        os.replace(tmp, destino)
+    for p in saida.get("posts", []):  # posts de antes da 0.3.0 não tinham id
+        if not p.get("id") and p.get("links"):
+            p["id"] = post_id(dia, p["links"][0]["url"])
+    with open(os.path.join(pasta, ".trava"), "a") as tv:
+        fcntl.flock(tv, fcntl.LOCK_EX)
+        aplicar_ocultos(saida, eventos_esconder(ESCONDER_ARQ))
+        for destino in (js, os.path.join(pasta, "latest.json")):
+            tmp = destino + ".tmp"
+            json.dump(saida, open(tmp, "w"), ensure_ascii=False, indent=2, default=str)
+            os.replace(tmp, destino)
+        fcntl.flock(tv, fcntl.LOCK_UN)
     gravar_md(saida, os.path.join(pasta, f"radar-{dia}.md"))
     return js
 
@@ -652,10 +798,13 @@ def main():
     ap.add_argument("--fontes", default=os.environ.get("RADAR_FONTES", os.path.join(AQUI, "fontes.yaml")))
     ap.add_argument("--saida", default=os.environ.get("RADAR_SAIDA", os.path.join(AQUI, "saida")))
     ap.add_argument("--estado", default=os.environ.get("RADAR_ESTADO", os.path.join(AQUI, "estado.db")))
-    ap.add_argument("--so-reddit", help="teste: visita só este sub (respeita as 6 h), filtra e tria; não mexe no feed")
+    ap.add_argument("--brief", default=os.environ.get("RADAR_BRIEF", os.path.join(AQUI, "brief.md")))
+    ap.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
+                                                             "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
     a = ap.parse_args()
-    if a.so_reddit:
-        return so_reddit(a)
+    ler_brief(a.brief)
+    if a.so_busca:
+        return so_busca(a)
 
     t0 = time.time()
     os.makedirs(a.saida, exist_ok=True)
@@ -669,7 +818,7 @@ def main():
     vagas = a.max - len(existentes)
     minimo = 5.5 if a.modo == "dia" else (6.0 if agora_brt.hour >= 22 else 7.0)
     rodada = {"inicio": agora_brt.isoformat(timespec="seconds"), "modo": a.modo, "minimo": minimo,
-              "vagas_antes": vagas, "novos": 0}
+              "vagas_antes": vagas, "novos": 0, "brief": BRIEF["arquivo"], "buscas": len(BRIEF["buscas"])}
     if vagas <= 0:
         print(f"[ok] dia {dia} já tem {len(existentes)} posts; nada a fazer")
         rodada["fim"] = datetime.now(BRT).isoformat(timespec="seconds"); rodada["obs"] = "dia cheio"
@@ -677,9 +826,21 @@ def main():
         gravar(anterior, a.saida, dia)
         return
 
+    ocultos = eventos_esconder(ESCONDER_ARQ)
+    for e in ocultos.values():  # sinal negativo também fica no SQLite (publicado.oculto)
+        if e.get("url") and e.get("dia"):
+            db.execute("update publicado set oculto=1 where dia=? and url=?", (e["dia"], coleta.url_canonica(e["url"])))
+    db.commit()
+    atualizar_gosto(db, ocultos, a.saida)
+    rodada["gosto"] = {"escondidos": GOSTO["escondidos"], "resumo": GOSTO["resumo"][:200]}
     fontes = yaml.safe_load(open(a.fontes))
     itens, saude = coletar(fontes)
-    print(f"[coleta] {len(itens)} itens, {sum(s['status']=='ok' for s in saude)}/{len(saude)} fontes ok ({time.time()-t0:.0f}s)")
+    anc = coleta.reddit_corrige_ancora()
+    if anc:
+        print(f"[busca] {anc}")
+    nb = [s for s in saude if s["fonte"].startswith("Busca: ")]
+    print(f"[coleta] {len(itens)} itens, {sum(s['status']=='ok' for s in saude)}/{len(saude)} fontes ok "
+          f"({sum(s['status']=='ok' for s in nb)}/{len(nb)} buscas, {sum(s['itens'] for s in nb)} itens delas) ({time.time()-t0:.0f}s)")
     janela = filtrar_janela(itens, db, a.janela_h)
     grupos = agrupar(janela)
     agora = coleta.agora()
@@ -723,34 +884,46 @@ def main():
     print(f"[ok] +{len(escolhidos)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
 
 
-def so_reddit(a):
-    """Teste de 1 sub: visita (forçada, mas nunca antes de 6 h da última), filtra, passa pela janela e pela triagem
-    (que fica em cache pra rodada normal). Não escreve no feed do dia."""
+def so_busca(a):
+    """Teste das buscas do brief: roda todas agora (forçadas), passa pela janela e pela triagem (que fica em cache pra
+    rodada normal). Não escreve no feed do dia. Grava um relatório JSON em RADAR_TESTE_SAIDA."""
     os.environ.setdefault("RADAR_ESTADO", a.estado)
     t0 = time.time()
-    fontes = yaml.safe_load(open(a.fontes))
-    alvo = a.so_reddit.removeprefix("r/").lower()
-    f = next((dict(f, tema=t) for t, fs in fontes.items() if not t.startswith("_") for f in fs
-              if f.get("tipo") == "reddit_crawl4ai" and f["sub"].removeprefix("r/").lower() == alvo), None)
-    if not f:
-        print(f"[teste-reddit] sub {a.so_reddit} não está no fontes.yaml"); return
-    its = coleta.a_reddit_crawl4ai(f, forcar=True)
-    print(f"[teste-reddit] {f['nome']}: {coleta.REDDIT_STATUS.get(f['sub'].removeprefix('r/'))}")
+    coleta.BUSCA_FORCAR["sim"] = True
     db = abrir_estado(a.estado)
-    janela = filtrar_janela(its, db, 30)
+    atualizar_gosto(db, eventos_esconder(ESCONDER_ARQ), a.saida)
+    fontes = {"_": None}
+    itens, saude = coletar(fontes)
+    anc = coleta.reddit_corrige_ancora()
+    for s in saude:
+        print(f"[teste-busca] {s['status']:5} {s['itens']:3} {s['fonte'][:60]:60} {str(s.get('obs') or s.get('erro'))[:200]}")
+    if anc:
+        print(f"[teste-busca] {anc}")
+    janela = filtrar_janela(itens, db, a.janela_h)
     grupos = agrupar(janela)
     agora = coleta.agora()
     for g in grupos:
         g["h"] = nota_heuristica(g, agora)
-    print(f"[teste-reddit] {len(its)} aproveitáveis, {len(janela)} na janela de 30 h, {len(grupos)} grupos")
+    reddit = [i for i in janela if i["extra"].get("credito_url")]
+    print(f"[teste-busca] {len(itens)} itens das buscas, {len(janela)} na janela de {a.janela_h} h "
+          f"({len(reddit)} do Reddit), {len(grupos)} grupos")
+    rel = {"quando": datetime.now(BRT).isoformat(timespec="seconds"), "saude": saude, "itens": len(itens),
+           "na_janela": len(janela), "reddit_na_janela": len(reddit), "grupos": len(grupos), "candidatos": []}
     if grupos:
         cands, tri = triar(grupos, db=db)
-        for g in cands:
+        for g in sorted(cands, key=lambda g: -nota_final(g, tri.get(g["id"], {}))):
             r = tri.get(g["id"], {})
             g["tema"] = r.get("tema") if r.get("tema") in TEMAS else g["principal"]["tema"]
-            print(f"[teste-reddit]   nota {nota_final(g, r):5} tema {g['tema']:8} {g['principal']['titulo'][:70]!r} "
-                  f"({r.get('motivo')})")
-    print(f"[teste-reddit] fim em {time.time()-t0:.0f} s; uso IA {llm.USO}")
+            p = g["principal"]
+            rel["candidatos"].append({"nota": nota_final(g, r), "tema": g["tema"], "titulo": p["titulo"], "url": p["url"],
+                                      "credito": p["extra"].get("credito_url"), "data": iso_brt(p["ref"]),
+                                      "motivo": r.get("motivo")})
+        for c in rel["candidatos"][:25]:
+            print(f"[teste-busca]   nota {c['nota']:5} {c['tema']:8} {c['titulo'][:70]!r} {c['url'][:80]}")
+    destino = os.environ.get("RADAR_TESTE_SAIDA") or os.path.join(os.path.dirname(os.path.abspath(a.saida)), "logs", "teste-busca.json")
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    json.dump(rel, open(destino, "w"), ensure_ascii=False, indent=1, default=str)
+    print(f"[teste-busca] fim em {time.time()-t0:.0f} s; relatório {destino}; uso IA {llm.USO}")
 
 
 if __name__ == "__main__":
