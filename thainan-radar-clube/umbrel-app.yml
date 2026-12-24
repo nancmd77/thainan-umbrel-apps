@@ -1,0 +1,28 @@
+manifestVersion: 1
+id: thainan-radar-clube
+name: Radar do clube
+tagline: Robô do radar de notícias do clube, de hora em hora, com saída só pela tailnet
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
+category: developer
+version: "0.1.0"
+port: 8696
+description: >-
+  Robô do radar de notícias do {N0SS0_CLUB3}. No minuto 5 de cada hora coleta as fontes (RSS, Steam, Epic, NVIDIA, GitHub, Hacker News, páginas com Scrapling), junta repetidas, faz a triagem com IA pelo CLIProxyAPI e escreve até 15 posts por dia, reescritos e conferidos contra as fontes. Post publicado não sai nem muda de posição no dia; vaga livre só entra com nota 7 ou mais (6 depois das 22h).
+
+
+  Saída em JSON (latest.json e radar-AAAA-MM-DD.json) servida só pela tailnet, em https://radar.<tailnet>.ts.net/latest.json, por um nó Tailscale próprio com `tailscale serve` (nunca funnel). Não grava no Supabase do clube.
+
+
+  O código vem desta pasta da loja (REF no compose) a cada rodada. A chave do CLIProxy fica em data/segredos/cliproxy-key, nunca no repositório. Na primeira execução o nó precisa ser aprovado: o link aparece na página deste app e no log.
+developer: Thainan Caldeira
+website: https://github.com/nancmd77/thainan-umbrel-apps
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "0.1.0: primeira versão. Rodada de hora em hora (minuto 5), até 15 por dia, JSON só na tailnet. (2026-12-23)"
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

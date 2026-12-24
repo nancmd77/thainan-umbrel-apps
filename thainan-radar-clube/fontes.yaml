@@ -1,0 +1,248 @@
+# Fontes do radar, só as que responderam no teste (testa_fontes.py). Temas = chaves.
+# Reddit fica de fora: exige login/OAuth desde 2026 (403/429/captcha). Ver PESQUISA.md.
+ia:
+- nome: The Verge IA
+  tipo: rss
+  url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: The Decoder
+  tipo: rss
+  url: https://the-decoder.com/feed/
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: TechCrunch IA
+  tipo: rss
+  url: https://techcrunch.com/category/artificial-intelligence/feed/
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: OpenAI News
+  tipo: rss
+  url: https://openai.com/news/rss.xml
+  peso: 1.2
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Google AI Blog
+  tipo: rss
+  url: https://blog.google/technology/ai/rss/
+  peso: 1.1
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Hugging Face Blog
+  tipo: rss
+  url: https://huggingface.co/blog/feed.xml
+  peso: 0.8
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Simon Willison
+  tipo: rss
+  url: https://simonwillison.net/atom/everything/
+  peso: 0.8
+  testada: 2026-12-23 23:11 UTC
+- nome: Hacker News IA (150+ pts)
+  tipo: hn
+  q: AI
+  min_pontos: 150
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: Hacker News LLM (150+ pts)
+  tipo: hn
+  q: LLM
+  min_pontos: 150
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: Tecnoblog
+  tipo: rss
+  url: https://tecnoblog.net/feed/
+  peso: 0.7
+  idioma: pt
+  filtro: \bIA\b|intelig[eê]ncia artificial|ChatGPT|Gemini|Claude|OpenAI|LLM|Copilot
+  testada: 2026-12-23 23:11 UTC
+placas:
+- nome: TechPowerUp
+  tipo: rss
+  url: https://www.techpowerup.com/rss/news
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: Tom's Hardware GPUs
+  tipo: rss
+  url: https://www.tomshardware.com/feeds/tag/gpus
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: NVIDIA GeForce News (página)
+  tipo: scrapling
+  url: https://www.nvidia.com/en-us/geforce/news/
+  seletor: a[href*='/geforce/news/']
+  peso: 1.2
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Driver NVIDIA (API oficial)
+  tipo: nvidia_driver
+  peso: 1.3
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: AMD GPUOpen
+  tipo: rss
+  url: https://gpuopen.com/feed/
+  peso: 0.7
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "AMD Adrenalin"
+  tipo: bing
+  q: AMD Software Adrenalin Edition driver
+  peso: 1.0
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "NVIDIA driver"
+  tipo: bing
+  q: NVIDIA GeForce Game Ready driver
+  peso: 0.9
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+gta6pc:
+- nome: GitHub repos GTA 6 (recomp/decomp/mods)
+  tipo: github_busca
+  qs:
+  - gta6 recomp
+  - gta6 decomp
+  - gta vi pc
+  - gta6 pc mod
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "GTA 6 PC"
+  tipo: bing
+  q: GTA 6 PC
+  peso: 0.9
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "GTA 6 recomp"
+  tipo: bing
+  q: GTA 6 PC port
+  peso: 0.9
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+discord:
+- nome: Discord Blog (página)
+  tipo: scrapling
+  url: https://discord.com/blog
+  seletor: a[href*='/blog/']
+  peso: 1.2
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Discord Status
+  tipo: rss
+  url: https://discordstatus.com/history.atom
+  peso: 0.6
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "Discord"
+  tipo: bing
+  q: Discord
+  peso: 0.9
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Hacker News Discord
+  tipo: hn
+  q: Discord
+  min_pontos: 50
+  janela_h: 96
+  peso: 0.8
+  testada: 2026-12-23 23:11 UTC
+steam:
+- nome: Steam (notícias oficiais)
+  tipo: steam_news
+  appid: 593110
+  peso: 1.3
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Steam Client Beta
+  tipo: steam_news
+  appid: 1675200
+  peso: 0.9
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+epic:
+- nome: Epic jogos grátis (API oficial)
+  tipo: epic_free
+  peso: 1.4
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Bing Notícias "Epic Games Store"
+  tipo: bing
+  q: '"Epic Games Store"'
+  peso: 0.9
+  descoberta: true
+  testada: 2026-12-23 23:11 UTC
+jogospc:
+- nome: PC Gamer
+  tipo: rss
+  url: https://www.pcgamer.com/rss/
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: Rock Paper Shotgun
+  tipo: rss
+  url: https://www.rockpapershotgun.com/feed
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: PCGamesN
+  tipo: rss
+  url: https://www.pcgamesn.com/mainrss.xml
+  peso: 0.8
+  testada: 2026-12-23 23:11 UTC
+- nome: Adrenaline
+  tipo: rss
+  url: https://www.adrenaline.com.br/feed/
+  peso: 0.7
+  idioma: pt
+  testada: 2026-12-23 23:11 UTC
+- nome: GamingOnLinux
+  tipo: rss
+  url: https://www.gamingonlinux.com/article_rss.php
+  peso: 0.5
+  testada: 2026-12-23 23:11 UTC
+hypados:
+- nome: Gematsu
+  tipo: rss
+  url: https://www.gematsu.com/feed
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: IGN
+  tipo: rss
+  url: https://feeds.feedburner.com/ign/all
+  peso: 0.8
+  testada: 2026-12-23 23:11 UTC
+windows:
+- nome: Windows Blog
+  tipo: rss
+  url: https://blogs.windows.com/feed/
+  peso: 1.1
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Windows Insider Blog
+  tipo: rss
+  url: https://blogs.windows.com/windows-insider/feed/
+  peso: 0.9
+  oficial: true
+  testada: 2026-12-23 23:11 UTC
+- nome: Neowin
+  tipo: rss
+  url: https://www.neowin.net/news/rss/
+  peso: 0.9
+  filtro: windows|microsoft|explorer|taskbar|copilot|powertoys
+  testada: 2026-12-23 23:11 UTC
+- nome: Windows Central
+  tipo: rss
+  url: https://www.windowscentral.com/rss
+  peso: 0.9
+  testada: 2026-12-23 23:11 UTC
+- nome: Windows Latest
+  tipo: rss
+  url: https://www.windowslatest.com/feed/
+  peso: 1.0
+  testada: 2026-12-23 23:11 UTC
+- nome: Bleeping Computer
+  tipo: rss
+  url: https://www.bleepingcomputer.com/feed/
+  peso: 0.8
+  filtro: windows|microsoft
+  testada: 2026-12-23 23:11 UTC
