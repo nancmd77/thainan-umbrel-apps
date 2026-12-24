@@ -1,0 +1,190 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-radar-clube_pagina_1
+      APP_PORT: 8080
+
+  # Página de status (atrás do login do Umbrel): estado do nó Tailscale, link de aprovação
+  # na 1ª vez, endereço do latest.json e o resumo da última rodada.
+  pagina:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: unless-stopped
+    mem_limit: 32m
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/www:ro
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+
+  # Nó Tailscale próprio (hostname radar), igual ao thainan-agentation: `tailscale serve`
+  # só na tailnet, NUNCA funnel. Nenhuma porta publicada na LAN nem rota no túnel Cloudflare.
+  tailscale:
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    hostname: radar
+    restart: unless-stopped
+    mem_limit: 160m
+    volumes:
+      - ${APP_DATA_DIR}/data/tailscale:/var/lib/tailscale
+      - ${APP_DATA_DIR}/data/www:/www
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        S=/tmp/tailscaled.sock
+        T="tailscale --socket=$$S"
+        mkdir -p /www
+        pagina() {
+          cat > /www/index.tmp <<HTML
+        <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>Radar do clube (Nonve)</title>
+        <style>body{font:16px/1.5 system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:24px}a{color:#7cf}code,pre{background:#222;padding:2px 6px}pre{padding:12px;white-space:pre-wrap}</style></head><body>
+        <h1>Radar de notícias do clube</h1>
+        <p>Estado do nó Tailscale: <code>$$1</code></p>
+        $$2
+        <p>Feed do dia (só tailnet): <code>https://$$3/latest.json</code> · por dia: <code>https://$$3/radar-AAAA-MM-DD.json</code></p>
+        <p>Roda no minuto 5 de cada hora (até 15 notícias por dia). Última rodada:</p>
+        <pre>$$(cat /www/ultima.txt 2>/dev/null || echo 'ainda não rodou')</pre>
+        <p>Atualizado: $$(date -u +%FT%TZ)</p>
+        </body></html>
+        HTML
+          mv /www/index.tmp /www/index.html
+        }
+        pagina "iniciando" "" "radar.SEU-TAILNET.ts.net"
+        tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale --socket=$$S &
+        sleep 3
+        # Sem chave de autenticação: na 1ª vez o link de aprovação aparece aqui na página e no log.
+        ( until $$T up --hostname=radar --accept-dns=false --timeout=0; do sleep 10; done ) &
+        SERVE_OK=""
+        while true; do
+          if ! pgrep -x tailscaled >/dev/null; then
+            echo "tailscaled caiu, religando"
+            tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale --socket=$$S &
+            sleep 3; SERVE_OK=""
+          fi
+          J=$$($$T status --json --peers=false 2>/dev/null)
+          EST=$$(echo "$$J" | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -1)
+          URL=$$(echo "$$J" | sed -n 's/.*"AuthURL": *"\(https:[^"]*\)".*/\1/p' | head -1)
+          DNS=$$(echo "$$J" | sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -1)
+          if [ "$$EST" = "Running" ]; then
+            if [ -z "$$SERVE_OK" ]; then
+              # Só tailnet: serve (HTTPS 443 com certificado do ts.net) -> httpd dos JSON no mesmo namespace.
+              $$T serve --bg --https=443 http://127.0.0.1:8082 && SERVE_OK=1 && echo "serve ok em https://$$DNS/latest.json"
+            fi
+            pagina "conectado" "" "$$DNS"
+          elif [ -n "$$URL" ]; then
+            echo "Aprovar o nó: $$URL"
+            pagina "$$EST" "<p>Aprovar este nó na conta do Tailscale: <a href=\"$$URL\" target=\"_blank\" rel=\"noreferrer\">$$URL</a></p>" "radar.SEU-TAILNET.ts.net"
+          else
+            pagina "$${EST:-iniciando}" "" "radar.SEU-TAILNET.ts.net"
+          fi
+          sleep 15
+        done
+
+  # Arquivos JSON do radar (latest.json e radar-AAAA-MM-DD.json/.md), só leitura, em 127.0.0.1:8082
+  # dentro do namespace do nó: sai só pela tailnet via `tailscale serve`.
+  arquivos:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 32m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${APP_DATA_DIR}/data/saida:/srv:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '%s\n' '.json:application/json; charset=utf-8' '.md:text/markdown; charset=utf-8' > /tmp/httpd.conf
+        exec httpd -f -p 127.0.0.1:8082 -h /srv -c /tmp/httpd.conf
+
+  # O robô: baixa o código desta pasta da loja (REF) a cada rodada e roda radar.py no minuto 5
+  # de cada hora. Na partida, roda na hora se o dia ainda não tem arquivo. A chave do CLIProxy
+  # fica em data/segredos/cliproxy-key (fora do repo). Saída em data/saida, estado em data/estado.db.
+  radar:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    mem_limit: 1g
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      REF: main
+      PYTHONUNBUFFERED: "1"
+      PIP_CACHE_DIR: /data/pip
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      RADAR_PROXY: ""
+      RADAR_LLM_BASE: https://cliproxy.thainancaldeira.com.br/v1
+      RADAR_LLM_KEY_FILE: /data/segredos/cliproxy-key
+      RADAR_SAIDA: /data/saida
+      RADAR_ESTADO: /data/estado.db
+      RADAR_FONTES: /app/fontes.yaml
+      RADAR_MAX: "15"
+      RADAR_MINUTO: "5"
+      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -f
+        mkdir -p /app /data/cache /data/saida /data/segredos /data/logs /data/www
+        if [ "$$(cat /data/venv/.deps 2>/dev/null)" != "$$DEPS" ]; then
+          rm -rf /data/venv && python -m venv /data/venv
+          until /data/venv/bin/pip install -q $$DEPS; do echo "pip falhou, nova tentativa em 60 s"; sleep 60; done
+          echo "$$DEPS" > /data/venv/.deps
+        fi
+        cat > /app/laco.py <<'PY'
+        import os, subprocess, time, urllib.request, shutil, json
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        BRT = ZoneInfo("America/Sao_Paulo")
+        ARQS = ["radar.py", "coleta.py", "llm.py", "fontes.yaml"]
+        MIN = int(os.environ.get("RADAR_MINUTO", "5"))
+        def baixa():
+            b = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/" + os.environ.get("REF", "main") + "/thainan-radar-clube/"
+            for f in ARQS:
+                try:
+                    d = urllib.request.urlopen(b + f, timeout=30).read()
+                    open("/app/" + f, "wb").write(d); open("/data/cache/" + f, "wb").write(d)
+                except Exception as e:
+                    print("falhou baixar", f, e, "- usando cache", flush=True)
+                    shutil.copy("/data/cache/" + f, "/app/" + f)
+        def resumo(rc, ini):
+            try:
+                d = json.load(open("/data/saida/latest.json"))
+                r = (d.get("rodadas") or [{}])[-1]
+                txt = (f"rodada {ini:%d/%m %H:%M} (Brasília), saída {rc}\n"
+                       f"dia {d.get('dia')}: {len(d.get('posts', []))} posts; nesta rodada +{r.get('novos')} "
+                       f"(nota mínima {r.get('minimo')}, {r.get('aprovados')} aprovados)\n"
+                       f"modelo de texto: {d.get('modelos', {}).get('texto_ativo')} "
+                       f"(haiku ok={d.get('modelos', {}).get('saude_texto', {}).get('ok')})")
+            except Exception as e:
+                txt = f"rodada {ini:%d/%m %H:%M} (Brasília), saída {rc}, sem latest.json ({e})"
+            open("/data/www/ultima.txt", "w").write(txt + "\n")
+        def roda():
+            while not os.path.exists(os.environ["RADAR_LLM_KEY_FILE"]):
+                print("esperando a chave do CLIProxy em", os.environ["RADAR_LLM_KEY_FILE"], flush=True); time.sleep(60)
+            baixa()
+            ini = datetime.now(BRT)
+            print(f"== rodada {ini:%Y-%m-%d %H:%M} (Brasília)", flush=True)
+            with open("/data/logs/radar.log", "a") as lg:
+                lg.write(f"\n== rodada {ini.isoformat()}\n"); lg.flush()
+                try:
+                    rc = subprocess.run(["/data/venv/bin/python", "-u", "/app/radar.py"], stdout=lg, stderr=subprocess.STDOUT, timeout=3000).returncode
+                except subprocess.TimeoutExpired:
+                    rc = "timeout"
+            print("== fim, saída", rc, flush=True)
+            resumo(rc, ini)
+        hoje = datetime.now(BRT).strftime("%Y-%m-%d")
+        if not os.path.exists(f"/data/saida/radar-{hoje}.json"):
+            roda()
+        while True:
+            agora = datetime.now(BRT)
+            prox = agora.replace(minute=MIN, second=0, microsecond=0)
+            if prox <= agora:
+                prox += timedelta(hours=1)
+            time.sleep((prox - agora).total_seconds())
+            roda()
+        PY
+        exec /data/venv/bin/python -u /app/laco.py
