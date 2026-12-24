@@ -107,13 +107,14 @@ def abrir_estado(caminho):
 
 # ---------------- 1. coleta ----------------
 def coletar(fontes: dict):
-    jobs = [dict(f, tema=t) for t, fs in fontes.items() for f in fs]
+    jobs = [dict(f, tema=t) for t, fs in fontes.items() if not t.startswith("_") for f in fs]
     saude = []
 
     def um(f):
         t0 = time.time()
         err = None
-        for tentativa in range(3):  # o túnel do exit node às vezes derruba a conexão: tenta de novo
+        # o túnel do exit node às vezes derruba a conexão: tenta de novo (Reddit nunca: 1 visita e pronto)
+        for tentativa in range(1 if f["tipo"] == "reddit_crawl4ai" else 3):
             try:
                 its = coleta.coletar_fonte(f)
                 return f, its, "ok", None, time.time() - t0
@@ -127,8 +128,11 @@ def coletar(fontes: dict):
     itens = []
     with ThreadPoolExecutor(8) as ex:
         for f, its, st, err, dt in ex.map(um, jobs):
-            saude.append({"fonte": f["nome"], "tema": f["tema"], "status": st, "itens": len(its), "erro": err,
-                          "segundos": round(dt, 1)})
+            s = {"fonte": f["nome"], "tema": f["tema"], "status": st, "itens": len(its), "erro": err,
+                 "segundos": round(dt, 1)}
+            if f["tipo"] == "reddit_crawl4ai":
+                s["obs"] = coleta.REDDIT_STATUS.get(f["sub"].removeprefix("r/"))
+            saude.append(s)
             itens += its
     return itens, saude
 
@@ -387,6 +391,12 @@ def enriquecer(g):
     lidos = []
     ordem = sorted(g["itens"], key=lambda x: (not x["oficial"], bool(FRACOS.search(x["url"])), -x["peso"]))
     for x in ordem[:3]:
+        if "reddit.com" in dominio(x["url"]):
+            # post do Reddit sem link externo (vídeo do próprio Reddit): não abre o Reddit de novo, usa o que veio da visita
+            lidos.append({"url": x["url"], "fonte": x["fonte"], "titulo": x["titulo"],
+                          "texto": x["resumo_fonte"] + "\n\nDADOS DA FONTE: " + json.dumps(x["extra"], ensure_ascii=False),
+                          "midia": x["midia"], "veiculo": x["extra"].get("credito") or "reddit.com"})
+            continue
         if x["fonte"].startswith("GitHub"):
             lidos.append({"url": x["url"], "fonte": x["fonte"], "titulo": x["titulo"],
                           "texto": json.dumps(x["midia"][0], ensure_ascii=False) + "\n" + x["resumo_fonte"],
@@ -553,6 +563,12 @@ def montar_saida(escolhidos, saude, dia, stats, existentes=None):
             if FRACOS.search(l["url"]) and "akamaihd" in l["url"]:
                 continue
             links.append({"url": limpa_url(l["url"]), "fonte": l["fonte"], "veiculo": l.get("veiculo") or dominio(l["url"])})
+        # crédito do Reddit: o sub + o link do post original
+        for x in g["itens"]:
+            cu = x["extra"].get("credito_url")
+            if cu and coleta.url_canonica(cu) not in vistos:
+                vistos.add(coleta.url_canonica(cu))
+                links.append({"url": cu, "fonte": x["fonte"], "veiculo": x["extra"].get("credito"), "credito": True})
         p = g["principal"]
         posts.append({
             "posicao": i,
@@ -560,6 +576,8 @@ def montar_saida(escolhidos, saude, dia, stats, existentes=None):
             "titulo": t.get("titulo"), "resumo": t.get("resumo"),
             "emoji": t.get("emoji") or TEMAS[g["tema"]][1],
             "links": links, "fonte": p["fonte"], "fontes": sorted({x["fonte"] for x in g["itens"]}),
+            "creditos": [{"sub": x["extra"]["credito"], "url": x["extra"]["credito_url"]} for x in g["itens"]
+                         if x["extra"].get("credito_url")],
             "data": iso_brt(min(x["ref"] for x in g["itens"])),
             "imagem": next((m["url"] for m in g["midia"] if m["tipo"] == "foto"), None),
             "midia": g["midia"],
@@ -634,7 +652,10 @@ def main():
     ap.add_argument("--fontes", default=os.environ.get("RADAR_FONTES", os.path.join(AQUI, "fontes.yaml")))
     ap.add_argument("--saida", default=os.environ.get("RADAR_SAIDA", os.path.join(AQUI, "saida")))
     ap.add_argument("--estado", default=os.environ.get("RADAR_ESTADO", os.path.join(AQUI, "estado.db")))
+    ap.add_argument("--so-reddit", help="teste: visita só este sub (respeita as 6 h), filtra e tria; não mexe no feed")
     a = ap.parse_args()
+    if a.so_reddit:
+        return so_reddit(a)
 
     t0 = time.time()
     os.makedirs(a.saida, exist_ok=True)
@@ -700,6 +721,36 @@ def main():
                    (dia, coleta.url_canonica(p["links"][0]["url"]), p["titulo"]))
     db.commit()
     print(f"[ok] +{len(escolhidos)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
+
+
+def so_reddit(a):
+    """Teste de 1 sub: visita (forçada, mas nunca antes de 6 h da última), filtra, passa pela janela e pela triagem
+    (que fica em cache pra rodada normal). Não escreve no feed do dia."""
+    os.environ.setdefault("RADAR_ESTADO", a.estado)
+    t0 = time.time()
+    fontes = yaml.safe_load(open(a.fontes))
+    alvo = a.so_reddit.removeprefix("r/").lower()
+    f = next((dict(f, tema=t) for t, fs in fontes.items() if not t.startswith("_") for f in fs
+              if f.get("tipo") == "reddit_crawl4ai" and f["sub"].removeprefix("r/").lower() == alvo), None)
+    if not f:
+        print(f"[teste-reddit] sub {a.so_reddit} não está no fontes.yaml"); return
+    its = coleta.a_reddit_crawl4ai(f, forcar=True)
+    print(f"[teste-reddit] {f['nome']}: {coleta.REDDIT_STATUS.get(f['sub'].removeprefix('r/'))}")
+    db = abrir_estado(a.estado)
+    janela = filtrar_janela(its, db, 30)
+    grupos = agrupar(janela)
+    agora = coleta.agora()
+    for g in grupos:
+        g["h"] = nota_heuristica(g, agora)
+    print(f"[teste-reddit] {len(its)} aproveitáveis, {len(janela)} na janela de 30 h, {len(grupos)} grupos")
+    if grupos:
+        cands, tri = triar(grupos, db=db)
+        for g in cands:
+            r = tri.get(g["id"], {})
+            g["tema"] = r.get("tema") if r.get("tema") in TEMAS else g["principal"]["tema"]
+            print(f"[teste-reddit]   nota {nota_final(g, r):5} tema {g['tema']:8} {g['principal']['titulo'][:70]!r} "
+                  f"({r.get('motivo')})")
+    print(f"[teste-reddit] fim em {time.time()-t0:.0f} s; uso IA {llm.USO}")
 
 
 if __name__ == "__main__":

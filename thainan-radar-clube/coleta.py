@@ -141,14 +141,345 @@ def a_bing(f):
 
 
 def a_reddit(f):
-    # Reddit exige login/OAuth desde 2026. Testado de novo em 23/12/2026 com Scrapling 0.5.4 pelo exit node (sem conta):
-    # Fetcher .json/api.reddit.com/svc/shreddit = 403 "You've been blocked by network security"; old/sh/i.reddit =
-    # redireciona pro login; StealthyFetcher (Chromium headless) em /top/?t=day e /new/ = 200 com página
-    # "Prove your humanity" (reCAPTCHA) e, depois de 3 acessos, 403 de bloqueio. Fica desligado.
-    raise RuntimeError("reddit bloqueado sem login (reCAPTCHA/403)")
+    # Reddit pela API/HTTP simples segue bloqueado sem login (23/12/2026, Scrapling: reCAPTCHA/403). Usar o tipo
+    # reddit_crawl4ai (navegador indetectável, poucas visitas), decisão do nan 23/12 22:25.
+    raise RuntimeError("reddit bloqueado sem login (reCAPTCHA/403); usar tipo reddit_crawl4ai")
 
 
 a_reddit_busca = a_reddit
+
+
+# ---------------- Reddit pelo Crawl4AI (decisão do nan, 23/12/2026 22:25) ----------------
+# Regras: sem login, nunca resolver captcha. Cada sub no máximo 1 visita a cada 6 h (estado no SQLite), subs
+# escalonados em horas diferentes (slot = hora de Brasília % 6), 1 visita por rodada, 1 aba, 1 página
+# (/top/?t=day ou /new/), navegador fechado no fim (roda num subprocesso que termina). Entre visitas o adaptador
+# devolve os posts guardados da última visita (cache no SQLite), então o pipeline continua vendo esses posts.
+import sqlite3
+import subprocess
+import sys
+import threading
+
+REDDIT_INTERVALO_H = 6
+REDDIT_LOCK = threading.Lock()
+REDDIT_RODADA = {"visitas": 0}          # 1 visita por rodada (processo)
+REDDIT_STATUS = {}                      # sub -> texto pra saude_fontes / log
+_BRT = None
+
+
+def _brt():
+    global _BRT
+    if _BRT is None:
+        from zoneinfo import ZoneInfo
+        _BRT = ZoneInfo("America/Sao_Paulo")
+    return _BRT
+
+
+def _rdb():
+    caminho = os.environ.get("RADAR_ESTADO") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "estado.db")
+    db = sqlite3.connect(caminho, timeout=30)
+    db.execute("create table if not exists reddit_visita (sub text primary key, ultima text, status text, obs text)")
+    db.execute("create table if not exists reddit_itens (sub text, url text, json text, coletado text, primary key (sub, url))")
+    return db
+
+
+def _sub(f):
+    return f["sub"].removeprefix("r/")
+
+
+def reddit_url(f):
+    pg = f.get("pagina", "top")
+    return f"https://www.reddit.com/r/{_sub(f)}/" + ("new/" if pg == "new" else "top/?t=day")
+
+
+def reddit_vez(f, db, agora_utc=None, forcar=False):
+    """(visitar?, motivo). Nunca visita com menos de 6 h desde a última visita, nem com forcar."""
+    agora_utc = agora_utc or agora()
+    row = db.execute("select ultima from reddit_visita where sub=?", (_sub(f),)).fetchone()
+    ultima = datetime.fromisoformat(row[0]) if row and row[0] else None
+    passou_h = (agora_utc - ultima).total_seconds() / 3600 if ultima else 1e9
+    if passou_h < REDDIT_INTERVALO_H - 0.2:  # 10 min de folga pro relógio da rodada
+        prox = (ultima + timedelta(hours=REDDIT_INTERVALO_H)).astimezone(_brt())
+        return False, f"última visita há {passou_h:.1f} h; próxima a partir de {prox:%d/%m %H:%M}"
+    if forcar:
+        return True, "forçado"
+    fd = f.get("forcar_desde")
+    if fd:
+        fdt = datetime.fromisoformat(str(fd))
+        if agora_utc >= fdt and (ultima is None or ultima < fdt):
+            return True, f"forçado desde {fd}"
+    hora = agora_utc.astimezone(_brt()).hour
+    if hora % 6 == int(f.get("slot", 0)):
+        return True, f"horário do sub (hora % 6 = {f.get('slot', 0)})"
+    if ultima and passou_h >= REDDIT_INTERVALO_H + 1:  # perdeu o horário (app parado, rodada falhou): vai na próxima rodada
+        return True, f"atrasado ({passou_h:.0f} h sem visita)"
+    return False, f"fora do horário (slot {f.get('slot', 0)}: horas {', '.join(str(h) for h in range(int(f.get('slot', 0)), 24, 6))})"
+
+
+def _reddit_cache(f, db, janela_h=30):
+    lim = (agora() - timedelta(hours=janela_h)).isoformat()
+    out = []
+    for (js,) in db.execute("select json from reddit_itens where sub=? and coletado>=?", (_sub(f), lim)):
+        it = json.loads(js)
+        it["data"] = datetime.fromisoformat(it["data"]) if it.get("data") else None
+        it["tema"], it["fonte"], it["peso"] = f["tema"], f["nome"], float(f.get("peso", 1.0))
+        out.append(it)
+    return out
+
+
+def _attr(s, n):
+    m = re.search(r'\s' + re.escape(n) + r'="([^"]*)"', s)
+    return html.unescape(m.group(1)) if m else None
+
+
+HOSTS_IMAGEM = re.compile(r"(^|\.)(imgur\.com|i\.redd\.it|preview\.redd\.it|gfycat\.com|tenor\.com|giphy\.com|"
+                          r"redgifs\.com|reddit\.com|redd\.it|discord\.gg|discord\.com/invite)$")
+HOSTS_REPO = re.compile(r"(^|\.)(github\.com|gitlab\.com|codeberg\.org|sourceforge\.net)$")
+HOSTS_VIDEO = re.compile(r"(^|\.)(youtube\.com|youtu\.be|vimeo\.com|streamable\.com|twitch\.tv)$")
+CONSOLE = re.compile(r"\b(ps5|ps4|playstation|xbox|switch ?2?|nintendo)\b", re.I)
+PC = re.compile(r"\b(pc|steam|epic|windows)\b", re.I)
+
+
+def _host(u):
+    try:
+        return urlparse(u).netloc.lower().removeprefix("www.")
+    except Exception:
+        return ""
+
+
+def reddit_parse(doc):
+    """Posts do HTML do shreddit: título, votos, comentários, tipo, link externo, links do texto, data, mídia."""
+    posts = []
+    for m in re.finditer(r"<shreddit-post\s([^>]*)>(.*?)</shreddit-post>", doc, re.S):
+        a, corpo = m.group(1), m.group(2)
+        tit = _attr(a, "post-title")
+        perm = _attr(a, "permalink")
+        if not tit or not perm:
+            continue
+        tb = re.search(r'slot="text-body"[^>]*>(.*?)</div>', corpo, re.S)
+        texto_html = tb.group(1) if tb else ""
+        links_txt = [html.unescape(u) for u in re.findall(r'href="(https?://[^"]+)"', texto_html)]
+        try:
+            dt = datetime.fromisoformat((_attr(a, "created-timestamp") or "").replace("Z", "+00:00"))
+        except Exception:
+            dt = None
+        thumb = None
+        mt = re.search(r'<img[^>]+src="(https://(?:external-preview|preview|b\.thumbs)\.redd(?:it)?\.(?:it|com)/[^"]+)"', corpo)
+        if mt:
+            thumb = html.unescape(mt.group(1))
+        def _num(v):
+            try:
+                return int(float(v or 0))
+            except Exception:
+                return 0
+        posts.append({
+            "titulo": tit, "permalink": "https://www.reddit.com" + perm, "tipo": _attr(a, "post-type") or "",
+            "dominio": _attr(a, "domain") or "", "href": _attr(a, "content-href") or "",
+            "votos": _num(_attr(a, "score")), "comentarios": _num(_attr(a, "comment-count")),
+            "autor": _attr(a, "author"), "sub": _attr(a, "subreddit-prefixed-name"), "data": dt,
+            "texto": limpa_html(texto_html)[:700], "links_texto": links_txt, "miniatura": thumb,
+        })
+    return posts
+
+
+def reddit_aproveitavel(f, p):
+    """(item ou None, motivo). Só post com notícia, repositório ou vídeo concreto."""
+    if p["votos"] < int(f.get("min_votos", 0)):
+        return None, f"poucos votos ({p['votos']})"
+    candidatos = []
+    if p["href"].startswith("http") and not HOSTS_IMAGEM.search(_host(p["href"])) and p["tipo"] not in ("image", "gallery", "text"):
+        candidatos.append(p["href"])
+    candidatos += [u for u in p["links_texto"] if not HOSTS_IMAGEM.search(_host(u))]
+    link, tipo = None, None
+    for u in candidatos:  # repo > vídeo > notícia
+        h = _host(u)
+        if HOSTS_REPO.search(h) and re.match(r"https?://[^/]+/[^/]+/[^/?#]+", u):
+            link, tipo = u, "repo"; break
+    if not link:
+        for u in candidatos:
+            if HOSTS_VIDEO.search(_host(u)):
+                link, tipo = u, "video"; break
+    if not link and candidatos:
+        link, tipo = candidatos[0], "noticia"
+    if not link and (p["tipo"] == "video" or p["dominio"] == "v.redd.it") and f.get("aceita_video_reddit"):
+        link, tipo = p["permalink"], "video_reddit"
+    if not link:
+        return None, f"sem link concreto (tipo {p['tipo']}, domínio {p['dominio']})"
+    if f.get("sem_console") and CONSOLE.search(p["titulo"]) and not PC.search(p["titulo"]):
+        return None, "exclusivo de console"
+    if f.get("filtro") and not re.search(f["filtro"], p["titulo"] + " " + p["texto"] + " " + link, re.I):
+        return None, "fora do filtro do sub"
+    midia = []
+    if tipo == "repo":
+        try:
+            dono_repo = "/".join(urlparse(link).path.strip("/").split("/")[:2])
+            if _host(link) == "github.com":
+                rp = cliente().get(f"https://api.github.com/repos/{dono_repo}", headers={"Accept": "application/vnd.github+json"})
+                if rp.status_code == 200:
+                    rj = rp.json()
+                    midia.append({"tipo": "repo", "url": rj["html_url"], "nome": rj["full_name"], "descricao": rj.get("description") or "",
+                                  "estrelas": rj.get("stargazers_count", 0), "forks": rj.get("forks_count", 0),
+                                  "issues": rj.get("open_issues_count", 0), "miniatura": rj["owner"].get("avatar_url"),
+                                  "credito": "GitHub"})
+        except Exception:
+            pass
+    if tipo == "video_reddit" and p["miniatura"]:
+        midia.append({"tipo": "foto", "url": p["miniatura"], "miniatura": p["miniatura"], "credito": p["sub"], "origem": "feed"})
+    resumo = (p["texto"] + " " if p["texto"] else "") + f"(post em {p['sub']} com {p['votos']} votos e {p['comentarios']} comentários)"
+    it = item(f, p["titulo"], link, resumo, p["data"], None, social=p["votos"], midia=midia,
+              extra={"discussao": p["permalink"], "credito": p["sub"], "credito_url": p["permalink"], "sub": p["sub"],
+                     "votos": p["votos"], "comentarios": p["comentarios"], "tipo_reddit": tipo})
+    return it, tipo
+
+
+def _reddit_visita_sub(url, html_out, meta_out, proxy):
+    """Roda NUM SUBPROCESSO: 1 navegador, 1 aba, 1 página; fecha tudo no fim. Mede o pico de memória do navegador."""
+    import asyncio
+    meta = {"url": url, "inicio": agora().isoformat()}
+    pico = {"rss_mb": 0}
+    parar = threading.Event()
+
+    def mede():
+        eu = os.getpid()
+        while not parar.is_set():
+            tot = 0
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    st = open(f"/proc/{pid}/status").read()
+                    pp = int(re.search(r"PPid:\s+(\d+)", st).group(1))
+                    # processo do navegador = qualquer descendente deste
+                    anc, ok = pp, int(pid) == eu
+                    for _ in range(6):
+                        if ok or anc in (0, 1):
+                            break
+                        if anc == eu:
+                            ok = True; break
+                        anc = int(re.search(r"PPid:\s+(\d+)", open(f"/proc/{anc}/status").read()).group(1))
+                    if ok:  # PSS (divide a memória compartilhada entre os processos do Chromium; RSS somado exagera)
+                        mr = re.search(r"Pss:\s+(\d+)", open(f"/proc/{pid}/smaps_rollup").read())
+                        tot += int(mr.group(1)) if mr else 0
+                except Exception:
+                    pass
+            pico["rss_mb"] = max(pico["rss_mb"], tot // 1024)
+            parar.wait(0.5)
+
+    th = threading.Thread(target=mede, daemon=True); th.start()
+
+    async def vai():
+        from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode
+        from crawl4ai.async_crawler_strategy import AsyncPlaywrightCrawlerStrategy
+        try:
+            from crawl4ai.browser_adapter import UndetectedAdapter
+            adapt = UndetectedAdapter(); meta["modo"] = "undetected+stealth"
+        except Exception as e:  # sem patchright: só o stealth do playwright
+            adapt = None; meta["modo"] = f"stealth (sem undetected: {str(e)[:80]})"
+        kw = dict(headless=True, enable_stealth=True, verbose=False, viewport_width=1366, viewport_height=900)
+        if proxy:
+            kw["proxy_config"] = {"server": proxy}
+        bc = BrowserConfig(**kw)  # User-Agent: o padrão do Crawl4AI (Chrome comum)
+        st = AsyncPlaywrightCrawlerStrategy(browser_config=bc, browser_adapter=adapt) if adapt else None
+        cfg = CrawlerRunConfig(cache_mode=CacheMode.BYPASS, wait_until="domcontentloaded", delay_before_return_html=6,
+                               page_timeout=60000, simulate_user=True, override_navigator=True, magic=True,
+                               scan_full_page=True, max_scroll_steps=3, scroll_delay=1.5)
+        async with (AsyncWebCrawler(crawler_strategy=st, config=bc) if st else AsyncWebCrawler(config=bc)) as c:
+            r = await c.arun(url, config=cfg)
+        return r
+
+    t0 = time.time()
+    try:
+        r = asyncio.run(vai())
+        doc = r.html or ""
+        open(html_out, "w").write(doc)
+        meta.update(ok=bool(r.success), status=r.status_code, tamanho=len(doc), erro=(r.error_message or "")[:300])
+    except Exception as e:
+        meta.update(ok=False, status=None, tamanho=0, erro=f"{type(e).__name__}: {str(e)[:300]}")
+    parar.set(); th.join(2)
+    meta["segundos"] = round(time.time() - t0, 1)
+    meta["mem_pico_mb"] = pico["rss_mb"]
+    json.dump(meta, open(meta_out, "w"))
+
+
+def reddit_bloqueio(doc, status):
+    d = (doc or "")[:400000].lower()
+    if status in (403, 429):
+        return f"HTTP {status}"
+    for marca, nome in (("prove your humanity", "captcha (Prove your humanity)"), ("g-recaptcha", "reCAPTCHA"),
+                        ("blocked by network security", "bloqueio (network security)"),
+                        ("whoa there, pardner", "bloqueio (rate limit)"), ("/login/?dest=", "pede login")):
+        if marca in d and "<shreddit-post" not in d:
+            return nome
+    return None
+
+
+def a_reddit_crawl4ai(f, forcar=False):
+    sub = _sub(f)
+    db = _rdb()
+    try:
+        with REDDIT_LOCK:  # 1 aba por vez e 1 visita por rodada
+            vez, motivo = reddit_vez(f, db, forcar=forcar)
+            if vez and REDDIT_RODADA["visitas"] >= 1 and not forcar:
+                vez, motivo = False, "já houve 1 visita ao Reddit nesta rodada"
+            if not vez:
+                cache = _reddit_cache(f, db)
+                REDDIT_STATUS[sub] = f"sem visita ({motivo}); {len(cache)} do cache"
+                print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
+                return cache
+            REDDIT_RODADA["visitas"] += 1
+            agora_iso = agora().isoformat()
+            # grava a visita ANTES de abrir: se cair no meio, não tenta de novo antes de 6 h
+            db.execute("insert or replace into reddit_visita values (?,?,?,?)", (sub, agora_iso, "visitando", motivo))
+            db.commit()
+            pasta = os.path.join(os.environ.get("RADAR_CACHE", os.path.dirname(os.environ.get("RADAR_ESTADO") or "/tmp/x")), "reddit")
+            os.makedirs(pasta, exist_ok=True)
+            h_out, m_out = os.path.join(pasta, f"{sub}.html"), os.path.join(pasta, f"{sub}.json")
+            url = reddit_url(f)
+            prox = os.environ.get("RADAR_REDDIT_PROXY", "")
+            print(f"[reddit] r/{sub}: visitando {url} ({motivo})", flush=True)
+            try:
+                subprocess.run([sys.executable, os.path.abspath(__file__), "--reddit-visita", url, h_out, m_out, prox],
+                               timeout=180, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                pass
+            meta = json.load(open(m_out)) if os.path.exists(m_out) and os.path.getmtime(m_out) > time.time() - 300 else \
+                {"ok": False, "erro": "subprocesso sem resposta (timeout 180 s)"}
+            doc = open(h_out).read() if meta.get("tamanho") else ""
+            bloq = reddit_bloqueio(doc, meta.get("status"))
+            posts = reddit_parse(doc) if doc and not bloq else []
+            if bloq or not meta.get("ok") or not posts:
+                obs = bloq or meta.get("erro") or "página sem posts"
+                db.execute("update reddit_visita set status=?, obs=? where sub=?", ("pulado", obs[:300], sub)); db.commit()
+                cache = _reddit_cache(f, db)
+                REDDIT_STATUS[sub] = (f"PULADO nesta janela: {obs[:160]} (HTTP {meta.get('status')}, {meta.get('segundos')} s, "
+                                      f"navegador {meta.get('mem_pico_mb')} MB); {len(cache)} do cache")
+                print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
+                return cache
+            itens, descartes = [], []
+            for p in posts:
+                it, mot = reddit_aproveitavel(f, p)
+                if it:
+                    itens.append(it)
+                else:
+                    descartes.append(f"{p['titulo'][:50]!r}: {mot}")
+            for it in itens:
+                js = dict(it); js["data"] = it["data"].isoformat() if it["data"] else None
+                db.execute("insert or replace into reddit_itens values (?,?,?,?)",
+                           (sub, it["url"], json.dumps(js, ensure_ascii=False, default=str), agora_iso))
+            db.execute("update reddit_visita set status=?, obs=? where sub=?",
+                       ("ok", f"{len(posts)} posts, {len(itens)} aproveitáveis, {meta.get('mem_pico_mb')} MB", sub))
+            db.execute("delete from reddit_itens where coletado < ?", ((agora() - timedelta(days=3)).isoformat(),))
+            db.commit()
+            REDDIT_STATUS[sub] = (f"visitado ({meta.get('modo')}): HTTP {meta.get('status')}, {len(posts)} posts, "
+                                  f"{len(itens)} aproveitáveis, {meta.get('segundos')} s, navegador pico {meta.get('mem_pico_mb')} MB")
+            print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
+            for d in descartes[:30]:
+                print(f"[reddit]   descartado {d}", flush=True)
+            for it in itens:
+                print(f"[reddit]   ok [{it['extra']['tipo_reddit']}] {it['titulo'][:70]!r} -> {it['url'][:90]} "
+                      f"({it['extra']['votos']} votos)", flush=True)
+            return itens
+    finally:
+        db.close()
 
 
 def a_steam_news(f):
@@ -314,12 +645,13 @@ ADAPT = {
     "hn": a_hn,
     "rss": a_rss, "bing": a_bing, "reddit": a_reddit, "reddit_busca": a_reddit_busca, "steam_news": a_steam_news,
     "nvidia_driver": a_nvidia_driver, "epic_free": a_epic_free, "github_busca": a_github_busca, "scrapling": a_scrapling,
+    "reddit_crawl4ai": a_reddit_crawl4ai,
 }
 
 
 def coletar_fonte(f):
     its = ADAPT[f["tipo"]](f)
-    if f.get("filtro"):
+    if f.get("filtro") and f["tipo"] != "reddit_crawl4ai":  # no Reddit o filtro já foi aplicado (título+texto+link)
         rx = re.compile(f["filtro"], re.I)
         its = [i for i in its if rx.search(i["titulo"] + " " + i["resumo_fonte"])]
     return its
@@ -413,3 +745,7 @@ def ler_pagina(url: str, texto: bool = True, max_chars: int = 6000) -> dict:
             t = ""
         res["texto"] = t[:max_chars]
     return res
+
+
+if __name__ == "__main__" and len(sys.argv) >= 5 and sys.argv[1] == "--reddit-visita":
+    _reddit_visita_sub(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else "")

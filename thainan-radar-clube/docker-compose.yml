@@ -103,11 +103,14 @@ services:
   # O robô: baixa o código desta pasta da loja (REF) a cada rodada e roda radar.py no minuto 5
   # de cada hora. Na partida, roda na hora se o dia ainda não tem arquivo. A chave do CLIProxy
   # fica em data/segredos/cliproxy-key (fora do repo). Saída em data/saida, estado em data/estado.db.
+  # Imagem oficial do Playwright (Ubuntu 24.04, x86_64) com o Chromium 1248 e as libs já dentro dela, pro Reddit
+  # pelo Crawl4AI (playwright 1.64.1 e patchright 1.64.4 usam a mesma revisão 1248 em /ms-playwright). O navegador
+  # só abre numa visita ao Reddit (no máximo 1 por rodada) e fecha no fim dela (subprocesso que termina).
   radar:
-    image: python:3.12-slim
+    image: mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031
     restart: unless-stopped
     init: true
-    mem_limit: 1g
+    mem_limit: 1536m
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:
@@ -123,19 +126,23 @@ services:
       RADAR_FONTES: /app/fontes.yaml
       RADAR_MAX: "15"
       RADAR_MINUTO: "5"
-      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata
+      RADAR_CACHE: /data/cache
+      RADAR_REDDIT_PROXY: ""
+      CRAWL4_AI_BASE_DIRECTORY: /data/crawl4ai
+      VENV_TAG: pw-1.64.1-noble
+      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata crawl4ai==0.9.6 playwright==1.64.1 patchright==1.64.4
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -f
-        mkdir -p /app /data/cache /data/saida /data/segredos /data/logs /data/www
-        if [ "$$(cat /data/venv/.deps 2>/dev/null)" != "$$DEPS" ]; then
-          rm -rf /data/venv && python -m venv /data/venv
+        mkdir -p /app /data/cache /data/saida /data/segredos /data/logs /data/www /data/crawl4ai
+        if [ "$$(cat /data/venv/.deps 2>/dev/null)" != "$$VENV_TAG $$DEPS" ]; then
+          rm -rf /data/venv && python -m virtualenv -q /data/venv
           until /data/venv/bin/pip install -q $$DEPS; do echo "pip falhou, nova tentativa em 60 s"; sleep 60; done
-          echo "$$DEPS" > /data/venv/.deps
+          echo "$$VENV_TAG $$DEPS" > /data/venv/.deps
         fi
         cat > /app/laco.py <<'PY'
-        import os, subprocess, time, urllib.request, shutil, json
+        import os, subprocess, time, urllib.request, shutil, json, threading
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
         BRT = ZoneInfo("America/Sao_Paulo")
@@ -162,20 +169,50 @@ services:
             except Exception as e:
                 txt = f"rodada {ini:%d/%m %H:%M} (Brasília), saída {rc}, sem latest.json ({e})"
             open("/data/www/ultima.txt", "w").write(txt + "\n")
-        def roda():
+        def executa(args, titulo, limite=3000):
+            # saída vai pro radar.log e as linhas de resumo ("[...]") também pro log do app (get_app_logs)
+            ini = datetime.now(BRT)
+            print(f"== {titulo} {ini:%Y-%m-%d %H:%M} (Brasília)", flush=True)
+            with open("/data/logs/radar.log", "a") as lg:
+                lg.write(f"\n== {titulo} {ini.isoformat()}\n"); lg.flush()
+                p = subprocess.Popen(["/data/venv/bin/python", "-u"] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                relogio = threading.Timer(limite, p.kill); relogio.start()
+                for linha in p.stdout:
+                    lg.write(linha); lg.flush()
+                    if linha.startswith("["):
+                        print("   " + linha.rstrip()[:300], flush=True)
+                rc = p.wait()
+                if not relogio.is_alive():
+                    rc = "timeout"
+                relogio.cancel()
+            print("== fim, saída", rc, flush=True)
+            return rc, ini
+        def espera_chave():
             while not os.path.exists(os.environ["RADAR_LLM_KEY_FILE"]):
                 print("esperando a chave do CLIProxy em", os.environ["RADAR_LLM_KEY_FILE"], flush=True); time.sleep(60)
+        def roda():
+            espera_chave()
             baixa()
-            ini = datetime.now(BRT)
-            print(f"== rodada {ini:%Y-%m-%d %H:%M} (Brasília)", flush=True)
-            with open("/data/logs/radar.log", "a") as lg:
-                lg.write(f"\n== rodada {ini.isoformat()}\n"); lg.flush()
-                try:
-                    rc = subprocess.run(["/data/venv/bin/python", "-u", "/app/radar.py"], stdout=lg, stderr=subprocess.STDOUT, timeout=3000).returncode
-                except subprocess.TimeoutExpired:
-                    rc = "timeout"
-            print("== fim, saída", rc, flush=True)
+            rc, ini = executa(["/app/radar.py"], "rodada")
             resumo(rc, ini)
+        def teste_reddit():
+            # teste de 1 sub pedido no fontes.yaml (_teste_reddit: {sub, ate}); roda 1 vez na partida, nunca resolve
+            # captcha e respeita as 6 h por sub (o radar.py confere no estado)
+            try:
+                import yaml
+                t = (yaml.safe_load(open("/app/fontes.yaml")) or {}).get("_teste_reddit") or {}
+                if not t.get("sub") or datetime.now(BRT) >= datetime.fromisoformat(str(t["ate"])):
+                    return
+                marca = "/data/cache/teste-reddit-" + "".join(c for c in f"{t['sub']}-{t['ate']}" if c.isalnum() or c in "-_")
+                if os.path.exists(marca):
+                    return
+                open(marca, "w").write(datetime.now(BRT).isoformat())
+                executa(["/app/radar.py", "--so-reddit", str(t["sub"])], "teste-reddit", 900)
+            except Exception as e:
+                print("teste-reddit falhou:", e, flush=True)
+        espera_chave()
+        baixa()
+        teste_reddit()
         hoje = datetime.now(BRT).strftime("%Y-%m-%d")
         if not os.path.exists(f"/data/saida/radar-{hoje}.json"):
             roda()
