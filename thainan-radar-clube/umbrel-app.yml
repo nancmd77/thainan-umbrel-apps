@@ -4,7 +4,7 @@ name: Radar do clube
 tagline: Robô do radar de notícias do clube, de hora em hora, com saída só pela tailnet
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
 category: developer
-version: "0.2.0"
+version: "0.2.1"
 port: 8696
 description: >-
   Robô do radar de notícias do {N0SS0_CLUB3}. No minuto 5 de cada hora coleta as fontes (RSS, Steam, Epic, NVIDIA, GitHub, Hacker News, páginas com Scrapling e 4 subs do Reddit pelo Crawl4AI, sem login, cada sub no máximo 1 vez a cada 6 h), junta repetidas, faz a triagem com IA pelo CLIProxyAPI e escreve até 15 posts por dia, reescritos e conferidos contra as fontes. Post publicado não sai nem muda de posição no dia; vaga livre só entra com nota 7 ou mais (6 depois das 22h).
@@ -21,7 +21,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "0.2.0: Reddit pelo Crawl4AI (r/GTA6PCRecomp, r/decomps, r/desktops, r/gaming), sem login e sem resolver captcha, cada sub no máximo 1 visita a cada 6 h em horários escalonados, só posts com notícia, repositório ou vídeo; crédito do sub com o link do post. Imagem do robô passa a ser a oficial do Playwright (Chromium dentro do container, fecha depois de cada visita), limite de memória 1,5 GB. (2026-12-23)"
+releaseNotes: "0.2.1: limite de memória do robô 2 GB (a visita ao Reddit chegou a 1,0-1,2 GB por ~25 s; o resto do tempo o robô fica perto de 30 MB). 0.2.0: Reddit pelo Crawl4AI (r/GTA6PCRecomp, r/decomps, r/desktops, r/gaming), sem login e sem resolver captcha, cada sub no máximo 1 visita a cada 6 h em horários escalonados, só posts com notícia, repositório ou vídeo; crédito do sub com o link do post. Imagem do robô passa a ser a oficial do Playwright (Chromium dentro do container, fecha depois de cada visita), limite de memória 1,5 GB. (2026-12-23)"
 dependencies: []
 path: ""
 defaultUsername: ""
