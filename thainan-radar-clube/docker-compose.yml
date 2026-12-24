@@ -237,10 +237,10 @@ services:
       RADAR_TESTE_SAIDA: /data/logs/teste-busca.json
       RADAR_BUSCA_BASE: http://thainan-freellmapi_web_1:3001/v1
       RADAR_BUSCA_KEY_FILE: /data/segredos/freellmapi-key
-      RADAR_BUSCA_MOTORES: parallel-search,firecrawl-search,auto
-      RADAR_VERSAO: "0.3.0"
-      VENV_TAG: py3.12-slim
-      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* scrapling[fetchers]==0.5.4 trafilatura==2.* tzdata
+      RADAR_LEITORES: exa-search,keenable-search
+      RADAR_VERSAO: "0.3.1"
+      VENV_TAG: py3.12-slim-sem-scrapling
+      DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -258,11 +258,27 @@ services:
         BRT = ZoneInfo("America/Sao_Paulo")
         ARQS = ["radar.py", "coleta.py", "llm.py", "fontes.yaml", "brief.md"]
         MIN = int(os.environ.get("RADAR_MINUTO", "5"))
+        # sha256 dos brief.md que já saíram no repo: se o data/brief.md ainda é um deles (o nan não editou), ele acompanha
+        # a versão nova do repo; se foi editado, nunca é sobrescrito
+        BRIEFS_REPO = {"bd7c3409e318ee7477bb0933bd35ece663495ed29ba4b995674e42cb502b0f3d", "3e5421f227256d191c5edbf171563fe7483a929dbef6b60d2d5684cb4380eb86"}
+        def sha(p):
+            import hashlib
+            try:
+                return hashlib.sha256(open(p, "rb").read()).hexdigest()
+            except Exception:
+                return None
         def baixa():
             b = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/" + os.environ.get("REF", "main") + "/thainan-radar-clube/"
             for f in ARQS:
                 try:
                     d = urllib.request.urlopen(b + f, timeout=30).read()
+                    if f == "brief.md":
+                        atual = sha(os.environ["RADAR_BRIEF"])
+                        if atual and atual != sha("/data/cache/brief.md") and atual not in BRIEFS_REPO:
+                            pass  # editado pelo nan: fica como está
+                        elif atual and __import__("hashlib").sha256(d).hexdigest() != atual:
+                            open(os.environ["RADAR_BRIEF"], "wb").write(d)
+                            print("brief do app atualizado com a versão nova do repo (não tinha edição)", flush=True)
                     open("/app/" + f, "wb").write(d); open("/data/cache/" + f, "wb").write(d)
                 except Exception as e:
                     print("falhou baixar", f, e, "- usando cache", flush=True)

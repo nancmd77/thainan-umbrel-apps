@@ -45,6 +45,8 @@ falando com "você" (nunca "a gente", "nós", "equipe").
 ## Buscas
 Uma consulta por linha, no formato "tema: consulta". O robô junta sozinho o filtro de data (últimas 24 a 30 horas),
 roda as consultas de 3 em 3 horas e só usa link que a busca devolveu. Para posts do Reddit, use site:reddit.com/r/NOME.
+Consulta com site: de um blog oficial (ex.: site:discord.com/blog) conta como fonte oficial. Os motores (Tavily, Exa,
+Firecrawl, Linkup, Parallel, SerpSearch, Brave, Keenable, Outcrawl, TinyFish) se revezam sozinhos.
 - ia: new AI model release
 - ia: OpenAI OR Anthropic OR Google Gemini new feature
 - placas: NVIDIA GeForce driver
@@ -55,6 +57,8 @@ roda as consultas de 3 em 3 horas e só usa link que a busca devolveu. Para post
 - gta6pc: site:reddit.com/r/GTA6PCRecomp nightly build update
 - gta6pc: site:reddit.com/r/decomps
 - gta6pc: site:reddit.com/r/decomps recomp native PC port
+- placas: site:nvidia.com/en-us/geforce/news GeForce news
+- discord: site:discord.com/blog Discord update
 - discord: Discord update new feature
 - steam: Steam client update
 - epic: Epic Games Store free game
