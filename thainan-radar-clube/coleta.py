@@ -13,8 +13,13 @@ import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode, unquote
 
+import logging
+
 import feedparser
 import httpx
+
+# o Scrapling (reserva pra página que barra o httpx) loga cada página em INFO; no log do app só interessa o resumo
+logging.getLogger("scrapling").setLevel(logging.ERROR)
 
 PROXY = os.environ.get("RADAR_PROXY", "socks5://localhost:1055")
 # Scrapling (curl_cffi) quer socks5h pra resolver DNS pelo proxy; sem proxy (no Nonve, que já é o exit node) vai None
@@ -141,29 +146,44 @@ def a_bing(f):
 
 
 def a_reddit(f):
-    # Reddit pela API/HTTP simples segue bloqueado sem login (23/12/2026, Scrapling: reCAPTCHA/403). Usar o tipo
-    # reddit_crawl4ai (navegador indetectável, poucas visitas), decisão do nan 23/12 22:25.
-    raise RuntimeError("reddit bloqueado sem login (reCAPTCHA/403); usar tipo reddit_crawl4ai")
+    # Reddit pela API/HTTP simples segue bloqueado sem login (23/12/2026, Scrapling: reCAPTCHA/403). Desde 24/12 os
+    # posts dos subs vêm da descoberta por busca (tipo busca, consultas site:reddit.com/r/... no brief).
+    raise RuntimeError("reddit bloqueado sem login (reCAPTCHA/403); usar a busca (brief, site:reddit.com/r/...)")
 
 
 a_reddit_busca = a_reddit
 
 
-# ---------------- Reddit pelo Crawl4AI (decisão do nan, 23/12/2026 22:25) ----------------
-# Regras: sem login, nunca resolver captcha. Cada sub no máximo 1 visita a cada 6 h (estado no SQLite), subs
-# escalonados em horas diferentes (slot = hora de Brasília % 6), 1 visita por rodada, 1 aba, 1 página
-# (/top/?t=day ou /new/), navegador fechado no fim (roda num subprocesso que termina). Entre visitas o adaptador
-# devolve os posts guardados da última visita (cache no SQLite), então o pipeline continua vendo esses posts.
+# ---------------- Descoberta por busca (FreeLLMAPI do Nonve), decisão do nan 23/12/2026 23:13 ----------------
+# As consultas vêm do brief (seção "## Buscas", "tema: consulta"). Cada consulta roda de 3 em 3 horas (hora de Brasília
+# múltipla de 3, ou se a última passou de 3,5 h); entre uma e outra o adaptador devolve o que guardou no SQLite.
+# O robô junta "after:AAAA-MM-DD" (ontem, UTC) pra trazer só coisa recente. Só usa URL que a busca devolveu (no resultado
+# ou dentro do texto do resultado); a matéria continua sendo lida por trafilatura. Reddit: o post não é aberto (o Reddit
+# bloqueia sem login); título e texto vêm do resultado da busca; a data é estimada pelo id do post (ids do Reddit são
+# sequenciais), com âncora que se corrige sozinha a cada rodada.
 import sqlite3
-import subprocess
-import sys
 import threading
 
-REDDIT_INTERVALO_H = 6
-REDDIT_LOCK = threading.Lock()
-REDDIT_RODADA = {"visitas": 0}          # 1 visita por rodada (processo)
-REDDIT_STATUS = {}                      # sub -> texto pra saude_fontes / log
+BUSCA_BASE = os.environ.get("RADAR_BUSCA_BASE", "http://thainan-freellmapi_web_1:3001/v1")
+BUSCA_KEY_FILE = os.environ.get("RADAR_BUSCA_KEY_FILE", "/workspace/tools/freellmapi/.key")
+# motores na ordem: o Parallel foi o único que trouxe post do Reddit das últimas 24 h em toda consulta (medição 23/12);
+# Firecrawl também respeita after:; "auto" deixa o FreeLLMAPI escolher (Tavily, Exa, Linkup...).
+BUSCA_MOTORES = [m.strip() for m in os.environ.get("RADAR_BUSCA_MOTORES", "parallel-search,firecrawl-search,auto").split(",") if m.strip()]
+BUSCA_INTERVALO_H = float(os.environ.get("RADAR_BUSCA_INTERVALO_H", "3"))
+BUSCA_STATUS = {}          # consulta -> texto pra saude_fontes / log
+BUSCA_IDS_RODADA = set()   # ids do Reddit vistos nas buscas desta rodada (corrige a âncora no fim)
+BUSCA_SEM = threading.BoundedSemaphore(int(os.environ.get("RADAR_BUSCA_PARALELAS", "2")))  # o Parallel barra rajada
+BUSCA_FORCAR = {"sim": False}
+EVITAR = set()             # domínios do brief ("## Evitar fontes")
+_LOCK_DB = threading.Lock()
+_bc = None
 _BRT = None
+
+# Âncora inicial da data do Reddit: post 1ys88el (r/decomps) criado 23/12/2026 21:17 de Brasília; 16,34 ids/s medido
+# com os 10 posts que o Crawl4AI trouxe com data (erro de até ~1 h no mesmo dia).
+REDDIT_ANCORA0 = (int("1ys88el", 36), "2026-12-24T00:17:00+00:00")
+REDDIT_IDS_POR_S = float(os.environ.get("RADAR_REDDIT_IDS_POR_S", "16.34"))
+REDDIT_ATRASO_INDICE_H = 3.0  # o post mais novo que a busca traz costuma ter 2-3 h (medição 23/12)
 
 
 def _brt():
@@ -174,69 +194,53 @@ def _brt():
     return _BRT
 
 
-def _rdb():
+def _bdb():
     caminho = os.environ.get("RADAR_ESTADO") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "estado.db")
     db = sqlite3.connect(caminho, timeout=30)
-    db.execute("create table if not exists reddit_visita (sub text primary key, ultima text, status text, obs text)")
-    db.execute("create table if not exists reddit_itens (sub text, url text, json text, coletado text, primary key (sub, url))")
+    db.execute("create table if not exists busca_consulta (q text primary key, ultima text, status text, obs text)")
+    db.execute("create table if not exists busca_itens (q text, url text, json text, coletado text, primary key (q, url))")
+    db.execute("create table if not exists pagina_meta (url text primary key, json text, quando text)")
+    db.execute("create table if not exists reddit_ancora (k text primary key, id int, ts text)")
     return db
 
 
-def _sub(f):
-    return f["sub"].removeprefix("r/")
+def _busca_cli():
+    global _bc
+    if _bc is None:
+        key = (os.environ.get("RADAR_BUSCA_KEY") or open(BUSCA_KEY_FILE).read()).strip()
+        # o FreeLLMAPI é interno (rede do Umbrel ou tailnet): sem o proxy do exit node quando a base é IP/nome interno
+        _bc = httpx.Client(base_url=BUSCA_BASE, proxy=(os.environ.get("RADAR_BUSCA_PROXY") or None), timeout=60,
+                           headers={"Authorization": f"Bearer {key}"})
+    return _bc
 
 
-def reddit_url(f):
-    pg = f.get("pagina", "top")
-    return f"https://www.reddit.com/r/{_sub(f)}/" + ("new/" if pg == "new" else "top/?t=day")
+def buscar(q, max_results=10):
+    """POST /v1/search do FreeLLMAPI. Tenta os motores na ordem; devolve (resultados, motor, erros)."""
+    erros = []
+    for m in BUSCA_MOTORES:
+        body = {"query": q, "max_results": max_results}
+        if m != "auto":
+            body["engine"] = m
+        try:
+            with BUSCA_SEM:
+                r = _busca_cli().post("/search", json=body)
+            js = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            if r.status_code == 200 and js.get("results"):
+                return js["results"], js.get("engine") or m, erros
+            erros.append(f"{m}: HTTP {r.status_code} {str((js.get('error') or {}).get('message', ''))[:90]}")
+        except Exception as e:  # noqa
+            erros.append(f"{m}: {type(e).__name__} {str(e)[:90]}")
+    return [], None, erros
 
 
-def reddit_vez(f, db, agora_utc=None, forcar=False):
-    """(visitar?, motivo). Nunca visita com menos de 6 h desde a última visita, nem com forcar."""
-    agora_utc = agora_utc or agora()
-    row = db.execute("select ultima from reddit_visita where sub=?", (_sub(f),)).fetchone()
-    ultima = datetime.fromisoformat(row[0]) if row and row[0] else None
-    passou_h = (agora_utc - ultima).total_seconds() / 3600 if ultima else 1e9
-    if passou_h < REDDIT_INTERVALO_H - 0.2:  # 10 min de folga pro relógio da rodada
-        prox = (ultima + timedelta(hours=REDDIT_INTERVALO_H)).astimezone(_brt())
-        return False, f"última visita há {passou_h:.1f} h; próxima a partir de {prox:%d/%m %H:%M}"
-    if forcar:
-        return True, "forçado"
-    fd = f.get("forcar_desde")
-    if fd:
-        fdt = datetime.fromisoformat(str(fd))
-        if agora_utc >= fdt and (ultima is None or ultima < fdt):
-            return True, f"forçado desde {fd}"
-    hora = agora_utc.astimezone(_brt()).hour
-    if hora % 6 == int(f.get("slot", 0)):
-        return True, f"horário do sub (hora % 6 = {f.get('slot', 0)})"
-    if ultima and passou_h >= REDDIT_INTERVALO_H + 1:  # perdeu o horário (app parado, rodada falhou): vai na próxima rodada
-        return True, f"atrasado ({passou_h:.0f} h sem visita)"
-    return False, f"fora do horário (slot {f.get('slot', 0)}: horas {', '.join(str(h) for h in range(int(f.get('slot', 0)), 24, 6))})"
-
-
-def _reddit_cache(f, db, janela_h=30):
-    lim = (agora() - timedelta(hours=janela_h)).isoformat()
-    out = []
-    for (js,) in db.execute("select json from reddit_itens where sub=? and coletado>=?", (_sub(f), lim)):
-        it = json.loads(js)
-        it["data"] = datetime.fromisoformat(it["data"]) if it.get("data") else None
-        it["tema"], it["fonte"], it["peso"] = f["tema"], f["nome"], float(f.get("peso", 1.0))
-        out.append(it)
-    return out
-
-
-def _attr(s, n):
-    m = re.search(r'\s' + re.escape(n) + r'="([^"]*)"', s)
-    return html.unescape(m.group(1)) if m else None
-
-
+RX_REDDIT_POST = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/([A-Za-z0-9_]+)/comments/([a-z0-9]{4,10})(?:/([^/?#\s)]*))?", re.I)
 HOSTS_IMAGEM = re.compile(r"(^|\.)(imgur\.com|i\.redd\.it|preview\.redd\.it|gfycat\.com|tenor\.com|giphy\.com|"
-                          r"redgifs\.com|reddit\.com|redd\.it|discord\.gg|discord\.com/invite)$")
+                          r"redgifs\.com|reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com|discord\.gg)$")
 HOSTS_REPO = re.compile(r"(^|\.)(github\.com|gitlab\.com|codeberg\.org|sourceforge\.net)$")
 HOSTS_VIDEO = re.compile(r"(^|\.)(youtube\.com|youtu\.be|vimeo\.com|streamable\.com|twitch\.tv)$")
 CONSOLE = re.compile(r"\b(ps5|ps4|playstation|xbox|switch ?2?|nintendo)\b", re.I)
 PC = re.compile(r"\b(pc|steam|epic|windows)\b", re.I)
+TITULO_GENERICO = re.compile(r"^(reddit\s*-\s*the heart of the internet|reddit|r/\w+)$", re.I)
 
 
 def _host(u):
@@ -246,256 +250,236 @@ def _host(u):
         return ""
 
 
-def reddit_parse(doc):
-    """Posts do HTML do shreddit: título, votos, comentários, tipo, link externo, links do texto, data, mídia."""
-    posts = []
-    for m in re.finditer(r"<shreddit-post\s([^>]*)>(.*?)</shreddit-post>", doc, re.S):
-        a, corpo = m.group(1), m.group(2)
-        tit = _attr(a, "post-title")
-        perm = _attr(a, "permalink")
-        if not tit or not perm:
-            continue
-        tb = re.search(r'slot="text-body"[^>]*>(.*?)</div>', corpo, re.S)
-        texto_html = tb.group(1) if tb else ""
-        links_txt = [html.unescape(u) for u in re.findall(r'href="(https?://[^"]+)"', texto_html)]
-        try:
-            dt = datetime.fromisoformat((_attr(a, "created-timestamp") or "").replace("Z", "+00:00"))
-        except Exception:
-            dt = None
-        thumb = None
-        mt = re.search(r'<img[^>]+src="(https://(?:external-preview|preview|b\.thumbs)\.redd(?:it)?\.(?:it|com)/[^"]+)"', corpo)
-        if mt:
-            thumb = html.unescape(mt.group(1))
-        def _num(v):
-            try:
-                return int(float(v or 0))
-            except Exception:
-                return 0
-        posts.append({
-            "titulo": tit, "permalink": "https://www.reddit.com" + perm, "tipo": _attr(a, "post-type") or "",
-            "dominio": _attr(a, "domain") or "", "href": _attr(a, "content-href") or "",
-            "votos": _num(_attr(a, "score")), "comentarios": _num(_attr(a, "comment-count")),
-            "autor": _attr(a, "author"), "sub": _attr(a, "subreddit-prefixed-name"), "data": dt,
-            "texto": limpa_html(texto_html)[:700], "links_texto": links_txt, "miniatura": thumb,
-        })
-    return posts
+def evitado(u):
+    h = _host(u)
+    return any(h == d or h.endswith("." + d) for d in EVITAR)
 
 
-def reddit_aproveitavel(f, p):
-    """(item ou None, motivo). Só post com notícia, repositório ou vídeo concreto."""
-    if p["votos"] < int(f.get("min_votos", 0)):
-        return None, f"poucos votos ({p['votos']})"
-    candidatos = []
-    if p["href"].startswith("http") and not HOSTS_IMAGEM.search(_host(p["href"])) and p["tipo"] not in ("image", "gallery", "text"):
-        candidatos.append(p["href"])
-    candidatos += [u for u in p["links_texto"] if not HOSTS_IMAGEM.search(_host(u))]
+# ---- data do post do Reddit pelo id ----
+def _ancora(db):
+    row = db.execute("select id, ts from reddit_ancora where k='a'").fetchone()
+    return (row[0], datetime.fromisoformat(row[1])) if row else (REDDIT_ANCORA0[0], datetime.fromisoformat(REDDIT_ANCORA0[1]))
+
+
+def reddit_data(pid, db):
+    aid, ats = _ancora(db)
+    return ats + timedelta(seconds=(int(pid, 36) - aid) / REDDIT_IDS_POR_S)
+
+
+def reddit_corrige_ancora():
+    """No fim da rodada: o post mais novo que a busca traz costuma ter ~3 h. Se a âncora diz que o id mais alto visto é
+    do futuro, ela está atrasada e é refeita na hora. Se diz que é de mais de 8 h atrás em 3 rodadas de busca seguidas
+    (com 20+ ids, pra não confundir com busca que só trouxe post velho), ela está adiantada e é refeita também."""
+    if not BUSCA_IDS_RODADA:
+        return None
+    db = _bdb()
+    try:
+        ids = sorted(BUSCA_IDS_RODADA, key=lambda p: int(p, 36))
+        mx = ids[-1]
+        est = reddit_data(mx, db)
+        a = agora()
+        row = db.execute("select id from reddit_ancora where k='velho'").fetchone()
+        velho = row[0] if row else 0
+        refaz = est > a + timedelta(minutes=30)
+        if not refaz and est < a - timedelta(hours=8) and len(ids) >= 20:
+            velho += 1
+            refaz = velho >= 3
+        elif not refaz:
+            velho = 0
+        if refaz:
+            nova = a - timedelta(hours=REDDIT_ATRASO_INDICE_H)
+            db.execute("insert or replace into reddit_ancora values ('a', ?, ?)", (int(mx, 36), nova.isoformat()))
+            velho = 0
+        db.execute("insert or replace into reddit_ancora values ('velho', ?, ?)", (velho, a.isoformat()))
+        db.commit()
+        if refaz:
+            return f"âncora do Reddit refeita (o id {mx} parecia de {est.astimezone(_brt()):%d/%m %H:%M}; {len(ids)} ids)"
+        return f"âncora do Reddit mantida (id mais alto {mx} ~ {est.astimezone(_brt()):%d/%m %H:%M}; {len(ids)} ids; velho={velho})"
+    finally:
+        db.close()
+
+
+def _limpa_md(s):
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s or "")
+    s = re.sub(r"\[([^\]]*)\]\((https?://[^)\s]+)\)", r"\1", s)
+    s = re.sub(r"[#*_`>|]+", " ", s)
+    s = re.sub(r"\b(Go to \w+|media poster|Share|Upvote|Downvote|Reply|Award)\b", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _links_do_texto(s):
+    us = re.findall(r"\]\((https?://[^)\s]+)\)", s or "") + re.findall(r"(?<![(\[])\bhttps?://[^\s)\]>\"']+", s or "")
+    out = []
+    for u in us:
+        u = u.rstrip(".,;")
+        if u not in out:
+            out.append(u)
+    return out
+
+
+def _item_reddit(f, h, m, db):
+    sub, pid = m.group(1), m.group(2).lower()
+    conteudo = h.get("content") or ""
+    perm = f"https://www.reddit.com/r/{sub}/comments/{pid}/" + (m.group(3) + "/" if m.group(3) else "")
+    tit = (h.get("title") or "").strip()
+    tit = re.sub(r"\s*:\s*r/\w+\s*(-\s*reddit)?$", "", tit, flags=re.I).strip()
+    if TITULO_GENERICO.match(tit) or not tit:
+        mh = re.search(r"^#\s+(.+)$", conteudo, re.M)
+        tit = mh.group(1).strip() if mh else ""
+    if not tit and m.group(3):
+        tit = m.group(3).replace("_", " ")
+    if not tit:
+        return None, "sem título"
+    texto = _limpa_md(conteudo)
+    # link concreto do post (repo > vídeo > notícia), só entre os que vieram no texto do resultado da busca
+    cands = [u for u in _links_do_texto(conteudo) if not HOSTS_IMAGEM.search(_host(u)) and not evitado(u)]
     link, tipo = None, None
-    for u in candidatos:  # repo > vídeo > notícia
-        h = _host(u)
-        if HOSTS_REPO.search(h) and re.match(r"https?://[^/]+/[^/]+/[^/?#]+", u):
+    for u in cands:
+        if HOSTS_REPO.search(_host(u)) and re.match(r"https?://[^/]+/[^/]+/[^/?#]+", u):
             link, tipo = u, "repo"; break
     if not link:
-        for u in candidatos:
+        for u in cands:
             if HOSTS_VIDEO.search(_host(u)):
                 link, tipo = u, "video"; break
-    if not link and candidatos:
-        link, tipo = candidatos[0], "noticia"
-    if not link and (p["tipo"] == "video" or p["dominio"] == "v.redd.it") and f.get("aceita_video_reddit"):
-        link, tipo = p["permalink"], "video_reddit"
+    if not link and cands:
+        link, tipo = cands[0], "noticia"
+    if not link and re.search(r"v\.redd\.it|reddit\.com/link/\w+/video", conteudo):
+        link, tipo = perm, "video_reddit"
     if not link:
-        return None, f"sem link concreto (tipo {p['tipo']}, domínio {p['dominio']})"
-    if f.get("sem_console") and CONSOLE.search(p["titulo"]) and not PC.search(p["titulo"]):
+        return None, "sem link concreto (só texto)"
+    if sub.lower() == "gaming" and CONSOLE.search(tit) and not PC.search(tit):
         return None, "exclusivo de console"
-    if f.get("filtro") and not re.search(f["filtro"], p["titulo"] + " " + p["texto"] + " " + link, re.I):
-        return None, "fora do filtro do sub"
+    data = reddit_data(pid, db)
     midia = []
-    if tipo == "repo":
+    if tipo == "repo" and _host(link) == "github.com":
         try:
             dono_repo = "/".join(urlparse(link).path.strip("/").split("/")[:2])
-            if _host(link) == "github.com":
-                rp = cliente().get(f"https://api.github.com/repos/{dono_repo}", headers={"Accept": "application/vnd.github+json"})
-                if rp.status_code == 200:
-                    rj = rp.json()
-                    midia.append({"tipo": "repo", "url": rj["html_url"], "nome": rj["full_name"], "descricao": rj.get("description") or "",
-                                  "estrelas": rj.get("stargazers_count", 0), "forks": rj.get("forks_count", 0),
-                                  "issues": rj.get("open_issues_count", 0), "miniatura": rj["owner"].get("avatar_url"),
-                                  "credito": "GitHub"})
+            rp = cliente().get(f"https://api.github.com/repos/{dono_repo}", headers={"Accept": "application/vnd.github+json"})
+            if rp.status_code == 200:
+                rj = rp.json()
+                midia.append({"tipo": "repo", "url": rj["html_url"], "nome": rj["full_name"], "descricao": rj.get("description") or "",
+                              "estrelas": rj.get("stargazers_count", 0), "forks": rj.get("forks_count", 0),
+                              "issues": rj.get("open_issues_count", 0), "miniatura": rj["owner"].get("avatar_url"),
+                              "credito": "GitHub"})
         except Exception:
             pass
-    if tipo == "video_reddit" and p["miniatura"]:
-        midia.append({"tipo": "foto", "url": p["miniatura"], "miniatura": p["miniatura"], "credito": p["sub"], "origem": "feed"})
-    resumo = (p["texto"] + " " if p["texto"] else "") + f"(post em {p['sub']} com {p['votos']} votos e {p['comentarios']} comentários)"
-    it = item(f, p["titulo"], link, resumo, p["data"], None, social=p["votos"], midia=midia,
-              extra={"discussao": p["permalink"], "credito": p["sub"], "credito_url": p["permalink"], "sub": p["sub"],
-                     "votos": p["votos"], "comentarios": p["comentarios"], "tipo_reddit": tipo})
+    resumo = texto[:600] + f" (post em r/{sub}, achado pela busca)"
+    it = item(f, tit, link, resumo, data, None, midia=midia,
+              extra={"discussao": perm, "credito": f"r/{sub}", "credito_url": perm, "sub": f"r/{sub}",
+                     "tipo_reddit": tipo, "data_estimada": True, "busca": f["q"]})
     return it, tipo
 
 
-def _reddit_visita_sub(url, html_out, meta_out, proxy):
-    """Roda NUM SUBPROCESSO: 1 navegador, 1 aba, 1 página; fecha tudo no fim. Mede o pico de memória do navegador."""
-    import asyncio
-    meta = {"url": url, "inicio": agora().isoformat()}
-    pico = {"rss_mb": 0}
-    parar = threading.Event()
+def _meta_pagina(url, db):
+    row = db.execute("select json from pagina_meta where url=?", (url,)).fetchone()
+    if row:
+        js = json.loads(row[0])
+        js["data"] = datetime.fromisoformat(js["data"]) if js.get("data") else None
+        return js
+    pg = ler_pagina(url, texto=False)
+    js = {k: pg.get(k) for k in ("titulo", "descricao", "imagem", "midia", "data", "url_final", "erro")}
+    guarda = dict(js); guarda["data"] = js["data"].isoformat() if js.get("data") else None
+    with _LOCK_DB:
+        db.execute("insert or replace into pagina_meta values (?,?,?)", (url, json.dumps(guarda, ensure_ascii=False, default=str),
+                                                                         agora().isoformat()))
+        db.commit()
+    return js
 
-    def mede():
-        eu = os.getpid()
-        while not parar.is_set():
-            tot = 0
-            for pid in os.listdir("/proc"):
-                if not pid.isdigit():
-                    continue
-                try:
-                    st = open(f"/proc/{pid}/status").read()
-                    pp = int(re.search(r"PPid:\s+(\d+)", st).group(1))
-                    # processo do navegador = qualquer descendente deste
-                    anc, ok = pp, int(pid) == eu
-                    for _ in range(6):
-                        if ok or anc in (0, 1):
-                            break
-                        if anc == eu:
-                            ok = True; break
-                        anc = int(re.search(r"PPid:\s+(\d+)", open(f"/proc/{anc}/status").read()).group(1))
-                    if ok:  # PSS (divide a memória compartilhada entre os processos do Chromium; RSS somado exagera)
-                        mr = re.search(r"Pss:\s+(\d+)", open(f"/proc/{pid}/smaps_rollup").read())
-                        tot += int(mr.group(1)) if mr else 0
-                except Exception:
-                    pass
-            pico["rss_mb"] = max(pico["rss_mb"], tot // 1024)
-            parar.wait(0.5)
 
-    th = threading.Thread(target=mede, daemon=True); th.start()
+def _item_web(f, h, db):
+    u = h.get("url") or ""
+    if not u.startswith("http") or evitado(u):
+        return None, "fonte evitada"
+    if HOSTS_IMAGEM.search(_host(u)):
+        return None, "página do Reddit que não é post / imagem"
+    meta = _meta_pagina(u, db)
+    if meta.get("erro"):
+        return None, f"página não abriu ({meta['erro'][:60]})"
+    if not meta.get("data"):
+        return None, "página sem data de publicação"
+    tit = (meta.get("titulo") or h.get("title") or "").strip()
+    resumo = meta.get("descricao") or (h.get("content") or "")[:600]
+    return item(f, tit, meta.get("url_final") or u, resumo, meta["data"], meta.get("imagem"), midia=meta.get("midia"),
+                extra={"busca": f["q"]}), "ok"
 
-    async def vai():
-        from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode
-        from crawl4ai.async_crawler_strategy import AsyncPlaywrightCrawlerStrategy
-        try:
-            from crawl4ai.browser_adapter import UndetectedAdapter
-            adapt = UndetectedAdapter(); meta["modo"] = "undetected+stealth"
-        except Exception as e:  # sem patchright: só o stealth do playwright
-            adapt = None; meta["modo"] = f"stealth (sem undetected: {str(e)[:80]})"
-        # memória (Nonve apertado): descarte agressivo de cache e teto do heap JS; imagens, vídeos e fontes bloqueados
-        # (a miniatura sai do atributo src do HTML, não precisa baixar). Com tudo carregado o pico foi 1,2 GB (23/12).
-        kw = dict(headless=True, enable_stealth=True, verbose=False, viewport_width=1366, viewport_height=900,
-                  memory_saving_mode=True)
-        if proxy:
-            kw["proxy_config"] = {"server": proxy}
-        bc = BrowserConfig(**kw)  # User-Agent: o padrão do Crawl4AI (Chrome comum)
-        st = AsyncPlaywrightCrawlerStrategy(browser_config=bc, browser_adapter=adapt) if adapt else None
-        cfg = CrawlerRunConfig(cache_mode=CacheMode.BYPASS, wait_until="domcontentloaded", delay_before_return_html=6,
-                               page_timeout=60000, simulate_user=True, override_navigator=True, magic=True,
-                               scan_full_page=True, max_scroll_steps=3, scroll_delay=1.5)
-        bloqueados = {"n": 0}
 
-        async def corta_midia(page, context=None, **_):
-            async def rota(route):
-                if route.request.resource_type in ("image", "media", "font"):
-                    bloqueados["n"] += 1
-                    await route.abort()
-                else:
-                    await route.continue_()
-            await (context or page.context).route("**/*", rota)
-            return page
+def busca_vez(f, db):
+    if BUSCA_FORCAR["sim"]:
+        return True, "forçado"
+    row = db.execute("select ultima from busca_consulta where q=?", (f["q"],)).fetchone()
+    ultima = datetime.fromisoformat(row[0]) if row and row[0] else None
+    if ultima is None:
+        return True, "primeira vez"
+    passou = (agora() - ultima).total_seconds() / 3600
+    hora = agora().astimezone(_brt()).hour
+    if passou >= BUSCA_INTERVALO_H - 0.3 and hora % int(BUSCA_INTERVALO_H) == 0:
+        return True, "horário da busca"
+    if passou >= BUSCA_INTERVALO_H + 0.5:
+        return True, f"atrasada ({passou:.1f} h)"
+    return False, f"última há {passou:.1f} h"
 
-        async with (AsyncWebCrawler(crawler_strategy=st, config=bc) if st else AsyncWebCrawler(config=bc)) as c:
-            c.crawler_strategy.set_hook("on_page_context_created", corta_midia)
-            r = await c.arun(url, config=cfg)
-        meta["midia_bloqueada"] = bloqueados["n"]
-        return r
 
-    t0 = time.time()
+def _busca_cache(f, db, janela_h=30):
+    lim = (agora() - timedelta(hours=janela_h)).isoformat()
+    out = []
+    for (js,) in db.execute("select json from busca_itens where q=? and coletado>=?", (f["q"], lim)):
+        it = json.loads(js)
+        it["data"] = datetime.fromisoformat(it["data"]) if it.get("data") else None
+        it["tema"], it["fonte"], it["peso"] = f["tema"], f["nome"], float(f.get("peso", 0.9))
+        out.append(it)
+    return out
+
+
+def a_busca(f):
+    db = _bdb()
     try:
-        r = asyncio.run(vai())
-        doc = r.html or ""
-        open(html_out, "w").write(doc)
-        meta.update(ok=bool(r.success), status=r.status_code, tamanho=len(doc), erro=(r.error_message or "")[:300])
-    except Exception as e:
-        meta.update(ok=False, status=None, tamanho=0, erro=f"{type(e).__name__}: {str(e)[:300]}")
-    parar.set(); th.join(2)
-    meta["segundos"] = round(time.time() - t0, 1)
-    meta["mem_pico_mb"] = pico["rss_mb"]
-    json.dump(meta, open(meta_out, "w"))
-
-
-def reddit_bloqueio(doc, status):
-    d = (doc or "")[:400000].lower()
-    if status in (403, 429):
-        return f"HTTP {status}"
-    for marca, nome in (("prove your humanity", "captcha (Prove your humanity)"), ("g-recaptcha", "reCAPTCHA"),
-                        ("blocked by network security", "bloqueio (network security)"),
-                        ("whoa there, pardner", "bloqueio (rate limit)"), ("/login/?dest=", "pede login")):
-        if marca in d and "<shreddit-post" not in d:
-            return nome
-    return None
-
-
-def a_reddit_crawl4ai(f, forcar=False):
-    sub = _sub(f)
-    db = _rdb()
-    try:
-        with REDDIT_LOCK:  # 1 aba por vez e 1 visita por rodada
-            vez, motivo = reddit_vez(f, db, forcar=forcar)
-            if vez and REDDIT_RODADA["visitas"] >= 1 and not forcar:
-                vez, motivo = False, "já houve 1 visita ao Reddit nesta rodada"
-            if not vez:
-                cache = _reddit_cache(f, db)
-                REDDIT_STATUS[sub] = f"sem visita ({motivo}); {len(cache)} do cache"
-                print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
-                return cache
-            REDDIT_RODADA["visitas"] += 1
-            agora_iso = agora().isoformat()
-            # grava a visita ANTES de abrir: se cair no meio, não tenta de novo antes de 6 h
-            db.execute("insert or replace into reddit_visita values (?,?,?,?)", (sub, agora_iso, "visitando", motivo))
-            db.commit()
-            pasta = os.path.join(os.environ.get("RADAR_CACHE", os.path.dirname(os.environ.get("RADAR_ESTADO") or "/tmp/x")), "reddit")
-            os.makedirs(pasta, exist_ok=True)
-            h_out, m_out = os.path.join(pasta, f"{sub}.html"), os.path.join(pasta, f"{sub}.json")
-            url = reddit_url(f)
-            prox = os.environ.get("RADAR_REDDIT_PROXY", "")
-            print(f"[reddit] r/{sub}: visitando {url} ({motivo})", flush=True)
+        vez, motivo = busca_vez(f, db)
+        if not vez:
+            cache = _busca_cache(f, db)
+            BUSCA_STATUS[f["q"]] = f"sem busca ({motivo}); {len(cache)} do cache"
+            return cache
+        desde = (agora() - timedelta(days=1)).strftime("%Y-%m-%d")
+        res, motor, erros = buscar(f"{f['q']} after:{desde}", max_results=int(f.get("max", 10)))
+        agora_iso = agora().isoformat()
+        if not res:
+            with _LOCK_DB:
+                db.execute("insert or replace into busca_consulta values (?,?,?,?)", (f["q"], agora_iso, "falha", "; ".join(erros)[:300]))
+                db.commit()
+            cache = _busca_cache(f, db)
+            BUSCA_STATUS[f["q"]] = f"busca falhou ({'; '.join(erros)[:160]}); {len(cache)} do cache"
+            if not cache:
+                raise RuntimeError("busca vazia: " + "; ".join(erros)[:120])
+            return cache
+        novos, descartes = [], []
+        for h in res:
+            m = RX_REDDIT_POST.match(h.get("url") or "")
+            if m and motor == "parallel-search":  # só o Parallel traz post novo (medição 23/12): é ele que calibra a âncora
+                BUSCA_IDS_RODADA.add(m.group(2).lower())
             try:
-                subprocess.run([sys.executable, os.path.abspath(__file__), "--reddit-visita", url, h_out, m_out, prox],
-                               timeout=180, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except subprocess.TimeoutExpired:
-                pass
-            meta = json.load(open(m_out)) if os.path.exists(m_out) and os.path.getmtime(m_out) > time.time() - 300 else \
-                {"ok": False, "erro": "subprocesso sem resposta (timeout 180 s)"}
-            doc = open(h_out).read() if meta.get("tamanho") else ""
-            bloq = reddit_bloqueio(doc, meta.get("status"))
-            posts = reddit_parse(doc) if doc and not bloq else []
-            if bloq or not meta.get("ok") or not posts:
-                obs = bloq or meta.get("erro") or "página sem posts"
-                db.execute("update reddit_visita set status=?, obs=? where sub=?", ("pulado", obs[:300], sub)); db.commit()
-                cache = _reddit_cache(f, db)
-                REDDIT_STATUS[sub] = (f"PULADO nesta janela: {obs[:160]} (HTTP {meta.get('status')}, {meta.get('segundos')} s, "
-                                      f"navegador {meta.get('mem_pico_mb')} MB); {len(cache)} do cache")
-                print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
-                return cache
-            itens, descartes = [], []
-            for p in posts:
-                it, mot = reddit_aproveitavel(f, p)
-                if it:
-                    itens.append(it)
-                else:
-                    descartes.append(f"{p['titulo'][:50]!r}: {mot}")
-            for it in itens:
+                it, mot = _item_reddit(f, h, m, db) if m else _item_web(f, h, db)
+            except Exception as e:  # noqa
+                it, mot = None, f"erro {type(e).__name__}"
+            if it:
+                novos.append(it)
+            else:
+                descartes.append(mot)
+        with _LOCK_DB:
+            for it in novos:
                 js = dict(it); js["data"] = it["data"].isoformat() if it["data"] else None
-                db.execute("insert or replace into reddit_itens values (?,?,?,?)",
-                           (sub, it["url"], json.dumps(js, ensure_ascii=False, default=str), agora_iso))
-            db.execute("update reddit_visita set status=?, obs=? where sub=?",
-                       ("ok", f"{len(posts)} posts, {len(itens)} aproveitáveis, {meta.get('mem_pico_mb')} MB", sub))
-            db.execute("delete from reddit_itens where coletado < ?", ((agora() - timedelta(days=3)).isoformat(),))
+                db.execute("insert or replace into busca_itens values (?,?,?,?)",
+                           (f["q"], it["url"], json.dumps(js, ensure_ascii=False, default=str), agora_iso))
+            db.execute("insert or replace into busca_consulta values (?,?,?,?)",
+                       (f["q"], agora_iso, "ok", f"{motor}: {len(res)} resultados, {len(novos)} aproveitáveis"))
+            db.execute("delete from busca_itens where coletado < ?", ((agora() - timedelta(days=3)).isoformat(),))
+            db.execute("delete from pagina_meta where quando < ?", ((agora() - timedelta(days=7)).isoformat(),))
             db.commit()
-            REDDIT_STATUS[sub] = (f"visitado ({meta.get('modo')}): HTTP {meta.get('status')}, {len(posts)} posts, "
-                                  f"{len(itens)} aproveitáveis, {meta.get('segundos')} s, navegador pico {meta.get('mem_pico_mb')} MB, "
-                                  f"{meta.get('midia_bloqueada')} imagens/vídeos não baixados")
-            print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
-            for d in descartes[:30]:
-                print(f"[reddit]   descartado {d}", flush=True)
-            for it in itens:
-                print(f"[reddit]   ok [{it['extra']['tipo_reddit']}] {it['titulo'][:70]!r} -> {it['url'][:90]} "
-                      f"({it['extra']['votos']} votos)", flush=True)
-            return itens
+        motivos = {}
+        for d in descartes:
+            motivos[d] = motivos.get(d, 0) + 1
+        BUSCA_STATUS[f["q"]] = (f"buscou ({motor}): {len(res)} resultados, {len(novos)} aproveitáveis"
+                                + (f"; descartes: {motivos}" if motivos else ""))
+        urls = {i["url"] for i in novos}
+        return novos + [i for i in _busca_cache(f, db) if i["url"] not in urls]
     finally:
         db.close()
 
@@ -663,13 +647,13 @@ ADAPT = {
     "hn": a_hn,
     "rss": a_rss, "bing": a_bing, "reddit": a_reddit, "reddit_busca": a_reddit_busca, "steam_news": a_steam_news,
     "nvidia_driver": a_nvidia_driver, "epic_free": a_epic_free, "github_busca": a_github_busca, "scrapling": a_scrapling,
-    "reddit_crawl4ai": a_reddit_crawl4ai,
+    "busca": a_busca,
 }
 
 
 def coletar_fonte(f):
     its = ADAPT[f["tipo"]](f)
-    if f.get("filtro") and f["tipo"] != "reddit_crawl4ai":  # no Reddit o filtro já foi aplicado (título+texto+link)
+    if f.get("filtro"):
         rx = re.compile(f["filtro"], re.I)
         its = [i for i in its if rx.search(i["titulo"] + " " + i["resumo_fonte"])]
     return its
@@ -763,7 +747,3 @@ def ler_pagina(url: str, texto: bool = True, max_chars: int = 6000) -> dict:
             t = ""
         res["texto"] = t[:max_chars]
     return res
-
-
-if __name__ == "__main__" and len(sys.argv) >= 5 and sys.argv[1] == "--reddit-visita":
-    _reddit_visita_sub(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else "")
