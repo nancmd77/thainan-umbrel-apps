@@ -11,74 +11,531 @@ services:
       - ${APP_DATA_DIR}/data/rclone.conf:/config/rclone/rclone.conf:ro
     tmpfs:
       - /tmp
-    entrypoint: ["/bin/sh", "-eu", "-c"]
+    entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        set -u
         umask 077
-        mkdir -p /data/logs
-        trabalho=$$(mktemp -d)
+
+        remote='backupclube:Backup do clube'
+
         rclone_local() {
           # O Drive pode renovar o token; só a cópia temporária é gravável.
-          rclone --config "$$trabalho/rclone.conf" "$$@"
+          rclone --config "$$tmp/rclone.conf" "$$@"
         }
+
+        erro() {
+          tem_erro=false
+          case $$erros in *\""$$1"\"*) tem_erro=true ;; esac
+          if [ "$$tem_erro" = false ]; then erros=$$erros$${erros:+,}\"$$1\"; fi
+          printf 'Erro: %s\n' "$$1"
+        }
+
+        ler_pacote() {
+          pacote_ok=false pacote_data='' pacote_arquivo='' pacote_fim=0 pacote_erro=pacote_ausente
+          [ -f /data/pacote.json ] || return 0
+          # Formato local, de uma linha, produzido pelo serviço pacote. Só propague campos validados.
+          campos=$$(sed -nE 's/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[^"]+","fim":"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z","ok":(true|false),"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age|)",.*\}$$/\1 \2_\3 \4 \5/p' /data/pacote.json 2>/dev/null)
+          set -f
+          set -- $$campos
+          set +f
+          pacote_erro=pacote_invalido
+          [ "$$#" -eq 3 ] || [ "$$#" -eq 4 ] || return 0
+          pacote_fim=$$(date -u -d "$${2%_*} $${2#*_}" +%s 2>/dev/null) || { pacote_fim=0; return 0; }
+          pacote_data=$$1
+          [ "$${4:-}" != "clube-config-$$pacote_data.tar.age" ] || pacote_arquivo=$$4
+          if [ "$$3" = false ]; then pacote_erro=pacote_falhou; return 0; fi
+          [ -n "$$pacote_arquivo" ] || return 0
+          agora=$$(date +%s)
+          idade=$$((agora - pacote_fim))
+          [ "$$idade" -ge 0 ] || return 0
+          if [ "$$idade" -gt 93600 ]; then pacote_erro=pacote_velho; return 0; fi
+          pacote_ok=true pacote_erro=''
+        }
+
+        esperar_pacote() {
+          ler_pacote
+          [ "$$1" = inicial ] || return 0
+          limite=$$(($$(date +%s) + 600))
+          while [ "$$pacote_fim" -lt "$$partida" ] && [ "$$(date +%s)" -lt "$$limite" ]; do
+            sleep 5
+            ler_pacote
+          done
+        }
+
+        copiar_buckets() {
+          if ! rclone_local lsd minioclube: > "$$tmp/buckets" 2>/dev/null; then erro minio_lista; return; fi
+          while read -r tamanho data hora itens bucket; do
+            [ -n "$$bucket" ] || continue
+            buckets=$$((buckets + 1))
+            case $$bucket in
+              config|status.json) erro bucket_nome_reservado; continue ;;
+            esac
+            if ! rclone_local copy "minioclube:$$bucket" "$$remote/$$bucket" \
+                 --fast-list --transfers 4 --use-json-log --stats-one-line \
+                 --stats 24h --stats-log-level NOTICE > "$$tmp/copia.log" 2>&1; then
+              erro bucket_copia
+            fi
+            enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$tmp/copia.log" | tail -n 1)
+            if [ -n "$$enviados" ]; then bytes=$$((bytes + enviados)); else erro bucket_bytes; fi
+            rm -f "$$tmp/copia.log"
+          done < "$$tmp/buckets"
+        }
+
+        copiar_config() {
+          if [ "$$pacote_ok" = true ] && [ ! -s "/data/saida/config/diario/$$pacote_arquivo" ]; then
+            erro pacote_arquivo_ausente
+            return
+          fi
+          if ! rclone_local copy /data/saida/config "$$remote/config" --checksum \
+               --include '/diario/clube-config-????-??-??.tar.age' \
+               --include '/artefatos/*.tar.gz.age' >/dev/null 2>&1; then
+            erro config_copia
+            return
+          fi
+          if ! publico=$$(grep -Ex 'age1[0-9a-z]{58}' /data/chave/destinatario.txt 2>/dev/null) ||
+             [ "$${#publico}" -ne 62 ]; then
+            erro config_destinatario
+            return
+          fi
+          if ! printf '%s\n' \
+            'Backup de recuperação do clube: pacotes diários e artefatos cifrados com age.' \
+            'Guarde a chave privada fora do servidor. Ela não é enviada ao Drive.' \
+            'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \
+            "Chave pública: $$publico" > "$$tmp/LEIA-ME.txt" ||
+             ! rclone_local copyto "$$tmp/LEIA-ME.txt" "$$remote/config/LEIA-ME.txt" --checksum >/dev/null 2>&1; then
+            erro config_leia_me
+            return
+          fi
+          config_enviado=true
+        }
+
+        reter_config() {
+          rclone_local delete "$$remote/config/diario" --min-age 31d --max-depth 1 \
+            --include '/clube-config-????-??-??.tar.age' >/dev/null 2>&1 || erro retencao_diario
+          # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
+          [ "$$pacote_ok" = true ] || return 0
+          if ! cp /data/artefatos-atuais.txt "$$tmp/atuais" 2>/dev/null; then erro retencao_lista; return; fi
+          for nome in front backend pgdump15 minio; do
+            if ! atual=$$(grep -Ex "$$nome-[0-9a-f]{16}\.tar\.gz\.age" "$$tmp/atuais") ||
+               [ "$${#atual}" -ne "$$(($${#nome} + 28))" ] ||
+               [ ! -s "/data/saida/config/artefatos/$$atual" ]; then
+              erro retencao_lista
+              return
+            fi
+            printf '%s\n' "- /$$atual" "+ /$$nome-{{[0-9a-f]{16}}}.tar.gz.age" >> "$$tmp/filtros" || { erro retencao_lista; return; }
+          done
+          printf '%s\n' '- **' >> "$$tmp/filtros" &&
+            rclone_local delete "$$remote/config/artefatos" --min-age 60d --max-depth 1 \
+              --filter-from "$$tmp/filtros" >/dev/null 2>&1 || erro retencao_artefatos
+        }
+
         rodada() (
           inicio=$$(date '+%FT%T%z')
           exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
-          find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} +
-          ok=true buckets=0 bytes=0
-          if [ ! -s /config/rclone/rclone.conf ]; then
-            echo 'Configure os remotes minioclube e backupclube em data/rclone.conf e reinicie o app.'
-            ok=false
-          elif cp /config/rclone/rclone.conf "$$trabalho/rclone.conf" &&
-               rclone_local lsd minioclube: > "$$trabalho/buckets"; then
-            while read -r tamanho data hora itens bucket; do
-              [ -n "$$bucket" ] || continue
-              buckets=$$((buckets + 1))
-              printf 'Bucket: %s\n' "$$bucket"
-              if ! rclone_local copy "minioclube:$$bucket" "backupclube:Backup do clube/$$bucket" \
-                   --fast-list --transfers 4 --use-json-log --stats-one-line \
-                   --stats 24h --stats-log-level NOTICE > "$$trabalho/copia.log" 2>&1; then
-                ok=false
-              fi
-              cat "$$trabalho/copia.log"
-              enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$trabalho/copia.log" | tail -n 1)
-              if [ -n "$$enviados" ]; then
-                bytes=$$((bytes + enviados))
-              else
-                echo 'rclone não informou os bytes transferidos deste bucket.'
-                ok=false
-              fi
-            done < "$$trabalho/buckets"
+          erros='' buckets=0 bytes=0 config_enviado=false tmp=''
+          trap '[ -z "$$tmp" ] || rm -rf "$$tmp"' EXIT
+          trap 'exit 1' HUP INT TERM
+          find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} + || erro logs_retencao
+          esperar_pacote "$$1"
+          [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
+          if ! tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/backup.XXXXXX"); then
+            erro temporario
+          elif [ ! -s /config/rclone/rclone.conf ] || ! cp /config/rclone/rclone.conf "$$tmp/rclone.conf" ||
+               ! chmod 600 "$$tmp/rclone.conf"; then
+            erro rclone_config
           else
-            echo 'Não foi possível listar os buckets do MinIO.'
-            ok=false
+            copiar_buckets
+            copiar_config
+            if [ "$$config_enviado" = true ]; then reter_config; fi
           fi
-          rm -f "$$trabalho/rclone.conf"
           fim=$$(date '+%FT%T%z')
-          printf '{"inicio":"%s","fim":"%s","ok":%s,"buckets":%s,"bytes":%s}\n' \
-            "$$inicio" "$$fim" "$$ok" "$$buckets" "$$bytes" > /data/ultimo.json.tmp
-          mv /data/ultimo.json.tmp /data/ultimo.json
+          ok=false
+          if [ -z "$$erros" ]; then ok=true; fi
+          if printf '{"inicio":"%s","fim":"%s","ok":%s,"buckets":%s,"bytes":%s,"pacote":{"ok":%s,"data":"%s","arquivo":"%s"},"config_enviado":%s,"erros":[%s]}\n' \
+            "$$inicio" "$$fim" "$$ok" "$$buckets" "$$bytes" "$$pacote_ok" "$$pacote_data" "$$pacote_arquivo" "$$config_enviado" "$$erros" \
+            > /data/ultimo.json.tmp && mv -f /data/ultimo.json.tmp /data/ultimo.json; then
+            if [ -z "$$tmp" ] || [ ! -s "$$tmp/rclone.conf" ] ||
+               ! rclone_local copyto /data/ultimo.json "$$remote/status.json" --ignore-times >/dev/null 2>&1; then
+              printf 'Falha ao enviar status.json.\n'
+            fi
+          else
+            printf 'Falha ao gravar ultimo.json.\n'
+          fi
           printf 'Fim: %s (ok=%s, buckets=%s, bytes=%s)\n' "$$fim" "$$ok" "$$buckets" "$$bytes"
         )
 
-        set -- $$(date '+%F %H%M %s')
-        primeira=$$(($$3 + 120))
-        diario=''
-        # Se subiu depois do horário diário, só a rodada inicial é devida hoje.
-        if [ "$$2" -gt 0430 ]; then diario=$$1; fi
-        while :; do
+        partida=$$(date +%s)
+        mkdir -p /data/logs || exit 1
+        if rclone version > /data/rclone-versao.txt.tmp 2>/dev/null; then
+          mv -f /data/rclone-versao.txt.tmp /data/rclone-versao.txt
+        fi
+
+        # Recebe horário (HHMM) e atraso inicial em segundos. Cada serviço fornece rodada.
+        agenda() {
+          horario=$$1 atraso=$$2
           set -- $$(date '+%F %H%M %s')
-          if [ "$$primeira" -ne 0 ] && [ "$$3" -ge "$$primeira" ]; then
-            primeira=0
-            rodada inicial
-          elif [ "$$2" -ge 0430 ] && [ "$$1" != "$$diario" ]; then
-            diario=$$1
-            rodada diária
-          else
-            sleep 5
+          primeira=$$(($$3 + atraso))
+          diario=''
+          if [ "$$2" -gt "$$horario" ]; then diario=$$1; fi
+          while :; do
+            set -- $$(date '+%F %H%M %s')
+            if [ "$$primeira" -ne 0 ] && [ "$$3" -ge "$$primeira" ]; then
+              primeira=0
+              rodada inicial
+            elif [ "$$2" -ge "$$horario" ] && [ "$$1" != "$$diario" ]; then
+              diario=$$1
+              rodada diária
+            else
+              sleep 5
+            fi
+          done
+        }
+        agenda 0430 120
+
+  pacote:
+    image: postgres:15.15-alpine3.23
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      TZ: America/Sao_Paulo
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/../thainan-clube-teste:/clube:ro
+    tmpfs:
+      - /tmp
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        umask 077
+
+        saida=/data/saida/config
+        chave=/data/chave/clube-backup.agekey
+        destinatario=/data/chave/destinatario.txt
+
+        preparar_age() {
+          printf '%s\n' \
+            '6626cb0c408c915ed7a0142e07a372407b7026acc851ae9850bdfed17f5707af  age' \
+            'bcc001aa922dd062ebc8a83385abac101737e3cab7e7efc316097c374fabb7e3  age-keygen' \
+            > "$$tmp/age.sha256" || return 1
+          mkdir -p /data/bin || return 1
+          if ! (cd /data/bin && [ -x age ] && [ -x age-keygen ] && sha256sum -c "$$tmp/age.sha256"); then
+            (
+              cd "$$tmp" || exit 1
+              wget -T 30 -O age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz &&
+                printf '%s\n' '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' > download.sha256 &&
+                sha256sum -c download.sha256 && tar -xzf age.tar.gz &&
+                (cd age && sha256sum -c "$$tmp/age.sha256") &&
+                cp age/age age/age-keygen "$$pendente/" &&
+                chmod 755 "$$pendente/age" "$$pendente/age-keygen" &&
+                mv -f "$$pendente/age" "$$pendente/age-keygen" /data/bin/
+            ) || return 1
           fi
-        done
+          PATH=/data/bin:$$PATH
+          export PATH
+        }
+
+        preparar_chave() {
+          mkdir -p /data/chave || return 1
+          [ ! -e "$$destinatario" ] || return 0
+          if [ ! -e "$$chave" ]; then
+            age-keygen -o "$$tmp/identidade" && install -m 400 "$$tmp/identidade" "$$pendente/identidade" &&
+              mv -f "$$pendente/identidade" "$$chave" || return 1
+          fi
+          age-keygen -y "$$chave" > "$$pendente/destinatario.txt" &&
+            mv -f "$$pendente/destinatario.txt" "$$destinatario"
+        }
+
+        banco() (
+          # Leia só o valor necessário. Nunca execute o .env como shell.
+          PGPASSWORD=$$(awk '
+            /^[[:space:]]*POSTGRES_PASSWORD[[:space:]]*=/ {
+              sub(/^[^=]*=[[:space:]]*/, ""); sub(/\r$$/, "")
+              aspas = substr($$0, 1, 1)
+              if (aspas == "\047" || aspas == "\042") {
+                valor = substr($$0, 2)
+                fim = index(valor, aspas)
+                if (!fim || substr(valor, fim+1) !~ /^([[:space:]]+#.*|[[:space:]]*)$$/) exit 1
+                print substr(valor, 1, fim-1)
+              } else {
+                sub(/[[:space:]]+#.*$$/, ""); sub(/[[:space:]]+$$/, ""); print
+              }
+              exit
+            }' "$$pacote/cfg/env/db.env") && [ -n "$$PGPASSWORD" ] || exit 1
+          export PGPASSWORD PGHOST=thainan-clube-teste_db_1 PGPORT=5432 PGUSER=supabase_admin PGCONNECT_TIMEOUT=10
+          "$$@"
+        )
+
+        dump_banco() {
+          pg_dumpall --globals-only -l postgres -f "$$pacote/db/globals.sql" &&
+            pg_dump -Fc --create -d postgres -f "$$pacote/db/postgres.dump"
+        }
+
+        validar_dump() {
+          pg_restore -l "$$pacote/db/postgres.dump" > "$$tmp/toc" &&
+            grep -qE '^[0-9]+; .* TABLE DATA auth users ' "$$tmp/toc" &&
+            grep -qx 'CREATE ROLE supabase_admin;' "$$pacote/db/globals.sql" &&
+            grep -qx 'CREATE ROLE authenticator;' "$$pacote/db/globals.sql" || return 1
+          tabelas=$$(awk '/^[0-9]+; .* TABLE DATA / { n++ } END { print n+0 }' "$$tmp/toc") && [ "$$tabelas" -gt 0 ]
+        }
+
+        info_banco() {
+          awk '
+            /^[0-9]+; [0-9]+ [0-9]+ TABLE DATA / { dados++ }
+            /^[0-9]+; [0-9]+ [0-9]+ (DEFAULT )?ACL / { acl++ }
+            /^[0-9]+; [0-9]+ [0-9]+ SCHEMA / { esquemas++ }
+            /^[0-9]+; [0-9]+ [0-9]+ EXTENSION / { extensoes++ }
+            END { printf "TABLE DATA: %d\nACL: %d\nSCHEMA: %d\nEXTENSION: %d\n", dados, acl, esquemas, extensoes }
+            ' "$$tmp/toc"
+        }
+
+        contar_banco() (
+          # Mesmo ambiente (isolado) da conexão usada no dump.
+          psql -X -At -v ON_ERROR_STOP=1 -d postgres -c 'SHOW server_version' > "$$tmp/versao-postgres" || exit 1
+          psql -X -Atq -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+        BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SELECT 'auth.users: ' || count(*) FROM auth.users;
+        SELECT 'auth.identities: ' || count(*) FROM auth.identities;
+        SELECT 'storage.objects: ' || count(*) FROM storage.objects;
+        SELECT format('SELECT %L || count(*) FROM %I.%I;',
+                      format('%I.%I: ', schemaname, tablename), schemaname, tablename)
+        FROM pg_catalog.pg_tables
+        WHERE schemaname = 'public'
+        ORDER BY tablename
+        \gexec
+        COMMIT;
+        SQL
+        )
+
+        inventario() {
+          (
+            cd "$$1" && find . -type f -exec sha256sum {} + > "$$tmp/somas"
+          ) && LC_ALL=C sort "$$tmp/somas" > "$$2"
+        }
+
+        cifrar_tar() {
+          # FIFO para conferir tanto tar quanto age em sh POSIX, sem tar em claro em disco.
+          tar "$$@" > "$$tmp/fluxo" &
+          produtor=$$!
+          if ! age -R "$$destinatario" < "$$tmp/fluxo" > "$$cifrado"; then
+            kill "$$produtor" 2>/dev/null || :
+            wait "$$produtor" || :
+            produtor=''
+            return 1
+          fi
+          resultado=0
+          wait "$$produtor" || resultado=1
+          produtor=''
+          return "$$resultado"
+        }
+
+        identificar_minio() {
+          minio=/clube/data/bin/minio
+          cache_minio=$$saida/artefatos/.minio-id
+          [ -f "$$minio" ] && marca_minio=$$(stat -c '%s %y' "$$minio") || return 1
+          cache=''
+          if [ -f "$$cache_minio" ]; then IFS= read -r cache < "$$cache_minio" || cache=''; fi
+          sha_minio=$${cache##* }
+          if [ "$${cache% *}" != "$$marca_minio" ] || ! printf '%s\n' "$$sha_minio" | grep -qEx '[0-9a-f]{64}'; then
+            sha_minio=$$(sha256sum "$$minio") || return 1
+            sha_minio=$${sha_minio%% *}
+            [ "$$(stat -c '%s %y' "$$minio")" = "$$marca_minio" ] || return 1
+            printf '%s %s\n' "$$marca_minio" "$$sha_minio" > "$$pendente/.minio-id" &&
+              mv -f "$$pendente/.minio-id" "$$cache_minio" || return 1
+          fi
+        }
+
+        artefato() {
+          nome=$$1
+          if [ "$$nome" = minio ]; then
+            identificar_minio || return 1
+            soma=$$sha_minio
+            set -- -C /clube/data/bin minio
+          else
+            origem=/clube/data/$$nome
+            inventario "$$origem" "$$tmp/antes" && [ -s "$$tmp/antes" ] || return 1
+            soma=$$(sha256sum "$$tmp/antes") || return 1
+            set -- -C /clube/data "$$nome"
+          fi
+          id=$$(printf '%.16s' "$$soma")
+          nome_arquivo=$$nome-$$id.tar.gz.age
+          cifrado=$$saida/artefatos/$$nome_arquivo
+          if [ ! -s "$$cifrado" ]; then
+            cifrado=$$pendente/$$nome_arquivo
+            cifrar_tar -czf - "$$@" && [ -s "$$cifrado" ] || return 1
+            if [ "$$nome" != minio ]; then
+              inventario "$$origem" "$$tmp/depois" && cmp -s "$$tmp/antes" "$$tmp/depois" || return 1
+            fi
+          fi
+          if [ "$$nome" = minio ]; then
+            [ "$$(stat -c '%s %y' "$$minio")" = "$$marca_minio" ] || return 1
+          fi
+          soma=$$(sha256sum "$$cifrado") || return 1
+          printf '%s %s %s %s\n' "$$nome" "$$id" "$$nome_arquivo" "$${soma%% *}" >> "$$pacote/artefatos.txt" &&
+            printf '%s\n' "$$nome_arquivo" >> "$$pendente/artefatos-atuais.txt"
+        }
+
+        mais_recente() {
+          # Globs são expandidos só no nível de cima. Não inclua diretórios de rollback.
+          recente=''
+          for arquivo_origem do
+            [ -f "$$arquivo_origem" ] || continue
+            if [ -z "$$recente" ] || [ "$$arquivo_origem" -nt "$$recente" ]; then recente=$$arquivo_origem; fi
+          done
+          printf '%s\n' "$${recente##*/}"
+        }
+
+        registrar_versoes() {
+          printf 'Data/hora: %s\n' "$$inicio" &&
+            awk '/^version:[[:space:]]/ { sub(/^version:[[:space:]]*/, ""); print "App: " $$0 }' "$$pacote/app/umbrel-app.yml" &&
+            awk '/^  [a-zA-Z0-9_-]+:/ { servico=$$1; sub(/:$$/, "", servico) }
+                 /^    image:[[:space:]]/ { sub(/^    image:[[:space:]]*/, ""); print servico, $$0 }' "$$pacote/app/docker-compose.yml" &&
+            printf 'Postgres: ' && cat "$$tmp/versao-postgres" &&
+            printf 'Pacote front: %s\nPacote backend: %s\n' \
+              "$$(mais_recente /clube/data/done/front*.tgz)" "$$(mais_recente /clube/data/done/backend*.tar.gz)" &&
+            printf 'Bundle front: ' &&
+            { grep -oE 'assets/index-[a-zA-Z0-9_.-]+\.js' /clube/data/front/index.html || printf 'não identificado\n'; } &&
+            printf 'pgdump15: ' && cat /clube/data/pgdump15/VERSAO &&
+            printf '\nMinIO (sha256): %s\n' "$$sha_minio" || return 1
+          if "$$minio" --version > "$$tmp/minio-versao"; then cat "$$tmp/minio-versao" || return 1; fi
+          age --version &&
+            { [ ! -s /data/rclone-versao.txt ] || cat /data/rclone-versao.txt; } &&
+            { [ -s /data/rclone-versao.txt ] || printf 'rclone v1.76.1 (imagem fixada)\n'; }
+        }
+
+        publicar() {
+          for nome_arquivo in $$(cat "$$pendente/artefatos-atuais.txt"); do
+            if [ -f "$$pendente/$$nome_arquivo" ]; then
+              mv -f "$$pendente/$$nome_arquivo" "$$saida/artefatos/$$nome_arquivo" || return 1
+            fi
+          done
+          mv -f "$$cifrado" "$$saida/diario/$$arquivo"
+        }
+
+        rotacionar() {
+          restante=7
+          # Data ISO no nome: os sete dias mais recentes, independente de mtime.
+          LC_ALL=C ls -1r "$$saida/diario/"clube-config-????-??-??.tar.age > "$$tmp/diarios" || return 1
+          while IFS= read -r antigo; do
+            if [ "$$restante" -gt 0 ]; then restante=$$((restante - 1)); else rm -f "$$antigo" || return 1; fi
+          done < "$$tmp/diarios"
+          while IFS= read -r atual; do
+            anterior=''
+            nome=$${atual%%-*}
+            if [ -f /data/artefatos-atuais.txt ]; then
+              anterior=$$(grep "^$$nome-" /data/artefatos-atuais.txt) || anterior=''
+            fi
+            if [ "$$anterior" = "$$atual" ] || [ ! -f "$$saida/artefatos/$$anterior" ] || [ -z "$$anterior" ]; then
+              anterior=''
+              for antigo in "$$saida/artefatos/$$nome-"*.tar.gz.age; do
+                [ -f "$$antigo" ] && [ "$${antigo##*/}" != "$$atual" ] || continue
+                if [ -z "$$anterior" ] || [ "$$antigo" -nt "$$saida/artefatos/$$anterior" ]; then anterior=$${antigo##*/}; fi
+              done
+            fi
+            for antigo in "$$saida/artefatos/$$nome-"*.tar.gz.age; do
+              case $${antigo##*/} in
+                "$$atual"|"$$anterior") ;;
+                *) rm -f "$$antigo" || return 1 ;;
+              esac
+            done
+          done < "$$pendente/artefatos-atuais.txt"
+        }
+
+        concluir() {
+          if [ -n "$$produtor" ]; then kill "$$produtor" 2>/dev/null || :; wait "$$produtor" || :; fi
+          [ -z "$$tmp" ] || rm -rf "$$tmp"
+          [ -z "$$pendente" ] || rm -rf "$$pendente"
+          fim=$$(date -u '+%FT%TZ')
+          printf '{"data":"%s","inicio":"%s","fim":"%s","ok":%s,"arquivo":"%s","bytes":%s,"tabelas_com_dados":%s,"erro":"%s"}\n' \
+            "$$dia" "$$inicio" "$$fim" "$$ok" "$$arquivo" "$$bytes" "$$tabelas" "$$etapa" > /data/pacote.json.tmp &&
+            mv -f /data/pacote.json.tmp /data/pacote.json || printf 'Falha ao gravar pacote.json.\n'
+          printf 'Fim: %s (ok=%s, erro=%s)\n' "$$fim" "$$ok" "$$etapa"
+        }
+
+        gerar_pacote() (
+          dia=$$(date +%F)
+          inicio=$$(date '+%FT%T%z')
+          ok=false arquivo='' bytes=0 tabelas=0 tmp='' pendente='' produtor=''
+          etapa=preparacao
+          exec 3>&2
+          trap 'concluir >&3 2>&1' EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -p /data/logs "$$saida/diario" "$$saida/artefatos" || exit 1
+          exec >>"/data/logs/pacote-$$dia.log" 2>&1 3>&1
+          printf 'Início: %s (%s)\n' "$$inicio" "$$1"
+          find /data/logs -type f -name 'pacote-????-??-??.log' -mtime +29 -exec rm -f {} + || exit 1
+          # Diagnósticos de comandos podem conter dados privados; só a etapa chega ao log.
+          {
+            tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/pacote.XXXXXX") &&
+              pendente=$$(mktemp -d /data/.pacote.XXXXXX) && mkfifo "$$tmp/fluxo" || exit 1
+            etapa=age
+            preparar_age || exit 1
+            etapa=chave
+            preparar_chave || exit 1
+            etapa=config
+            base=clube-config-$$dia
+            pacote=$$tmp/$$base
+            mkdir -p "$$pacote/db" "$$pacote/app" && cp -a /clube/data/cfg "$$pacote/cfg" &&
+              cp /clube/docker-compose.yml /clube/umbrel-app.yml "$$pacote/app/" &&
+              [ -f "$$pacote/cfg/env/db.env" ] || exit 1
+            etapa=dump
+            banco dump_banco || exit 1
+            etapa=dump_invalido
+            validar_dump || exit 1
+            etapa=contagens
+            # O relatório lê o banco em uma transação; não bloqueia as escritas do clube.
+            info_banco > "$$tmp/resumo" && banco contar_banco > "$$tmp/contagens" &&
+              { printf 'Postgres: '; cat "$$tmp/versao-postgres" "$$tmp/resumo" "$$tmp/contagens"; } \
+              > "$$pacote/db/info.txt" || exit 1
+            etapa=artefatos
+            for componente in front backend pgdump15 minio; do artefato "$$componente" || exit 1; done
+            etapa=versoes
+            registrar_versoes > "$$pacote/VERSOES.txt" || exit 1
+            etapa=manifesto
+            printf '%s\n' \
+              'db/: papéis, dump lógico do Postgres e relatório de conferência (contagens após o dump).' \
+              'cfg/ e app/: configuração, segredos e definições do app do clube.' \
+              'VERSOES.txt e artefatos.txt: versões e arquivos cifrados necessários para restaurar.' \
+              'MANIFEST.sha256: checksums dos arquivos deste pacote.' \
+              'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \
+              > "$$pacote/LEIA-ME.txt" &&
+              inventario "$$pacote" "$$tmp/manifesto" && mv "$$tmp/manifesto" "$$pacote/MANIFEST.sha256" || exit 1
+            etapa=cifra
+            arquivo=$$base.tar.age
+            cifrado=$$pendente/$$arquivo.tmp
+            cifrar_tar -cf - -C "$$tmp" "$$base" && [ -s "$$cifrado" ] &&
+              bytes=$$(wc -c < "$$cifrado" | tr -d ' ') || exit 1
+            etapa=publicacao
+            publicar && rotacionar && mv -f "$$pendente/artefatos-atuais.txt" /data/artefatos-atuais.txt || exit 1
+            ok=true etapa=''
+          } >/dev/null 2>&1
+        )
+
+        rodada() { gerar_pacote "$$1" || :; }
+
+        # Recebe horário (HHMM) e atraso inicial em segundos. Cada serviço fornece rodada.
+        agenda() {
+          horario=$$1 atraso=$$2
+          set -- $$(date '+%F %H%M %s')
+          primeira=$$(($$3 + atraso))
+          diario=''
+          if [ "$$2" -gt "$$horario" ]; then diario=$$1; fi
+          while :; do
+            set -- $$(date '+%F %H%M %s')
+            if [ "$$primeira" -ne 0 ] && [ "$$3" -ge "$$primeira" ]; then
+              primeira=0
+              rodada inicial
+            elif [ "$$2" -ge "$$horario" ] && [ "$$1" != "$$diario" ]; then
+              diario=$$1
+              rodada diária
+            else
+              sleep 5
+            fi
+          done
+        }
+        agenda 0410 60
 
 networks:
   default:

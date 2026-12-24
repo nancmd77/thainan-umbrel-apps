@@ -1,25 +1,32 @@
 manifestVersion: 1
 id: thainan-backup-clube
 name: Backup do clube
-tagline: Cópia diária do MinIO do clube para o Google Drive, sem apagar arquivos
+tagline: Backup diário do clube para recuperação em outro servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
 category: developer
-version: "0.1.0"
+version: "0.2.0"
 port: 0
 description: >-
-  Serviço sem interface que copia todos os buckets do MinIO do clube para
-  Backup do clube/<bucket> no Google Drive. Roda às 04:30 (America/Sao_Paulo)
-  e dois minutos depois de iniciar. Usa rclone copy: não apaga arquivos do Drive
-  que sumiram na origem; pode atualizar um arquivo que mudou na origem.
+  Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
+  do Postgres, papéis, configurações e segredos do clube, além dos artefatos do
+  front, backend, pgdump15 e MinIO. Às 04:30, envia o pacote ao Google Drive e copia os
+  buckets do MinIO para Backup do clube/<bucket>, sem apagar objetos que sumiram
+  na origem. Na partida, os serviços rodam após um e dois minutos, respectivamente.
+  Os pacotes ficam em Backup do clube/config, com retenção de 30 dias para os
+  diários e de 60 dias para artefatos que o último pacote não usa.
+
+  Copie a chave privada data/chave/clube-backup.agekey para um local seguro fora
+  do servidor. Ela nunca vai para o Drive e é indispensável para restaurar o clube.
+  A chave pública fica em data/chave/destinatario.txt.
 
   No Umbrel, preencha o arquivo data/rclone.conf deste app e reinicie. Crie o
   remote backupclube (Google Drive já autorizado) e o remote minioclube (S3,
   provider Minio, endpoint http://thainan-clube-teste-minio:9000, com permissão
   de listar os buckets e ler os objetos). Não envie esse arquivo ao repositório.
 
-  Consulte data/ultimo.json para ver o resultado da última rodada, o número
-  de buckets processados e os bytes transferidos segundo o rclone. Os logs
-  diários em data/logs são guardados por 30 dias.
+  Consulte data/pacote.json e data/ultimo.json para ver o resultado das rodadas.
+  O monitor externo lê Backup do clube/status.json no Drive. Os logs diários
+  em data/logs são guardados por 30 dias.
 developer: Thainan Caldeira
 website: https://github.com/nancmd77/thainan-umbrel-apps
 submitter: Thainan Caldeira
@@ -27,7 +34,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: Primeira versão, com rclone 1.76.1.
+releaseNotes: Inclui pacotes cifrados de recuperação do clube e publica o status no Drive.
 dependencies:
   - thainan-clube-teste
 path: ""
