@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-radar-clube
+
+### 0.3.3 - 2026-12-24
+
+- Tag: `thainan-radar-clube-v0.3.3`.
+- O que mudou: além do JSON, o radar grava as notícias do dia em `radar_noticias` no Supabase do clube, com upsert por id e chave `service_role` em `data/segredos/clube-service-role`, fora do repo.
+- Como desfazer: voltar à tag `thainan-radar-clube-v0.3.2` ou apagar `data/segredos/clube-service-role` para desligar o envio.
+
 ## thainan-papaga
 
 ### 0.2.0-r1 — 2026-12-08

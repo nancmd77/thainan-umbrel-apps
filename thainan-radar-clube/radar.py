@@ -17,7 +17,7 @@ Busca: descoberta pelo FreeLLMAPI do Nonve (coleta.a_busca), inclusive os posts 
 Gosto: post escondido (rota POST /esconder do app) vira sinal negativo; os que ficam, sinal fraco positivo; um resumo
 curto do gosto entra na triagem.
 
-Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ] [--so-busca]
+Uso: python radar.py [--modo hora|dia] [--max 15] [--janela-h 30] [--saida DIR] [--estado ARQ] [--so-busca | --so-clube]
 """
 from __future__ import annotations
 
@@ -34,7 +34,10 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
+from http.client import HTTPException
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -777,6 +780,106 @@ def gravar_md(saida, caminho):
     open(caminho, "w").write("\n".join(L) + "\n")
 
 
+COLUNAS_CLUBE = """id posicao tema tema_nome titulo resumo emoji imagem links creditos midia
+oculto fonte fontes motores_busca nota triagem fatos conferencia modelo_texto titulo_original titulos_itens""".split()
+
+
+class ClubeSemRedirecionamento(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # não repassa a chave a outro destino
+
+
+def envia_clube(envelope):
+    """Envia o feed ao PostgREST. Retorna False em falha, inclusive parcial."""
+    try:
+        arquivo = os.environ.get("RADAR_CLUBE_KEY_FILE", "/data/segredos/clube-service-role")
+        try:
+            with open(arquivo, encoding="utf-8") as f:
+                chave = f.read().strip()
+        except FileNotFoundError:
+            chave = ""
+        if not chave:
+            print("[clube] sem chave, envio desligado")
+            return True
+
+        dia = envelope["dia"]
+        agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        linhas = []
+        for post in envelope["posts"]:
+            linha = {coluna: post.get(coluna) for coluna in COLUNAS_CLUBE}
+            linha.update(dia=dia, data_fonte=post.get("data"), atualizado_em=agora,
+                         conferencia_ok=(post.get("conferencia") or {}).get("ok") is True)
+            for coluna in ("links", "creditos", "midia", "oculto"):
+                if linha[coluna] is None:
+                    linha[coluna] = False if coluna == "oculto" else []
+            if post.get("publicado_em") is not None:
+                linha["publicado_em"] = post["publicado_em"]
+            linhas.append(linha)
+
+        url = os.environ.get("RADAR_CLUBE_URL", "http://thainan-clube-teste_kong_1:8000/rest/v1").rstrip("/")
+        if urlparse(url).scheme not in ("http", "https"):
+            print("[clube] URL de envio inválida")
+            return False
+        opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
+
+        def log(texto):
+            texto = " ".join(texto.replace(chave, "[omitida]").splitlines())
+            print(f"[clube] {texto[:230]}")
+
+        def postar(lote):
+            params = {"on_conflict": "id"}
+            prefer = "resolution=merge-duplicates,return=minimal"
+            if any(linha.keys() != lote[0].keys() for linha in lote):
+                # O PostgREST exige chaves uniformes sem `columns`. Com `missing=default`,
+                # um publicado_em omitido usa o default, mesmo quando outra linha o envia.
+                params["columns"] = ",".join(sorted(set().union(*(linha.keys() for linha in lote))))
+                prefer += ",missing=default"
+            req = Request(f"{url}/radar_noticias?{urlencode(params)}", method="POST",
+                          data=json.dumps(lote, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+                          headers={"apikey": chave, "Authorization": f"Bearer {chave}",
+                                   "Content-Type": "application/json", "Prefer": prefer})
+            for tentativa in range(2):
+                try:
+                    with opener.open(req, timeout=20) as resposta:
+                        return resposta.status, ""
+                except HTTPError as erro:
+                    with erro:
+                        if 500 <= erro.code < 600 and tentativa == 0:
+                            continue
+                        try:
+                            corpo = json.loads(erro.read(8192))
+                            msg = corpo.get("message") if isinstance(corpo, dict) else None
+                        except (ValueError, OSError, HTTPException):
+                            msg = None
+                        detalhe = msg if isinstance(msg, str) and msg else "sem mensagem do PostgREST"
+                        return erro.code, f"HTTP {erro.code}: {detalhe}"
+                except (URLError, OSError, HTTPException):
+                    if tentativa == 1:
+                        return 0, "erro de rede após nova tentativa"
+
+        if linhas:
+            status, msg = postar(linhas)
+            if 400 <= status < 500:
+                falhas = 0
+                for linha in linhas:
+                    status, msg = postar([linha])
+                    if not 200 <= status < 300:
+                        falhas += 1
+                        log(f"id {linha['id']}: {msg}")
+                if falhas:
+                    log(f"{len(linhas) - falhas}/{len(linhas)} notícias gravadas (dia {dia})")
+                    return False
+            elif not 200 <= status < 300:
+                log(f"lote: {msg}")
+                return False
+        log(f"{len(linhas)} notícias gravadas (dia {dia})")
+        return True
+    except Exception:
+        # O envio é opcional. Não exponha credenciais nem detalhes de exceções no log.
+        print("[clube] falha ao preparar ou enviar as notícias")
+        return False
+
+
 ESCONDER_ARQ = os.environ.get("RADAR_ESCONDER", "")
 
 
@@ -795,6 +898,7 @@ def gravar(saida, pasta, dia):
             json.dump(saida, open(tmp, "w"), ensure_ascii=False, indent=2, default=str)
             os.replace(tmp, destino)
         fcntl.flock(tv, fcntl.LOCK_UN)
+    envia_clube(saida)
     gravar_md(saida, os.path.join(pasta, f"radar-{dia}.md"))
     return js
 
@@ -808,9 +912,19 @@ def main():
     ap.add_argument("--saida", default=os.environ.get("RADAR_SAIDA", os.path.join(AQUI, "saida")))
     ap.add_argument("--estado", default=os.environ.get("RADAR_ESTADO", os.path.join(AQUI, "estado.db")))
     ap.add_argument("--brief", default=os.environ.get("RADAR_BRIEF", os.path.join(AQUI, "brief.md")))
-    ap.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
-                                                             "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
+    modos = ap.add_mutually_exclusive_group()
+    modos.add_argument("--so-busca", action="store_true", help="teste: roda as buscas do brief (forçadas), janela e triagem; "
+                                                              "não mexe no feed (relatório em RADAR_TESTE_SAIDA ou saida/../logs)")
+    modos.add_argument("--so-clube", action="store_true", help="só envia o latest.json existente ao clube")
     a = ap.parse_args()
+    if a.so_clube:
+        try:
+            with open(os.path.join(a.saida, "latest.json"), encoding="utf-8") as f:
+                envelope = json.load(f)
+        except (OSError, ValueError):
+            print("[clube] não foi possível ler latest.json")
+            return 1
+        return 0 if envia_clube(envelope) else 1
     ler_brief(a.brief)
     if a.so_busca:
         return so_busca(a)
@@ -942,4 +1056,4 @@ def so_busca(a):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
