@@ -1,0 +1,86 @@
+version: "3.7"
+services:
+  backup:
+    image: rclone/rclone:1.76.1
+    restart: unless-stopped
+    environment:
+      TZ: America/Sao_Paulo
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/data/rclone.conf:/data/rclone.conf:ro
+      - ${APP_DATA_DIR}/data/rclone.conf:/config/rclone/rclone.conf:ro
+    tmpfs:
+      - /tmp
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        umask 077
+        mkdir -p /data/logs
+        trabalho=$$(mktemp -d)
+        rclone_local() {
+          # O Drive pode renovar o token; só a cópia temporária é gravável.
+          rclone --config "$$trabalho/rclone.conf" "$$@"
+        }
+        rodada() (
+          inicio=$$(date '+%FT%T%z')
+          exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
+          printf 'Início: %s (%s)\n' "$$inicio" "$$1"
+          find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} +
+          ok=true buckets=0 bytes=0
+          if [ ! -s /config/rclone/rclone.conf ]; then
+            echo 'Configure os remotes minioclube e backupclube em data/rclone.conf e reinicie o app.'
+            ok=false
+          elif cp /config/rclone/rclone.conf "$$trabalho/rclone.conf" &&
+               rclone_local lsd minioclube: > "$$trabalho/buckets"; then
+            while read -r tamanho data hora itens bucket; do
+              [ -n "$$bucket" ] || continue
+              buckets=$$((buckets + 1))
+              printf 'Bucket: %s\n' "$$bucket"
+              if ! rclone_local copy "minioclube:$$bucket" "backupclube:Backup do clube/$$bucket" \
+                   --fast-list --transfers 4 --use-json-log --stats-one-line \
+                   --stats 24h --stats-log-level NOTICE > "$$trabalho/copia.log" 2>&1; then
+                ok=false
+              fi
+              cat "$$trabalho/copia.log"
+              enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$trabalho/copia.log" | tail -n 1)
+              if [ -n "$$enviados" ]; then
+                bytes=$$((bytes + enviados))
+              else
+                echo 'rclone não informou os bytes transferidos deste bucket.'
+                ok=false
+              fi
+            done < "$$trabalho/buckets"
+          else
+            echo 'Não foi possível listar os buckets do MinIO.'
+            ok=false
+          fi
+          rm -f "$$trabalho/rclone.conf"
+          fim=$$(date '+%FT%T%z')
+          printf '{"inicio":"%s","fim":"%s","ok":%s,"buckets":%s,"bytes":%s}\n' \
+            "$$inicio" "$$fim" "$$ok" "$$buckets" "$$bytes" > /data/ultimo.json.tmp
+          mv /data/ultimo.json.tmp /data/ultimo.json
+          printf 'Fim: %s (ok=%s, buckets=%s, bytes=%s)\n' "$$fim" "$$ok" "$$buckets" "$$bytes"
+        )
+
+        set -- $$(date '+%F %H%M %s')
+        primeira=$$(($$3 + 120))
+        diario=''
+        # Se subiu depois do horário diário, só a rodada inicial é devida hoje.
+        if [ "$$2" -gt 0430 ]; then diario=$$1; fi
+        while :; do
+          set -- $$(date '+%F %H%M %s')
+          if [ "$$primeira" -ne 0 ] && [ "$$3" -ge "$$primeira" ]; then
+            primeira=0
+            rodada inicial
+          elif [ "$$2" -ge 0430 ] && [ "$$1" != "$$diario" ]; then
+            diario=$$1
+            rodada diária
+          else
+            sleep 5
+          fi
+        done
+
+networks:
+  default:
+    name: umbrel_main_network
+    external: true
