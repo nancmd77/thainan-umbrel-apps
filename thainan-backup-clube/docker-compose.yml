@@ -93,8 +93,14 @@ services:
             erro config_copia
             return
           fi
-          if ! publico=$$(grep -Ex 'age1[0-9a-z]{58}' /data/chave/destinatario.txt 2>/dev/null) ||
-             [ "$${#publico}" -ne 62 ]; then
+          # Normalize bytes inválidos antes do awk, que no BusyBox pode tratar NUL como fim de linha.
+          if ! publico=$$({ LC_ALL=C tr -c '0-9a-z\n' '!' < /data/chave/destinatario.txt; } 2>/dev/null | LC_ALL=C awk '
+            NR != 1 { exit 1 }
+            /^age1pq1[0-9a-z]+$$/ && length($$0) >= 1000 && length($$0) <= 4000 { print; next }
+            !/^age1pq1/ && length($$0) == 62 && /^age1[0-9a-z]+$$/ { print; next }
+            { exit 1 }
+            END { if (NR == 0) exit 1 }
+          '); then
             erro config_destinatario
             return
           fi

@@ -4,7 +4,7 @@ name: Backup do clube
 tagline: Backup diário do clube para recuperação em outro servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
 category: developer
-version: "0.2.0"
+version: "0.2.1"
 port: 0
 description: >-
   Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
@@ -17,7 +17,8 @@ description: >-
 
   Copie a chave privada data/chave/clube-backup.agekey para um local seguro fora
   do servidor. Ela nunca vai para o Drive e é indispensável para restaurar o clube.
-  A chave pública fica em data/chave/destinatario.txt.
+  A chave pública fica em data/chave/destinatario.txt. O backup aceita a chave
+  pública pós-quântica do age 1.4 no LEIA-ME e no status.
 
   No Umbrel, preencha o arquivo data/rclone.conf deste app e reinicie. Crie o
   remote backupclube (Google Drive já autorizado) e o remote minioclube (S3,
@@ -34,7 +35,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: Inclui pacotes cifrados de recuperação do clube e publica o status no Drive.
+releaseNotes: Aceita chave pública pós-quântica do age 1.4 no LEIA-ME e no status.
 dependencies:
   - thainan-clube-teste
 path: ""

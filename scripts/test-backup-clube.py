@@ -123,7 +123,7 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(self.shell('backup', script).splitlines(), ['esperou', 'false:pacote_falhou'])
 
     def test_compose_e_sigilo(self):
-        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.2.0')
+        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.2.1')
         for nome, script in SCRIPTS.items():
             with self.subTest(nome=nome):
                 subprocess.run(['/bin/sh', '-n'], input=script, text=True, check=True)
@@ -151,7 +151,8 @@ class BackupClubeTest(unittest.TestCase):
                         f'[backupclube]\ntype = alias\nremote = {drive}\n')
         conf.chmod(0o400)
         (self.data / 'chave').mkdir()
-        (self.data / 'chave/destinatario.txt').write_text(PUBLICA + '\n')
+        destinatario = self.data / 'chave/destinatario.txt'
+        destinatario.write_text(PUBLICA + '\n')
         (self.data / 'chave/clube-backup.agekey').write_text(CHAVE_FICTICIA)
         config = self.data / 'saida/config'
         (config / 'diario').mkdir(parents=True)
@@ -200,6 +201,33 @@ class BackupClubeTest(unittest.TestCase):
         self.assertFalse(antigo.exists())
         self.assertEqual(rodada()['bytes'], 0)
         self.assertEqual(conf.stat().st_mode & 0o777, 0o400)
+
+        leia_me = remoto / 'LEIA-ME.txt'
+        for tamanho in (1000, 1957, 4000):
+            with self.subTest(tamanho_pq=tamanho):
+                publica_pq = 'age1pq1' + 'a' * (tamanho - 7)
+                destinatario.write_text(publica_pq + '\n')
+                status = rodada()
+                self.assertTrue(status['ok'], status)
+                self.assertTrue(status['config_enviado'])
+                self.assertEqual(leia_me.read_text().splitlines()[-1], f'Chave pública: {publica_pq}')
+
+        ultimo_leia_me = leia_me.read_text()
+        for nome, invalido in [('PQ truncada', 'age1pq1' + 'a' * 55 + '\n'),
+                               ('PQ curta', 'age1pq1' + 'a' * 992 + '\n'),
+                               ('PQ longa', 'age1pq1' + 'a' * 3994 + '\n'),
+                               ('caractere inválido', publica_pq[:-1] + '!\n'),
+                               ('NUL no fim', PUBLICA + '\0'),
+                               ('linha vazia extra', PUBLICA + '\n\n'),
+                               ('segunda linha inválida', PUBLICA + '\ninvalida\n')]:
+            with self.subTest(invalido=nome):
+                destinatario.write_text(invalido)
+                status = rodada()
+                self.assertFalse(status['ok'])
+                self.assertFalse(status['config_enviado'])
+                self.assertEqual(status['erros'], ['config_destinatario'])
+                self.assertEqual(leia_me.read_text(), ultimo_leia_me)
+        destinatario.write_text(PUBLICA + '\n')
 
         (destino / 'arquivos').rename(destino / 'arquivos-anteriores')
         (destino / 'arquivos').touch()  # Impede a cópia do primeiro bucket.
