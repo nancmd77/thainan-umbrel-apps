@@ -283,5 +283,5 @@ windows:
   testada: 2026-12-23 23:11 UTC
 # Teste de 1 sub na partida do app (laco.py): roda 1 vez até a hora "ate" (Brasília) e respeita as 6 h por sub.
 _teste_reddit:
-  sub: r/decomps
-  ate: "2026-12-24T01:30:00-03:00"
+  sub: r/desktops
+  ate: "2026-12-24T00:30:00-03:00"

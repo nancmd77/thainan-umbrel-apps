@@ -374,7 +374,10 @@ def _reddit_visita_sub(url, html_out, meta_out, proxy):
             adapt = UndetectedAdapter(); meta["modo"] = "undetected+stealth"
         except Exception as e:  # sem patchright: só o stealth do playwright
             adapt = None; meta["modo"] = f"stealth (sem undetected: {str(e)[:80]})"
-        kw = dict(headless=True, enable_stealth=True, verbose=False, viewport_width=1366, viewport_height=900)
+        # memória (Nonve apertado): descarte agressivo de cache e teto do heap JS; imagens, vídeos e fontes bloqueados
+        # (a miniatura sai do atributo src do HTML, não precisa baixar). Com tudo carregado o pico foi 1,2 GB (23/12).
+        kw = dict(headless=True, enable_stealth=True, verbose=False, viewport_width=1366, viewport_height=900,
+                  memory_saving_mode=True)
         if proxy:
             kw["proxy_config"] = {"server": proxy}
         bc = BrowserConfig(**kw)  # User-Agent: o padrão do Crawl4AI (Chrome comum)
@@ -382,8 +385,22 @@ def _reddit_visita_sub(url, html_out, meta_out, proxy):
         cfg = CrawlerRunConfig(cache_mode=CacheMode.BYPASS, wait_until="domcontentloaded", delay_before_return_html=6,
                                page_timeout=60000, simulate_user=True, override_navigator=True, magic=True,
                                scan_full_page=True, max_scroll_steps=3, scroll_delay=1.5)
+        bloqueados = {"n": 0}
+
+        async def corta_midia(page, context=None, **_):
+            async def rota(route):
+                if route.request.resource_type in ("image", "media", "font"):
+                    bloqueados["n"] += 1
+                    await route.abort()
+                else:
+                    await route.continue_()
+            await (context or page.context).route("**/*", rota)
+            return page
+
         async with (AsyncWebCrawler(crawler_strategy=st, config=bc) if st else AsyncWebCrawler(config=bc)) as c:
+            c.crawler_strategy.set_hook("on_page_context_created", corta_midia)
             r = await c.arun(url, config=cfg)
+        meta["midia_bloqueada"] = bloqueados["n"]
         return r
 
     t0 = time.time()
@@ -470,7 +487,8 @@ def a_reddit_crawl4ai(f, forcar=False):
             db.execute("delete from reddit_itens where coletado < ?", ((agora() - timedelta(days=3)).isoformat(),))
             db.commit()
             REDDIT_STATUS[sub] = (f"visitado ({meta.get('modo')}): HTTP {meta.get('status')}, {len(posts)} posts, "
-                                  f"{len(itens)} aproveitáveis, {meta.get('segundos')} s, navegador pico {meta.get('mem_pico_mb')} MB")
+                                  f"{len(itens)} aproveitáveis, {meta.get('segundos')} s, navegador pico {meta.get('mem_pico_mb')} MB, "
+                                  f"{meta.get('midia_bloqueada')} imagens/vídeos não baixados")
             print(f"[reddit] r/{sub}: {REDDIT_STATUS[sub]}", flush=True)
             for d in descartes[:30]:
                 print(f"[reddit]   descartado {d}", flush=True)
