@@ -41,8 +41,10 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
-import yaml
-from rapidfuzz import fuzz
+INICIO_PROCESSO = time.monotonic()
+
+import yaml  # noqa: E402
+from rapidfuzz import fuzz  # noqa: E402
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
@@ -864,9 +866,11 @@ def _envia_clube(pasta, hoje, prazo):
         raise ClubeFalha("URL de envio inválida")
     opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
 
-    def id_log(post):
+    def id_log(post, posicao):
         pid = post.get("id") if isinstance(post, dict) else None
-        return " ".join(pid.replace(chave, "[omitida]").splitlines())[:100] if isinstance(pid, str) and pid else "?"
+        if isinstance(pid, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}", pid) and chave not in pid:
+            return f"id {pid}"
+        return f"posição {posicao}"
 
     def postar(lote):
         req = Request(f"{url}/radar_noticias?on_conflict=id", method="POST",
@@ -892,6 +896,7 @@ def _envia_clube(pasta, hoje, prazo):
 
     ok = True
     agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # Limites conhecidos: ocultações fora da janela podem não chegar (P1), e falhas não são recuperadas após três dias (P2-4).
     for atraso in range(3):
         nome = f"radar-{hoje - timedelta(days=atraso)}.json"
         try:
@@ -911,15 +916,15 @@ def _envia_clube(pasta, hoje, prazo):
             continue
 
         grupos = {}
-        for post in posts:
-            pid = id_log(post)
+        for posicao, post in enumerate(posts, 1):
+            rotulo = id_log(post, posicao)
             try:
                 campos, corpo = linha_clube(post, dia, agora)
             except ValueError as erro:
-                print(f"[clube] id {pid} ignorado: campo {erro}")
+                print(f"[clube] {rotulo} ignorado: campo {erro}")
                 ok = False
                 continue
-            grupos.setdefault(campos, []).append((pid, corpo))
+            grupos.setdefault(campos, []).append((rotulo, corpo))
 
         gravadas = 0
         for lote in grupos.values():
@@ -932,7 +937,7 @@ def _envia_clube(pasta, hoje, prazo):
                 if 200 <= individual < 300:
                     gravadas += 1
                 else:
-                    print(f"[clube] id {item[0]}: HTTP {individual}")
+                    print(f"[clube] {item[0]}: HTTP {individual}")
                     ok = False
         print(f"[clube] {gravadas}/{len(posts)} notícias gravadas (dia {dia})")
     return ok
@@ -944,7 +949,12 @@ def envia_clube(pasta, hoje):
         raise ClubeFalha("prazo de envio esgotado")
 
     try:
-        prazo = time.monotonic() + CLUBE_ORCAMENTO
+        agora = time.monotonic()
+        limite_rodada = INICIO_PROCESSO + 2940
+        if limite_rodada - agora < 10:
+            print("[clube] sem tempo na rodada, envio fica pra próxima")
+            return False
+        prazo = min(agora + CLUBE_ORCAMENTO, limite_rodada)
         # O timeout do socket é por operação. O alarme limita o envio inteiro no CLI Linux.
         anterior = signal.signal(signal.SIGALRM, esgotou)
         try:
