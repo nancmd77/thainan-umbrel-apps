@@ -231,6 +231,14 @@ def abrir_estado(caminho):
 
 
 # ---------------- 1. coleta ----------------
+def motores_txt():
+    u = coleta.BUSCA_USO
+    if not u:
+        return "nenhum (buscas do cache)"
+    return ", ".join(f"{m.removesuffix('-search')} {v['ok']}/{v['chamadas']} ok, {v['itens']} itens"
+                     for m, v in sorted(u.items(), key=lambda kv: -kv[1]["itens"])) + f" ({len(u)} motores)"
+
+
 def jobs_busca():
     return [{"nome": f"Busca: {q}", "tipo": "busca", "q": q, "tema": t, "peso": 0.9, "descoberta": True}
             for t, q in BRIEF["buscas"]]
@@ -711,6 +719,7 @@ def montar_saida(escolhidos, saude, dia, stats, existentes=None):
             "titulo": t.get("titulo"), "resumo": t.get("resumo"),
             "emoji": t.get("emoji") or TEMAS[g["tema"]][1],
             "links": links, "fonte": p["fonte"], "fontes": sorted({x["fonte"] for x in g["itens"]}),
+            "motores_busca": sorted({x["extra"]["motor"] for x in g["itens"] if x["extra"].get("motor")}),
             "creditos": [{"sub": x["extra"]["credito"], "url": x["extra"]["credito_url"]} for x in g["itens"]
                          if x["extra"].get("credito_url")],
             "data": iso_brt(min(x["ref"] for x in g["itens"])),
@@ -838,6 +847,8 @@ def main():
     anc = coleta.reddit_corrige_ancora()
     if anc:
         print(f"[busca] {anc}")
+    print(f"[busca] motores nesta rodada: {motores_txt()}")
+    rodada["motores"] = {m: dict(v) for m, v in coleta.BUSCA_USO.items()}
     nb = [s for s in saude if s["fonte"].startswith("Busca: ")]
     print(f"[coleta] {len(itens)} itens, {sum(s['status']=='ok' for s in saude)}/{len(saude)} fontes ok "
           f"({sum(s['status']=='ok' for s in nb)}/{len(nb)} buscas, {sum(s['itens'] for s in nb)} itens delas) ({time.time()-t0:.0f}s)")
@@ -899,6 +910,7 @@ def so_busca(a):
         print(f"[teste-busca] {s['status']:5} {s['itens']:3} {s['fonte'][:60]:60} {str(s.get('obs') or s.get('erro'))[:200]}")
     if anc:
         print(f"[teste-busca] {anc}")
+    print(f"[teste-busca] motores: {motores_txt()}")
     janela = filtrar_janela(itens, db, a.janela_h)
     grupos = agrupar(janela)
     agora = coleta.agora()
@@ -908,6 +920,7 @@ def so_busca(a):
     print(f"[teste-busca] {len(itens)} itens das buscas, {len(janela)} na janela de {a.janela_h} h "
           f"({len(reddit)} do Reddit), {len(grupos)} grupos")
     rel = {"quando": datetime.now(BRT).isoformat(timespec="seconds"), "saude": saude, "itens": len(itens),
+           "motores": {m: dict(v) for m, v in coleta.BUSCA_USO.items()},
            "na_janela": len(janela), "reddit_na_janela": len(reddit), "grupos": len(grupos), "candidatos": []}
     if grupos:
         cands, tri = triar(grupos, db=db)
@@ -916,10 +929,12 @@ def so_busca(a):
             g["tema"] = r.get("tema") if r.get("tema") in TEMAS else g["principal"]["tema"]
             p = g["principal"]
             rel["candidatos"].append({"nota": nota_final(g, r), "tema": g["tema"], "titulo": p["titulo"], "url": p["url"],
+                                      "motor": p["extra"].get("motor"), "oficial": p["oficial"], "busca": p["extra"].get("busca"),
                                       "credito": p["extra"].get("credito_url"), "data": iso_brt(p["ref"]),
                                       "motivo": r.get("motivo")})
         for c in rel["candidatos"][:25]:
-            print(f"[teste-busca]   nota {c['nota']:5} {c['tema']:8} {c['titulo'][:70]!r} {c['url'][:80]}")
+            print(f"[teste-busca]   nota {c['nota']:5} {c['tema']:8} [{(c['motor'] or 'fixa').removesuffix('-search')}] "
+                  f"{c['titulo'][:70]!r} {c['url'][:80]}")
     destino = os.environ.get("RADAR_TESTE_SAIDA") or os.path.join(os.path.dirname(os.path.abspath(a.saida)), "logs", "teste-busca.json")
     os.makedirs(os.path.dirname(destino), exist_ok=True)
     json.dump(rel, open(destino, "w"), ensure_ascii=False, indent=1, default=str)

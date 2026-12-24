@@ -2,6 +2,7 @@
 # Descoberta por busca (FreeLLMAPI do Nonve) desde 24/12/2026: as consultas ficam no brief (seção "## Buscas"), não aqui,
 # inclusive os 4 subs do Reddit (site:reddit.com/r/GTA6PCRecomp, decomps, desktops, gaming). O Crawl4AI saiu (0.3.0).
 # Só posts do Reddit com notícia, repositório ou vídeo concretos; crédito = sub + link do post.
+# NVIDIA GeForce News e Discord Blog também vêm pela busca desde a 0.3.1 (site: no brief); Scrapling saiu.
 ia:
 - nome: The Verge IA
   tipo: rss
@@ -71,13 +72,6 @@ placas:
   url: https://www.tomshardware.com/feeds/tag/gpus
   peso: 0.9
   testada: 2026-12-23 23:11 UTC
-- nome: NVIDIA GeForce News (página)
-  tipo: scrapling
-  url: https://www.nvidia.com/en-us/geforce/news/
-  seletor: a[href*='/geforce/news/']
-  peso: 1.2
-  oficial: true
-  testada: 2026-12-23 23:11 UTC
 - nome: Driver NVIDIA (API oficial)
   tipo: nvidia_driver
   peso: 1.3
@@ -124,13 +118,6 @@ gta6pc:
   descoberta: true
   testada: 2026-12-23 23:11 UTC
 discord:
-- nome: Discord Blog (página)
-  tipo: scrapling
-  url: https://discord.com/blog
-  seletor: a[href*='/blog/']
-  peso: 1.2
-  oficial: true
-  testada: 2026-12-23 23:11 UTC
 - nome: Discord Status
   tipo: rss
   url: https://discordstatus.com/history.atom

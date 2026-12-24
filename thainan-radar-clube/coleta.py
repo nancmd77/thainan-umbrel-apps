@@ -18,17 +18,11 @@ import logging
 import feedparser
 import httpx
 
-# o Scrapling (reserva pra página que barra o httpx) loga cada página em INFO e põe o nível no import; no log do app
-# só interessa o resumo, então importa antes e cala depois
-try:
-    import scrapling.core.utils  # noqa: F401
-except Exception:
-    pass
-logging.getLogger("scrapling").setLevel(logging.CRITICAL)
+# Scrapling saiu na 0.3.1 (decisão do nan 24/12 00:07): página que barra o httpx é lida pela busca do FreeLLMAPI
+# (Exa/Keenable devolvem o texto da própria página quando a consulta é a URL), ver ler_via_busca.
+logging.getLogger("trafilatura").setLevel(logging.ERROR)
 
 PROXY = os.environ.get("RADAR_PROXY", "socks5://localhost:1055")
-# Scrapling (curl_cffi) quer socks5h pra resolver DNS pelo proxy; sem proxy (no Nonve, que já é o exit node) vai None
-PROXY_SCR = PROXY.replace("socks5://", "socks5h://") if PROXY else None
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 radar-clube/0.1")
 
@@ -106,15 +100,8 @@ def item(fonte, titulo, url, resumo="", data=None, imagem=None, social=0, extra=
 
 # ---------------- adaptadores ----------------
 def baixar(url: str) -> bytes:
-    """GET normal; se o site barrar (403/429/503, comum com Cloudflare), tenta de novo com Scrapling (impersona Chrome)."""
+    """GET normal (feeds e APIs). Sem Scrapling desde a 0.3.1: se o site barrar, a fonte falha nesta rodada."""
     r = cliente().get(url)
-    if r.status_code in (403, 429, 503):
-        from scrapling.fetchers import Fetcher
-        pg = Fetcher.get(url, proxy=PROXY_SCR, impersonate="chrome", timeout=30,
-                         stealthy_headers=True)
-        if pg.status != 200:
-            raise RuntimeError(f"HTTP {r.status_code}, Scrapling {pg.status}")
-        return pg.body
     r.raise_for_status()
     return r.content
 
@@ -166,14 +153,12 @@ a_reddit_busca = a_reddit
 # ou dentro do texto do resultado); a matéria continua sendo lida por trafilatura. Reddit: o post não é aberto (o Reddit
 # bloqueia sem login); título e texto vêm do resultado da busca; a data é estimada pelo id do post (ids do Reddit são
 # sequenciais), com âncora que se corrige sozinha a cada rodada.
+import hashlib
 import sqlite3
 import threading
 
 BUSCA_BASE = os.environ.get("RADAR_BUSCA_BASE", "http://thainan-freellmapi_web_1:3001/v1")
 BUSCA_KEY_FILE = os.environ.get("RADAR_BUSCA_KEY_FILE", "/workspace/tools/freellmapi/.key")
-# motores na ordem: o Parallel foi o único que trouxe post do Reddit das últimas 24 h em toda consulta (medição 23/12);
-# Firecrawl também respeita after:; "auto" deixa o FreeLLMAPI escolher (Tavily, Exa, Linkup...).
-BUSCA_MOTORES = [m.strip() for m in os.environ.get("RADAR_BUSCA_MOTORES", "parallel-search,firecrawl-search,auto").split(",") if m.strip()]
 BUSCA_INTERVALO_H = float(os.environ.get("RADAR_BUSCA_INTERVALO_H", "3"))
 BUSCA_STATUS = {}          # consulta -> texto pra saude_fontes / log
 BUSCA_IDS_RODADA = set()   # ids do Reddit vistos nas buscas desta rodada (corrige a âncora no fim)
@@ -219,29 +204,130 @@ def _busca_cli():
     return _bc
 
 
-def buscar(q, max_results=10):
-    """POST /v1/search do FreeLLMAPI. Tenta os motores na ordem; devolve (resultados, motor, erros)."""
-    erros = []
-    for m in BUSCA_MOTORES:
-        body = {"query": q, "max_results": max_results}
-        if m != "auto":
-            body["engine"] = m
-        for tentativa in range(2):  # rajada barrada (429/502 do motor): espera e tenta o mesmo motor 1 vez
+# ---- motores do FreeLLMAPI: cada um no que faz melhor (medição 24/12 00:10, medicao/matriz.json) ----
+# O FreeLLMAPI só repassa query, max_results, topic (general|news) e engine; frescor e domínio vão no texto da consulta
+# (after:, site:) para os motores que entendem, e topic=news para os que têm vertical de notícias.
+# after: funciona no Parallel e no Firecrawl; site: funciona em Exa, Parallel, Brave, Keenable e Firecrawl;
+# Tavily recusa consulta só com site: (precisa de palavra junto); SerpSearch devolve link google.com/goto fora do news.
+MOTOR = {
+    #                 entende after:  entende site:  usa topic=news  cota/dia
+    "parallel-search":   dict(after=True,  site=True,  news=False, cota=80),
+    "firecrawl-search":  dict(after=True,  site=True,  news=True,  cota=12),
+    "exa-search":        dict(after=False, site=True,  news=True,  cota=60),
+    "brave-search":      dict(after=False, site=True,  news=True,  cota=40),
+    "keenable-search":   dict(after=False, site=True,  news=False, cota=40),
+    "tavily-search":     dict(after=False, site=False, news=True,  cota=30),
+    "linkup-search":     dict(after=False, site=False, news=False, cota=30),
+    "serpsearch-search": dict(after=False, site=False, news=True,  cota=20),
+    "outcrawl-search":   dict(after=False, site=False, news=False, cota=20),
+    "tinyfish-search":   dict(after=False, site=True,  news=True,  cota=30),
+}
+try:
+    for _m, _c in json.loads(os.environ.get("RADAR_BUSCA_COTAS") or "{}").items():
+        MOTOR.setdefault(_m, dict(after=False, site=False, news=False))["cota"] = int(_c)
+except Exception:
+    pass
+# quem atende cada tipo de consulta, do melhor pro pior (o rodízio começa num ponto diferente a cada consulta/rodada)
+POOL = {
+    # posts do Reddit: só Parallel e Firecrawl trouxeram post das últimas 24 h; os dois rodam e os resultados se somam
+    "reddit": ["parallel-search", "firecrawl-search"],
+    # página oficial (site:discord.com/blog, site:nvidia.com/...): todos acertaram 10/10 no domínio; 2 rodam e somam
+    "site": ["exa-search", "parallel-search", "brave-search", "keenable-search", "tinyfish-search", "firecrawl-search"],
+    # notícia por tema: rodízio entre todos, 1 por consulta (o próximo só se der erro/429/cota)
+    "tema": ["tavily-search", "exa-search", "linkup-search", "parallel-search", "brave-search", "keenable-search",
+             "serpsearch-search", "tinyfish-search", "outcrawl-search", "firecrawl-search"],
+}
+QUANTOS = {"reddit": 2, "site": 2, "tema": 1}
+BUSCA_USO = {}   # motor -> {"chamadas", "ok", "erros", "itens"} nesta rodada
+
+
+def tipo_consulta(q):
+    if re.search(r"site:\S*reddit\.com", q, re.I):
+        return "reddit"
+    if re.search(r"\bsite:\S+", q, re.I):
+        return "site"
+    return "tema"
+
+
+def _uso(m, k, n=1):
+    BUSCA_USO.setdefault(m, {"chamadas": 0, "ok": 0, "erros": 0, "itens": 0})[k] += n
+
+
+def _cota_ok(m, db):
+    dia = agora().astimezone(_brt()).strftime("%Y-%m-%d")
+    db.execute("create table if not exists busca_uso (dia text, motor text, n int, primary key (dia, motor))")
+    row = db.execute("select n from busca_uso where dia=? and motor=?", (dia, m)).fetchone()
+    return (row[0] if row else 0) < MOTOR.get(m, {}).get("cota", 20)
+
+
+def _conta(m, db):
+    dia = agora().astimezone(_brt()).strftime("%Y-%m-%d")
+    with _LOCK_DB:
+        db.execute("insert into busca_uso values (?,?,1) on conflict(dia, motor) do update set n=n+1", (dia, m))
+        db.commit()
+
+
+def _consulta_para(m, q, desde):
+    """Monta a consulta no dialeto do motor: after: só pra quem entende; site: só pra quem entende (os outros recebem
+    o domínio como palavra); topic=news pra quem tem vertical de notícias e não recebeu after:."""
+    p = MOTOR.get(m, {})
+    tipo = tipo_consulta(q)
+    texto = q
+    if not p.get("site") and tipo != "tema":
+        texto = re.sub(r"\bsite:(\S+)", lambda x: x.group(1).split("/")[0].removeprefix("www."), texto)
+    body = {"query": texto + (f" after:{desde}" if p.get("after") else ""), "engine": m}
+    if p.get("news") and not p.get("after") and tipo == "tema":
+        body["topic"] = "news"
+    return body
+
+
+def ordem_motores(q, tipo, rodada):
+    pool = POOL[tipo]
+    k = (int(hashlib.sha1(q.encode()).hexdigest(), 16) + rodada) % len(pool)
+    resto = [m for m in MOTOR if m not in pool]
+    return pool[k:] + pool[:k] + (resto if tipo == "tema" else [])
+
+
+def buscar(q, max_results=10, db=None):
+    """Busca no FreeLLMAPI em rodízio de motores. Devolve (resultados com campo _motor, motores usados, erros).
+    reddit/site: os 2 primeiros motores que responderem somam resultados; tema: o primeiro que responder."""
+    tipo = tipo_consulta(q)
+    desde = (agora() - timedelta(days=1)).strftime("%Y-%m-%d")
+    rodada = int(agora().timestamp() // (3600 * BUSCA_INTERVALO_H))
+    quer = QUANTOS[tipo]
+    juntos, vistos, usados, erros = [], set(), [], []
+    for m in ordem_motores(q, tipo, rodada):
+        if len(usados) >= quer:
+            break
+        if db is not None and not _cota_ok(m, db):
+            erros.append(f"{m}: cota do dia"); continue
+        body = dict(_consulta_para(m, q, desde), max_results=max_results)
+        for tentativa in range(2):  # 429 do motor: espera (Retry-After, até 60 s) e tenta 1 vez; depois passa pro próximo
+            _uso(m, "chamadas")
+            if db is not None:
+                _conta(m, db)
             try:
                 with BUSCA_SEM:
                     r = _busca_cli().post("/search", json=body)
                 js = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-                if r.status_code == 200 and js.get("results"):
-                    return js["results"], js.get("engine") or m, erros
-                msg = str((js.get("error") or {}).get("message", ""))
-                erros.append(f"{m}: HTTP {r.status_code} {msg[:90]}")
-                if tentativa == 0 and m != "auto" and (r.status_code == 429 or "cooling" in msg or "rate" in msg.lower()):
-                    time.sleep(min(60, int(r.headers.get("retry-after"))) if str(r.headers.get("retry-after") or "").isdigit() else 30)
-                    continue
             except Exception as e:  # noqa
-                erros.append(f"{m}: {type(e).__name__} {str(e)[:90]}")
+                _uso(m, "erros"); erros.append(f"{m}: {type(e).__name__} {str(e)[:80]}"); break
+            if r.status_code == 200 and js.get("results"):
+                _uso(m, "ok"); usados.append(m)
+                for h in js["results"]:
+                    c = url_canonica(h.get("url") or "")
+                    if c and c not in vistos:
+                        vistos.add(c); juntos.append(dict(h, _motor=m))
+                break
+            _uso(m, "erros")
+            msg = str((js.get("error") or {}).get("message", ""))
+            erros.append(f"{m}: HTTP {r.status_code} {msg[:80]}")
+            ra = str(r.headers.get("retry-after") or "")
+            if tentativa == 0 and r.status_code == 429 and "cooling" not in msg:
+                time.sleep(min(60, int(ra)) if ra.isdigit() else 20)
+                continue
             break
-    return [], None, erros
+    return juntos, usados, erros
 
 
 RX_REDDIT_POST = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/([A-Za-z0-9_]+)/comments/([a-z0-9]{4,10})(?:/([^/?#\s)]*))?", re.I)
@@ -381,14 +467,31 @@ def _item_reddit(f, h, m, db):
     return it, tipo
 
 
-def _meta_pagina(url, db):
+def data_do_texto(s):
+    """1ª data escrita por extenso no texto ("December 22, 2026" / "22 December 2026"), pra página lida pela busca."""
+    s = (s or "").lower()
+    m = re.search(r"\b(" + "|".join(MESES) + r")\s+(\d{1,2}),?\s+(20\d\d)", s)
+    try:
+        if m:
+            return datetime(int(m.group(3)), MESES[m.group(1)], int(m.group(2)), 12, tzinfo=timezone.utc)
+        m = re.search(r"\b(\d{1,2})\s+(" + "|".join(MESES) + r")\s+(20\d\d)", s)
+        if m:
+            return datetime(int(m.group(3)), MESES[m.group(2)], int(m.group(1)), 12, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return None
+
+
+def _meta_pagina(url, db, conteudo=""):
     row = db.execute("select json from pagina_meta where url=?", (url,)).fetchone()
     if row:
         js = json.loads(row[0])
         js["data"] = datetime.fromisoformat(js["data"]) if js.get("data") else None
         return js
     pg = ler_pagina(url, texto=False)
-    js = {k: pg.get(k) for k in ("titulo", "descricao", "imagem", "midia", "data", "url_final", "erro")}
+    if pg.get("via_busca") and not pg.get("data"):
+        pg["data"] = data_do_texto(pg.get("texto") or conteudo)
+    js = {k: pg.get(k) for k in ("titulo", "descricao", "imagem", "midia", "data", "url_final", "erro", "via_busca")}
     guarda = dict(js); guarda["data"] = js["data"].isoformat() if js.get("data") else None
     with _LOCK_DB:
         db.execute("insert or replace into pagina_meta values (?,?,?)", (url, json.dumps(guarda, ensure_ascii=False, default=str),
@@ -403,15 +506,28 @@ def _item_web(f, h, db):
         return None, "fonte evitada"
     if HOSTS_IMAGEM.search(_host(u)):
         return None, "página do Reddit que não é post / imagem"
-    meta = _meta_pagina(u, db)
+    meta = _meta_pagina(u, db, h.get("content") or "")
     if meta.get("erro"):
         return None, f"página não abriu ({meta['erro'][:60]})"
     if not meta.get("data"):
         return None, "página sem data de publicação"
+    final = meta.get("url_final") or u
+    if evitado(final):
+        return None, "fonte evitada"
     tit = (meta.get("titulo") or h.get("title") or "").strip()
     resumo = meta.get("descricao") or (h.get("content") or "")[:600]
-    return item(f, tit, meta.get("url_final") or u, resumo, meta["data"], meta.get("imagem"), midia=meta.get("midia"),
-                extra={"busca": f["q"]}), "ok"
+    it = item(f, tit, final, resumo, meta["data"], meta.get("imagem"), midia=meta.get("midia"),
+              extra={"busca": f["q"], **({"lido_pela_busca": True} if meta.get("via_busca") else {})})
+    ms = re.search(r"\bsite:(\S+)", f["q"])
+    if ms and tipo_consulta(f["q"]) == "site":  # página oficial achada por site: vale como a fonte fixa que era
+        dom = ms.group(1).removeprefix("www.")
+        cam = dom.split("/", 1)[1].strip("/") if "/" in dom else ""
+        resto = urlparse(final).path.strip("/")
+        if dom.split("/")[0] in _host(final) and (not cam or (resto.startswith(cam) and len(resto) > len(cam) + 1)):
+            it["oficial"], it["peso"] = True, max(it["peso"], 1.2)
+        else:
+            return None, "fora do domínio pedido"
+    return it, "ok"
 
 
 def busca_vez(f, db):
@@ -449,8 +565,8 @@ def a_busca(f):
             cache = _busca_cache(f, db)
             BUSCA_STATUS[f["q"]] = f"sem busca ({motivo}); {len(cache)} do cache"
             return cache
-        desde = (agora() - timedelta(days=1)).strftime("%Y-%m-%d")
-        res, motor, erros = buscar(f"{f['q']} after:{desde}", max_results=int(f.get("max", 10)))
+        res, usados, erros = buscar(f["q"], max_results=int(f.get("max", 10)), db=db)
+        motor = "+".join(usados) or None
         agora_iso = agora().isoformat()
         if not res:
             with _LOCK_DB:
@@ -464,13 +580,15 @@ def a_busca(f):
         novos, descartes = [], []
         for h in res:
             m = RX_REDDIT_POST.match(h.get("url") or "")
-            if m and motor == "parallel-search":  # só o Parallel traz post novo (medição 23/12): é ele que calibra a âncora
+            if m and h.get("_motor") == "parallel-search":  # só o Parallel traz post novo (medição 23/12): ele calibra a âncora
                 BUSCA_IDS_RODADA.add(m.group(2).lower())
             try:
                 it, mot = _item_reddit(f, h, m, db) if m else _item_web(f, h, db)
             except Exception as e:  # noqa
                 it, mot = None, f"erro {type(e).__name__}"
             if it:
+                it["extra"]["motor"] = h.get("_motor")
+                _uso(h.get("_motor") or "?", "itens")
                 novos.append(it)
             else:
                 descartes.append(mot)
@@ -608,36 +726,6 @@ def a_github_busca(f):
     return out
 
 
-def a_scrapling(f):
-    """Página sem feed: lista links com Scrapling (Fetcher HTTP com impersonação) e lê data/og de cada matéria."""
-    from scrapling.fetchers import Fetcher
-    pg = Fetcher.get(f["url"], proxy=PROXY_SCR, impersonate="chrome", timeout=30,
-                     stealthy_headers=True)
-    if pg.status != 200:
-        raise RuntimeError(f"HTTP {pg.status}")
-    links = []
-    for a in pg.css(f["seletor"]):
-        href = a.attrib.get("href", "")
-        if not href:
-            continue
-        if href.startswith("/"):
-            p = urlparse(f["url"])
-            href = f"{p.scheme}://{p.netloc}{href}"
-        txt = re.sub(r"\s+", " ", a.get_all_text(strip=True) or "").strip()
-        if href.rstrip("/") == f["url"].rstrip("/") or len(txt) < 12:
-            continue
-        if href not in [l[0] for l in links]:
-            links.append((href, txt))
-    out = []
-    for href, txt in links[: f.get("max", 6)]:
-        meta = ler_pagina(href, texto=False)
-        out.append(item(f, meta.get("titulo") or txt, href, meta.get("descricao", ""), meta.get("data"), meta.get("imagem"),
-                        midia=meta.get("midia")))
-    if not out:
-        raise RuntimeError("nenhum link com o seletor")
-    return out
-
-
 def a_hn(f):
     """Hacker News pela API pública do Algolia (hnrss estava dando 502)."""
     desde = int((agora() - timedelta(hours=f.get("janela_h", 48))).timestamp())
@@ -657,7 +745,7 @@ def a_hn(f):
 ADAPT = {
     "hn": a_hn,
     "rss": a_rss, "bing": a_bing, "reddit": a_reddit, "reddit_busca": a_reddit_busca, "steam_news": a_steam_news,
-    "nvidia_driver": a_nvidia_driver, "epic_free": a_epic_free, "github_busca": a_github_busca, "scrapling": a_scrapling,
+    "nvidia_driver": a_nvidia_driver, "epic_free": a_epic_free, "github_busca": a_github_busca,
     "busca": a_busca,
 }
 
@@ -698,19 +786,67 @@ def _videos(doc: str, base: str):
     return out[:2]
 
 
+MESES = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august", "september",
+                                     "october", "november", "december"], 1)}
+
+
+def data_da_url(u):
+    """Data escrita no endereço: /2026/12/23/ ou ...-december-22-2026. Meio-dia UTC (o dia é o que importa)."""
+    m = re.search(r"/(20\d\d)/(\d{1,2})/(\d{1,2})(?:/|$)", u or "")
+    try:
+        if m:
+            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12, tzinfo=timezone.utc)
+        m = re.search(r"(" + "|".join(MESES) + r")-(\d{1,2})-(20\d\d)", (u or "").lower())
+        if m:
+            return datetime(int(m.group(3)), MESES[m.group(1)], int(m.group(2)), 12, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return None
+
+
+LEITORES = [m.strip() for m in os.environ.get("RADAR_LEITORES", "exa-search,keenable-search").split(",") if m.strip()]
+
+
+def ler_via_busca(url):
+    """Lê uma página pelo FreeLLMAPI: consulta = a própria URL nos motores que devolvem o texto da página (Exa e Keenable
+    deram ~1.500 caracteres da página exata no teste de 24/12). Só aceita resultado com a mesma URL."""
+    alvo = url_canonica(url)
+    for m in LEITORES:
+        try:
+            with BUSCA_SEM:
+                r = _busca_cli().post("/search", json={"query": url, "max_results": 3, "engine": m})
+            _uso(m, "chamadas")
+            if r.status_code != 200:
+                _uso(m, "erros"); continue
+            for h in r.json().get("results", []):
+                if url_canonica(h.get("url") or "") == alvo and len(h.get("content") or "") > 200:
+                    _uso(m, "ok")
+                    txt = h["content"]
+                    return {"titulo": h.get("title"), "descricao": _limpa_md(txt)[:400], "texto": txt[:6000],
+                            "url_final": url, "midia": [], "imagem": None, "data": data_da_url(url),
+                            "via_busca": m}
+        except Exception:
+            continue
+    return None
+
+
 def ler_pagina(url: str, texto: bool = True, max_chars: int = 6000) -> dict:
     res = {"url": url}
     try:
         r = cliente().get(url)
         doc = r.text
-        if r.status_code >= 400 or len(doc) < 500:
-            from scrapling.fetchers import Fetcher
-            pg = Fetcher.get(url, proxy=PROXY_SCR, impersonate="chrome", timeout=30,
-                             stealthy_headers=True)
-            doc = pg.html_content if hasattr(pg, "html_content") else pg.body.decode("utf-8", "ignore")
         res["url_final"] = re.sub(r"[?&]utm_[^&#]*", "", str(r.url)).rstrip("?&")
     except Exception as e:
+        r, doc = None, ""
         res["erro"] = str(e)[:200]
+    if r is None or r.status_code >= 400 or len(doc) < 500:
+        # página barrou (403 do Cloudflare, etc.): o texto vem do motor de busca que lê a própria página
+        vb = ler_via_busca(res.get("url_final") or url)
+        if vb:
+            res.pop("erro", None)
+            res.update(vb)
+            return res
+        res.setdefault("erro", f"HTTP {r.status_code if r is not None else '?'} e a busca não trouxe a página")
         return res
     res["titulo"] = _meta(doc, "og:title", "twitter:title")
     res["descricao"] = _meta(doc, "og:description", "description", "twitter:description")
@@ -720,12 +856,25 @@ def ler_pagina(url: str, texto: bool = True, max_chars: int = 6000) -> dict:
     if not pub:
         m = re.search(r'"datePublished"\s*:\s*"([^"]+)"', doc)
         pub = m.group(1) if m else None
+    if not pub:
+        m = re.search(r'<time[^>]+datetime=["\']([^"\']+)', doc)
+        pub = m.group(1) if m else None
     if pub:
         try:
             dt = datetime.fromisoformat(pub.replace("Z", "+00:00"))
             res["data"] = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         except Exception:
             pass
+    if not res.get("data"):
+        try:  # htmldate (vem com o trafilatura) acha a data em páginas sem meta de publicação (ex.: blog do Discord)
+            import trafilatura
+            md = trafilatura.extract_metadata(doc)
+            if md and md.date:
+                res["data"] = datetime.fromisoformat(md.date).replace(tzinfo=timezone.utc)
+        except Exception:
+            pass
+    if not res.get("data"):
+        res["data"] = data_da_url(res.get("url_final") or url)
     midia = []
     if img:
         midia.append({"tipo": "foto", "url": img, "miniatura": img, "credito": urlparse(url).netloc.removeprefix("www.")})
