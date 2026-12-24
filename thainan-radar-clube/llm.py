@@ -9,7 +9,7 @@ import httpx
 BASE = os.environ.get("RADAR_LLM_BASE", "https://cliproxy.thainancaldeira.com.br/v1")
 KEY_FILE = os.environ.get("RADAR_LLM_KEY_FILE", "/workspace/tools/cliproxy/.cliproxy-key")
 MODELO_TRIAGEM = os.environ.get("RADAR_MODELO_TRIAGEM", "gpt-6.2-sol(low)")
-MODELO_TEXTO = os.environ.get("RADAR_MODELO_TEXTO", "claude-haiku-5-5")  # escolha do nan, 23/12/2026
+MODELO_TEXTO = os.environ.get("RADAR_MODELO_TEXTO", "gpt-6.2-sol(low)")  # escolha do nan, 24/12/2026 (era claude-haiku-5-5)
 # se o haiku não responder (no CLIProxy o Claude vem pelo Antigravity, com limite baixo), cai pro reserva e registra
 MODELO_TEXTO_RESERVA = os.environ.get("RADAR_MODELO_TEXTO_RESERVA", "gpt-6.2-sol(medium)")
 PROXY = os.environ.get("RADAR_PROXY", "socks5://localhost:1055")
