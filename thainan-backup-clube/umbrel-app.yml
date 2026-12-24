@@ -1,0 +1,35 @@
+manifestVersion: 1
+id: thainan-backup-clube
+name: Backup do clube
+tagline: Cópia diária do MinIO do clube para o Google Drive, sem apagar arquivos
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
+category: developer
+version: "0.1.0"
+port: 0
+description: >-
+  Serviço sem interface que copia todos os buckets do MinIO do clube para
+  Backup do clube/<bucket> no Google Drive. Roda às 04:30 (America/Sao_Paulo)
+  e dois minutos depois de iniciar. Usa rclone copy: não apaga arquivos do Drive
+  que sumiram na origem; pode atualizar um arquivo que mudou na origem.
+
+  No Umbrel, preencha o arquivo data/rclone.conf deste app e reinicie. Crie o
+  remote backupclube (Google Drive já autorizado) e o remote minioclube (S3,
+  provider Minio, endpoint http://thainan-clube-teste-minio:9000, com permissão
+  de listar os buckets e ler os objetos). Não envie esse arquivo ao repositório.
+
+  Consulte data/ultimo.json para ver o resultado da última rodada, o número
+  de buckets processados e os bytes transferidos segundo o rclone. Os logs
+  diários em data/logs são guardados por 30 dias.
+developer: Thainan Caldeira
+website: https://github.com/nancmd77/thainan-umbrel-apps
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: Primeira versão, com rclone 1.76.1.
+dependencies:
+  - thainan-clube-teste
+path: ""
+defaultUsername: ""
+defaultPassword: ""
