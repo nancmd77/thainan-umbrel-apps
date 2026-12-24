@@ -5,6 +5,7 @@ version: "3.7"
 # Backup do banco: o próprio backend (POST /api/backup/automated -> pg_dump15 -> gzip -> MinIO roost-backups, guarda os 30 últimos);
 # o pg_dump 15 vem pronto no pacote pgdump15*.tgz (musl e libs próprias, em data/pgdump15) e o serviço backup chama a rota 1x por dia.
 # (fora deste repositório). O banco nunca é inicializado do zero aqui: sem PG_VERSION o db espera.
+# Aulas em HLS: o pacote ffmpeg*.tgz traz ffmpeg e ffprobe estáticos, extraídos em data/ffmpeg.
 # Nomes completos dos containers (thainan-clube-teste_<svc>_1) porque a rede é compartilhada com os outros apps.
 services:
   app_proxy:
@@ -22,7 +23,7 @@ services:
     command:
       - |
         set -e
-        mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
+        mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15 /data/ffmpeg
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -31,6 +32,7 @@ services:
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
             pgdump15*.tgz) tar tzf "$$f" >/dev/null && rm -rf /data/pgdump15.new && mkdir /data/pgdump15.new && tar xzf "$$f" --no-same-owner -C /data/pgdump15.new && chmod -R a+rX /data/pgdump15.new && rm -rf /data/pgdump15 && mv /data/pgdump15.new /data/pgdump15 ;;
+            ffmpeg*.tgz)   tar tzf "$$f" >/dev/null && rm -rf /data/ffmpeg.new && mkdir /data/ffmpeg.new && tar xzf "$$f" --no-same-owner -C /data/ffmpeg.new && chmod -R a+rX /data/ffmpeg.new && rm -rf /data/ffmpeg && mv /data/ffmpeg.new /data/ffmpeg || exit 1 ;;
             minio-bin*.gz) gunzip -c "$$f" > /data/bin/minio.new && chmod 755 /data/bin/minio.new && mv /data/bin/minio.new /data/bin/minio ;;
             db-data*.tgz)  if [ -f /data/db/PG_VERSION ]; then echo "init: banco já existe, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/db; fi ;;
             minio-data*.tgz) if [ -d /data/minio/.minio.sys ]; then echo "init: minio já tem dados, $$f ignorado"; else tar xzf "$$f" --numeric-owner -C /data/minio; fi ;;
@@ -161,7 +163,8 @@ services:
   backend:
     image: node:22-alpine
     restart: unless-stopped
-    mem_limit: 384m
+    # Em 1080p com -threads 2, o ffmpeg chega a 460 MB de RSS, além do Node.
+    mem_limit: 1536m
     user: "1000:1000"
     working_dir: /app
     depends_on:
@@ -173,9 +176,10 @@ services:
       - ${APP_DATA_DIR}/data/backend:/app
       - ${APP_DATA_DIR}/data/cfg:/cfg:ro
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
+      - ${APP_DATA_DIR}/data/ffmpeg:/opt/ffmpeg:ro
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/ffmpeg/bin:/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s

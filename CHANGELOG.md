@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-clube-teste
+
+### 0.1.4 — 2026-12-24
+
+- Tag: `thainan-clube-teste-v0.1.4`.
+- O que mudou: para converter aulas em HLS, o init extrai o pacote `ffmpeg*.tgz` de `data/incoming` para `data/ffmpeg`, com `ffmpeg` e `ffprobe` estáticos no PATH do backend. O limite de memória do backend sobe de 384m para 1536m.
+- Como desfazer: voltar à versão 0.1.3. O pacote em `data/ffmpeg` fica sem uso.
+
 ## thainan-papaga
 
 ### 0.2.0-r1 — 2026-12-08
