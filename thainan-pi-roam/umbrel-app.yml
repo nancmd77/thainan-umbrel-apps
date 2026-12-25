@@ -1,0 +1,24 @@
+manifestVersion: 1
+id: thainan-pi-roam
+name: Pi Roam
+tagline: O sistema de agentes da Earendil (Pi) rodando no Nonve
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-pi-roam/icon.png
+category: Developer
+version: "1.0.0"
+port: 8800
+description: >-
+  Roda o Pi Roam (Earendil, alpha) como servidor no Nonve: um Pi pessoal com agente de código e apps feitos de plugins, aberto pelo navegador em https://roam.thainancaldeira.com.br.
+
+  Instalado pelo instalador oficial (canal stable) e atualizado sozinho: a cada partida e quando o canal publica build nova (conferido a cada 6 horas). Os modelos vêm do CLIProxy do Nonve (gpt-6.2-sol low). O primeiro acesso é pelo link de dono que aparece no log do app.
+developer: Earendil
+website: https://pi.dev/roam
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/earendil-works/pi
+support: https://github.com/earendil-works/pi/issues
+gallery: []
+releaseNotes: "1.0.0: app novo. Pi Roam (canal stable) com atualização automática, subdomínio roam.thainancaldeira.com.br e modelos pelo CLIProxy (gpt-6.2-sol low). (2026-12-25)"
+dependencies:
+  - thainan-cliproxyapi
+path: ""
+deterministicPassword: false
