@@ -60,10 +60,20 @@ services:
         }
 
         esperar_pacote() {
+          fim_minimo_pacote=0
           ler_pacote
-          [ "$$1" = inicial ] || return 0
-          limite=$$(($$(date +%s) + 600))
-          while [ "$$pacote_fim" -lt "$$partida" ] && [ "$$(date +%s)" -lt "$$limite" ]; do
+          case $$1 in
+            inicial) espera=600 fim_minimo_espera=$$partida ;;
+            diária)
+              # O pacote diário começa às 04:10 (agenda do serviço pacote).
+              fim_minimo_pacote=$$(($$(date -d "$$dia 04:10:00" +%s) + 1))
+              espera=1200 fim_minimo_espera=$$fim_minimo_pacote ;;
+            *) return 0 ;;
+          esac
+          limite=$$(($$(date +%s) + espera))
+          while { [ "$$pacote_fim" -lt "$$fim_minimo_espera" ] ||
+                  { [ "$$1" = diária ] && [ "$$pacote_data" != "$$dia" ]; }; } &&
+                [ "$$(date +%s)" -lt "$$limite" ]; do
             sleep 5
             ler_pacote
           done
@@ -94,6 +104,11 @@ services:
           rm -f "$$chave_tmp"
         }
 
+        listar_cifrados() {
+          # Só o código 3 do rclone (pasta ausente) equivale a uma listagem vazia.
+          rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" || [ "$$?" -eq 3 ]
+        }
+
         preparar_arquivos() {
           # Use o mesmo parser que vai interpretar a seção crypt (inclusive espaços e BOM).
           rclone_local listremotes > "$$tmp/remotes" || { erro arquivos_chave_config; return 1; }
@@ -105,9 +120,7 @@ services:
             return 1
           fi
           if [ ! -e "$$chave_arquivos" ] && [ ! -L "$$chave_arquivos" ]; then
-            # Só o código 3 do rclone (pasta ausente) equivale a uma listagem vazia.
-            rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" ||
-              [ "$$?" -eq 3 ] || { erro arquivos_chave_lista; return 1; }
+            listar_cifrados || { erro arquivos_chave_lista; return 1; }
             if [ -s "$$tmp/cifrados" ]; then erro arquivos_chave_ausente; return 1; fi
             gerar_chave_arquivos || { erro arquivos_chave_geracao; return 1; }
           fi
@@ -129,16 +142,12 @@ services:
             return 1
           fi
           soma_chave=$$(sha256sum "$$secao") || { erro arquivos_chave_config; return 1; }
-          if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
-             [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
-            erro arquivos_aguardando_pacote
-            return 1
-          fi
           { printf '\n' && cat "$$secao"; } >> "$$tmp/rclone.conf" || { erro arquivos_chave_config; return 1; }
         }
 
         conferir_sentinela() {
-          rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" || [ "$$?" -eq 3 ] || return 1
+          listar_cifrados || return 1
+          if [ ! -s "$$tmp/cifrados" ] && [ "$$1" != criar ]; then return 0; fi
           printf '%s' 'backup-do-clube-arquivos-cifrados' > "$$tmp/sentinela" || return 1
           if [ ! -s "$$tmp/cifrados" ]; then
             rclone_local copyto "$$tmp/sentinela" arquivoscifrados:sentinela.txt --immutable || return 1
@@ -367,25 +376,32 @@ services:
                ! chmod 600 "$$tmp/rclone.conf"; then
             erro rclone_config
           else
-            # A publicação local pode substituir o .age do mesmo dia: leia seu estado sob o mesmo lock da cópia.
-            {
-              if flock -s 4; then
-                ler_pacote
-                copiar_config
-              else
-                erro config_copia
-              fi
-            } 4>>/data/.pacote.lock || erro config_copia
-            chave_divergente=false
-            if preparar_arquivos 2>/dev/null; then
-              if conferir_sentinela 2>/dev/null; then
-                copiar_buckets
-              else
-                chave_divergente=true
-                erro arquivos_chave_divergente
+            arquivos_preparados=true
+            preparar_arquivos 2>/dev/null || arquivos_preparados=false
+            if [ "$$arquivos_preparados" = true ] && ! conferir_sentinela verificar 2>/dev/null; then
+              erro arquivos_chave_divergente
+            else
+              # A publicação local pode substituir o .age do mesmo dia: leia seu estado sob o mesmo lock da cópia.
+              {
+                if flock -s 4; then
+                  ler_pacote
+                  copiar_config
+                else
+                  erro config_copia
+                fi
+              } 4>>/data/.pacote.lock || erro config_copia
+              if [ "$$arquivos_preparados" = true ]; then
+                if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
+                   [ "$$pacote_fim" -lt "$$fim_minimo_pacote" ] || [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
+                  erro arquivos_aguardando_pacote
+                elif [ ! -s "$$tmp/cifrados" ] && ! conferir_sentinela criar 2>/dev/null; then
+                  erro arquivos_chave_divergente
+                else
+                  copiar_buckets
+                  reter_config
+                fi
               fi
             fi
-            if [ "$$config_enviado" = true ] && [ "$$chave_divergente" = false ]; then reter_config; fi
           fi
           [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
           fim=$$(date '+%FT%T%z')

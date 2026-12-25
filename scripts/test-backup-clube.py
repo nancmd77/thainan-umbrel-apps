@@ -145,6 +145,36 @@ class BackupClubeTest(unittest.TestCase):
         '''
         self.assertEqual(self.shell('backup', script).splitlines(), ['esperou', 'false:pacote_falhou'])
 
+    def test_rodada_diaria_espera_pacote_do_dia_ate_20_minutos(self):
+        status = self.data / 'pacote.json'
+        inicio = datetime.fromisoformat(f'{DIA}T07:10:00+00:00')
+        ontem = (inicio.date() - timedelta(days=1)).isoformat()
+        for nome, dia, fim in [('ontem', ontem, inicio + timedelta(minutes=1)),
+                               ('no-inicio', DIA, inicio),
+                               ('novo', DIA, inicio + timedelta(minutes=2))]:
+            self.pacote_json(True, fim, dia)
+            status.rename(self.data / f'{nome}.json')
+        script = self.script('backup') + f'''
+        dia={DIA} passou=0
+        date() {{
+            if [ "$*" = +%s ]; then echo "$(({int(inicio.timestamp())} + 1200 + passou))";
+            else command date "$@"; fi
+        }}
+        sleep() {{
+            [ "$1" = 5 ] && [ "$passou" -lt 1200 ] || exit 1
+            passou=$((passou + 5))
+            case "$PUBLICAR:$passou" in
+                sim:5) cp {self.data / 'no-inicio.json'} {status} ;;
+                sim:10) cp {self.data / 'novo.json'} {status} ;;
+            esac
+        }}
+        cp {self.data / 'ontem.json'} {status}
+        esperar_pacote diária
+        printf '%s:%s:%s' "$passou" "$pacote_data" "$pacote_fim"
+        '''
+        self.assertEqual(self.shell('backup', script, PUBLICAR='sim'), f'10:{DIA}:{int(inicio.timestamp()) + 120}')
+        self.assertEqual(self.shell('backup', script, PUBLICAR='não'), f'1200:{ontem}:{int(inicio.timestamp()) + 60}')
+
     def test_compose_e_sigilo(self):
         self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.3.0')
         for nome, script in SCRIPTS.items():
@@ -261,11 +291,17 @@ class BackupClubeTest(unittest.TestCase):
         bruto = r.destino / 'arquivos-cifrados/pasta/objeto'
         bruto.parent.mkdir(parents=True)
         bruto.write_bytes(b'objeto ja cifrado')
+        diarios = {f'clube-config-{r.dia(n)}.tar.age' for n in range(100, 108)}
+        for nome in diarios:
+            (r.remoto / 'diario' / nome).write_bytes(b'pacote velho')
 
         status = self.rodar()
+        self.assertFalse(status['ok'])
         self.assertEqual(status['erros'], ['arquivos_chave_ausente'])
-        self.assertEqual(status['buckets'], 0)
+        self.assertEqual((status['buckets'], status['apagados']), (0, 0))
         self.assertTrue(status['config_enviado'])
+        self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'abc')
+        self.assertEqual({p.name for p in (r.remoto / 'diario').iterdir()}, diarios | {r.arquivo})
         self.assertFalse(self.chave_arquivos.exists())
         self.assertEqual([p for p in bruto.parents[1].rglob('*') if p.is_file()], [bruto])
         self.assertEqual(bruto.read_bytes(), b'objeto ja cifrado')
@@ -276,12 +312,16 @@ class BackupClubeTest(unittest.TestCase):
                             f'then echo {shlex.quote(CHAVE_FICTICIA)} >&2; exit 1; fi\nexec {rclone} "$@"\n')
         status = self.rodar()
         self.assertEqual(status['erros'], ['arquivos_chave_lista'])
+        self.assertTrue(status['config_enviado'])
         self.assertFalse(self.chave_arquivos.exists())
         (self.bin / 'rclone').unlink()
 
         self.assertEqual(self.rodar()['erros'], ['arquivos_aguardando_pacote'])
         self.registrar_pacote_com_chave()
         self.assertTrue(self.rodar()['ok'])
+        removido = f'arquivoscifrados:removidos/{r.dia(100)}/043000/roost-uploads/foto'
+        self.rclone('copyto', r.origem / 'roost-uploads/foto', removido)
+        (r.config / 'diario' / r.arquivo).write_bytes(b'pacote atualizado')
         secao = self.chave_arquivos.read_text()
         self.chave_arquivos.unlink()
         for nome, invalida in [('seção', secao.replace('[arquivoscifrados]', '[outro]')),
@@ -296,11 +336,15 @@ class BackupClubeTest(unittest.TestCase):
                 self.chave_arquivos.write_text(invalida)
                 (r.origem / 'roost-uploads/nova').write_bytes(b'outra foto')
                 status = self.rodar()
+                self.assertFalse(status['ok'])
                 self.assertEqual(status['erros'], ['arquivos_chave_invalida'])
-                self.assertEqual(status['buckets'], 0)
+                self.assertEqual((status['buckets'], status['apagados']), (0, 0))
+                self.assertTrue(status['config_enviado'])
+                self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'pacote atualizado')
                 self.assertTrue(self.chave_arquivos.read_text() == invalida)
         self.chave_arquivos.write_text(secao)
         self.assertEqual(self.rclone('lsf', 'arquivoscifrados:roost-uploads'), 'foto\n')
+        self.assertEqual(self.rclone('cat', removido), 'f')
         self.conferir_sigilo(r)
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
@@ -315,7 +359,7 @@ class BackupClubeTest(unittest.TestCase):
                 status = self.rodar()
                 self.assertEqual(status['erros'], ['arquivos_secao_duplicada'])
                 self.assertTrue(status['config_enviado'])
-                self.assertEqual(status['buckets'], 0)
+                self.assertEqual((status['buckets'], status['apagados']), (0, 0))
                 self.assertFalse((r.destino / 'arquivos-cifrados').exists())
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
@@ -366,6 +410,28 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(self.rclone('cat', 'arquivoscifrados:roost-uploads/foto'), 'f')
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_sha_divergente_bloqueia_as_duas_retencoes(self):
+        r = self.preparar_retencao()
+        self.assertTrue(self.rodar()['ok'])
+        diarios = [r.remoto / 'diario' / f'clube-config-{r.dia(n)}.tar.age' for n in range(100, 107)]
+        for diario in diarios:
+            diario.write_bytes(b'pacote velho')
+        removido = f'arquivoscifrados:removidos/{r.dia(100)}/043000/roost-uploads/foto'
+        self.rclone('copyto', r.origem / 'roost-uploads/foto', removido)
+        self.pacote_json(True, datetime.now(timezone.utc), r.dia(0), '0' * 64)
+
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['arquivos_aguardando_pacote'])
+        self.assertTrue(status['config_enviado'])
+        self.assertEqual((status['buckets'], status['apagados']), (0, 0))
+        self.assertTrue(all(p.exists() for p in diarios))
+        self.assertEqual(self.rclone('cat', removido), 'f')
+
+        self.registrar_pacote_com_chave()
+        self.assertEqual(self.rodar()['apagados'], 2)
+        self.assertFalse(diarios[-1].exists())
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
     def test_sentinela_bloqueia_chave_divergente_ou_conteudo_incorreto(self):
         r = self.preparar_retencao()
         bruto = r.destino / 'arquivos-cifrados'
@@ -385,12 +451,20 @@ class BackupClubeTest(unittest.TestCase):
         self.rclone('copyto', foto, f'arquivoscifrados:removidos/{r.dia(100)}/040000/roost-uploads/velha')
         foto.write_bytes(b'foto nova que nao deve ser enviada')
         artefato = self.artefato_remoto(r, f'front-{"b" * 16}.tar.gz.age')
+        pacote_remoto = r.remoto / 'diario' / r.arquivo
+        leia_me = r.remoto / 'LEIA-ME.txt'
+        pacote_original, leia_me_original = pacote_remoto.read_bytes(), leia_me.read_bytes()
+        (r.config / 'diario' / r.arquivo).write_bytes(b'nao deve substituir o pacote bom')
+        (self.data / 'chave/destinatario.txt').write_text('age1' + 'b' * 58 + '\n')
 
         def verificar_bloqueio():
             antes = {p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}
             status = self.rodar()
             self.assertEqual(status['erros'], ['arquivos_chave_divergente'])
+            self.assertFalse(status['config_enviado'])
             self.assertEqual((status['buckets'], status['apagados']), (0, 0))
+            self.assertEqual(pacote_remoto.read_bytes(), pacote_original)
+            self.assertEqual(leia_me.read_bytes(), leia_me_original)
             self.assertEqual({p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}, antes)
             self.assertTrue(artefato.is_file())
 
@@ -646,24 +720,20 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(vistos[recente], dia(0))
 
         # Mínimo de 7 segurando pacotes velhos: o corte dos artefatos recua até o 7º pacote.
-        for path in (r.remoto / 'diario').iterdir():
-            path.unlink()
-        (r.config / 'diario' / r.arquivo).unlink()
         velhos = [dia(n) for n in range(100, 107)]
         for d in velhos:
             (r.remoto / 'diario' / f'clube-config-{d}.tar.age').write_bytes(b'x')
-        (r.config / 'diario' / f'clube-config-{velhos[0]}.tar.age').write_bytes(b'x')
-        self.pacote_json(True, datetime.now(timezone.utc), velhos[0])
         usado = f'backend-{"c" * 16}.tar.gz.age'
         self.artefato_remoto(r, usado)
-        (self.data / 'artefatos-vistos.txt').write_text(f'{usado} {dia(104)}\n')
+        (self.data / 'artefatos-vistos.txt').write_text(f'{recente} {dia(0)}\n{usado} {dia(104)}\n')
         status = self.rodar()
-        self.assertEqual(len(list((r.remoto / 'diario').iterdir())), 7)
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(status['apagados'], 1)
+        self.assertEqual({p.name for p in (r.remoto / 'diario').iterdir()},
+                         {r.arquivo} | {f'clube-config-{d}.tar.age' for d in velhos[:6]})
         self.assertTrue((r.remoto / 'artefatos' / usado).exists())
 
         # Origem vazia com Drive cheio: não espelha, avisa e não move nada para removidos.
-        (r.config / 'diario' / r.arquivo).write_bytes(b'abc')
-        self.registrar_pacote_com_chave()
         (r.origem / 'roost-uploads/foto').unlink()
         status = self.rodar()
         self.assertIn('bucket_origem_vazia', status['erros'])
