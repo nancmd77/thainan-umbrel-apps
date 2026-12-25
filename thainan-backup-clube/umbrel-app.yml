@@ -10,8 +10,7 @@ description: >-
   Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
   do Postgres, papéis, configurações e segredos do clube, além dos artefatos do
   front, backend, pgdump15 e MinIO. Às 04:30, envia o pacote ao Google Drive e copia os
-  buckets do MinIO para Backup do clube/<bucket>, sem apagar objetos que sumiram
-  na origem. Na partida, os serviços rodam após um e dois minutos, respectivamente.
+  buckets do MinIO para Backup do clube/<bucket>. Na partida, os serviços rodam após um e dois minutos, respectivamente.
   Os pacotes ficam em Backup do clube/config. Retenção de 90 dias, sempre com
   os 7 pacotes mais recentes guardados: pacotes diários e dumps do bucket
   roost-backups saem pela data do nome; artefatos saem 90 dias depois de deixarem

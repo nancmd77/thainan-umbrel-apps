@@ -79,6 +79,13 @@ services:
               set -- copy --max-age "$$((reter_dias + 1))d"
             else
               # Arquivos dos membros: espelho. O que some na origem vai para removidos/<dia> e sai em 90 dias.
+              # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
+              origem_tem=$$(rclone_local lsf -R --files-only "minioclube:$$bucket" 2>/dev/null | head -n 1)
+              destino_tem=$$(rclone_local lsf -R --files-only "$$remote/$$bucket" 2>/dev/null | head -n 1)
+              if [ -z "$$origem_tem" ] && [ -n "$$destino_tem" ]; then
+                erro bucket_origem_vazia
+                continue
+              fi
               set -- sync --backup-dir "$$remote/removidos/$$dia/$$bucket"
             fi
             if ! rclone_local "$$@" "minioclube:$$bucket" "$$remote/$$bucket" \
@@ -98,12 +105,17 @@ services:
 
         # Apaga de vez (sem lixeira) os pacotes de uma pasta com data no nome anterior ao corte,
         # sempre deixando os $$reter_minimo mais recentes. $$1 pasta, $$2 filtro, $$3 regex com a data.
+        # Deixa em minimo_data a data do mais antigo entre os protegidos pelo mínimo.
         reter_pacotes() {
           rclone_local lsf "$$1" --files-only --max-depth 1 --include "/$$2" > "$$tmp/pacotes" 2>/dev/null || return 1
-          LC_ALL=C sed -nE "s/$$3/\\1 &/p" "$$tmp/pacotes" | LC_ALL=C sort -r -k2 > "$$tmp/datados" || return 1
-          restante=$$reter_minimo
+          LC_ALL=C sed -nE "s/$$3/\\1 &/p" "$$tmp/pacotes" > "$$tmp/datas" &&
+            LC_ALL=C sort -r -u -k2 "$$tmp/datas" > "$$tmp/datados" || return 1
+          restante=$$reter_minimo minimo_data=''
           while read -r data_pacote nome_pacote; do
-            if [ "$$restante" -gt 0 ]; then restante=$$((restante - 1)); continue; fi
+            if [ "$$restante" -gt 0 ]; then
+              restante=$$((restante - 1)) minimo_data=$$data_pacote
+              continue
+            fi
             [ "$$(printf '%s' "$$data_pacote" | tr -d -)" -lt "$$corte_n" ] || continue
             rclone_local deletefile "$$1/$$nome_pacote" --drive-use-trash=false >/dev/null 2>&1 || return 1
             apagados=$$((apagados + 1))
@@ -161,8 +173,20 @@ services:
         }
 
         reter_config() {
-          reter_pacotes "$$remote/config/diario" 'clube-config-????-??-??.tar.age' \
-            '^clube-config-([0-9]{4}-[0-9]{2}-[0-9]{2})\.tar\.age$$' || erro retencao_diario
+          if ! reter_pacotes "$$remote/config/diario" 'clube-config-????-??-??.tar.age' \
+               '^clube-config-([0-9]{4}-[0-9]{2}-[0-9]{2})\.tar\.age$$'; then
+            erro retencao_diario
+            return
+          fi
+          # Os artefatos usados pelos pacotes guardados ficam: se o mínimo de 7 segura pacotes
+          # mais velhos que o corte, o corte dos artefatos recua até o mais antigo deles.
+          corte_art=$$corte
+          if [ -n "$$minimo_data" ] &&
+             [ "$$(printf '%s' "$$minimo_data" | tr -d -)" -lt "$$corte_n" ]; then
+            corte_art=$$minimo_data
+          fi
+          dias_art=$$(( ($$(date +%s) - $$(date -d "$$corte_art" +%s)) / 86400 + 1 ))
+          [ "$$dias_art" -gt "$$reter_dias" ] || { erro retencao_lista; return; }
           # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
           [ "$$pacote_ok" = true ] || return 0
           if ! cp /data/artefatos-atuais.txt "$$tmp/atuais" 2>/dev/null; then erro retencao_lista; return; fi
@@ -175,16 +199,30 @@ services:
             fi
             printf '%s\n' "- /$$atual" >> "$$tmp/filtros" || { erro retencao_lista; return; }
           done
-          # Um pacote dos últimos 90 dias pode usar um artefato que já não é o atual:
-          # guarde a última data em que cada artefato foi o atual e proteja os vistos depois do corte.
-          if ! { [ ! -f /data/artefatos-vistos.txt ] || cat /data/artefatos-vistos.txt; } |
-               LC_ALL=C awk -v hoje="$$dia" -v corte="$$corte" -v atuais="$$tmp/atuais" '
+          # O anterior que o servidor ainda guarda também fica (senão a cópia o reenvia toda noite).
+          for local in /data/saida/config/artefatos/*.tar.gz.age; do
+            [ -f "$$local" ] || continue
+            printf '%s\n' "- /$${local##*/}" >> "$$tmp/filtros" || { erro retencao_lista; return; }
+          done
+          # Um pacote guardado pode usar um artefato que já não é o atual: guarde a última data
+          # em que cada artefato foi o atual e proteja os vistos depois do corte. Sem histórico
+          # (primeira rodada ou dados zerados), tudo o que já está no Drive conta como visto hoje.
+          if [ -f /data/artefatos-vistos.txt ]; then
+            cp /data/artefatos-vistos.txt "$$tmp/antes" || { erro retencao_lista; return; }
+          elif ! rclone_local lsf "$$remote/config/artefatos" --files-only --max-depth 1 > "$$tmp/no-drive" 2>/dev/null ||
+               ! LC_ALL=C awk -v hoje="$$dia" '{ print $$0, hoje }' "$$tmp/no-drive" > "$$tmp/antes"; then
+            erro retencao_lista
+            return
+          fi
+          if ! LC_ALL=C awk -v hoje="$$dia" -v corte="$$corte_art" -v atuais="$$tmp/atuais" '
                  BEGIN { while ((getline n < atuais) > 0) visto[n] = hoje }
                  $$1 ~ /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ && $$2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$$/ {
                    if (!($$1 in visto) || visto[$$1] < $$2) visto[$$1] = $$2
                  }
                  END { for (n in visto) if (visto[n] >= corte) print n, visto[n] }
-               ' | LC_ALL=C sort > "$$tmp/vistos" ||
+               ' "$$tmp/antes" > "$$tmp/novos" ||
+             ! LC_ALL=C sort "$$tmp/novos" > "$$tmp/vistos" ||
+             ! [ -s "$$tmp/vistos" ] ||
              ! cp "$$tmp/vistos" /data/artefatos-vistos.txt.tmp ||
              ! mv -f /data/artefatos-vistos.txt.tmp /data/artefatos-vistos.txt; then
             erro retencao_lista
@@ -197,7 +235,7 @@ services:
             printf '%s\n' "+ /$$nome-{{[0-9a-f]{16}}}.tar.gz.age" >> "$$tmp/filtros" || { erro retencao_lista; return; }
           done
           printf '%s\n' '- **' >> "$$tmp/filtros" &&
-            rclone_local delete "$$remote/config/artefatos" --min-age "$$((reter_dias + 1))d" --max-depth 1 \
+            rclone_local delete "$$remote/config/artefatos" --min-age "$${dias_art}d" --max-depth 1 \
               --drive-use-trash=false --filter-from "$$tmp/filtros" -v --use-json-log >/dev/null 2>"$$tmp/apagou.log" ||
             erro retencao_artefatos
           apagados=$$((apagados + $$(grep -c '"msg":"Deleted"' "$$tmp/apagou.log" 2>/dev/null || :)))
