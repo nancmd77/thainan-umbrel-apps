@@ -4,16 +4,19 @@ name: Backup do clube
 tagline: Backup diário do clube para recuperação em outro servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
 category: developer
-version: "0.2.1"
+version: "0.2.2"
 port: 0
 description: >-
   Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
   do Postgres, papéis, configurações e segredos do clube, além dos artefatos do
   front, backend, pgdump15 e MinIO. Às 04:30, envia o pacote ao Google Drive e copia os
-  buckets do MinIO para Backup do clube/<bucket>, sem apagar objetos que sumiram
-  na origem. Na partida, os serviços rodam após um e dois minutos, respectivamente.
-  Os pacotes ficam em Backup do clube/config, com retenção de 30 dias para os
-  diários e de 60 dias para artefatos que o último pacote não usa.
+  buckets do MinIO para Backup do clube/<bucket>. Na partida, os serviços rodam após um e dois minutos, respectivamente.
+  Os pacotes ficam em Backup do clube/config. Retenção de 90 dias, sempre com
+  os 7 pacotes mais recentes guardados: pacotes diários e dumps do bucket
+  roost-backups saem pela data do nome; artefatos saem 90 dias depois de deixarem
+  de ser o atual. Os demais buckets são espelhados: o que some na origem vai para
+  Backup do clube/removidos/<dia> e sai depois de 90 dias. As exclusões da
+  retenção são definitivas, sem passar pela lixeira do Drive.
 
   Copie a chave privada data/chave/clube-backup.agekey para um local seguro fora
   do servidor. Ela nunca vai para o Drive e é indispensável para restaurar o clube.
@@ -35,7 +38,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: Aceita chave pública pós-quântica do age 1.4 no LEIA-ME e no status.
+releaseNotes: Retenção de 90 dias no Drive, sem lixeira, sempre com os 7 pacotes mais recentes; espelho dos arquivos com removidos por 90 dias.
 dependencies:
   - thainan-clube-teste
 path: ""
