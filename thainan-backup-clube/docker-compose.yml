@@ -18,6 +18,9 @@ services:
         umask 077
 
         remote='backupclube:Backup do clube'
+        # Retenção: apaga de vez o que tem mais de 90 dias, mas sempre guarda os 7 pacotes mais recentes.
+        reter_dias=90 reter_minimo=7
+        bucket_dumps=roost-backups
 
         rclone_local() {
           # O Drive pode renovar o token; só a cópia temporária é gravável.
@@ -69,17 +72,58 @@ services:
             [ -n "$$bucket" ] || continue
             buckets=$$((buckets + 1))
             case $$bucket in
-              config|status.json) erro bucket_nome_reservado; continue ;;
+              config|status.json|removidos) erro bucket_nome_reservado; continue ;;
             esac
-            if ! rclone_local copy "minioclube:$$bucket" "$$remote/$$bucket" \
+            if [ "$$bucket" = "$$bucket_dumps" ]; then
+              # Dumps diários: cópia simples; não reenvia o que já passou da retenção.
+              set -- copy --max-age "$$((reter_dias + 1))d"
+            else
+              # Arquivos dos membros: espelho. O que some na origem vai para removidos/<dia> e sai em 90 dias.
+              set -- sync --backup-dir "$$remote/removidos/$$dia/$$bucket"
+            fi
+            if ! rclone_local "$$@" "minioclube:$$bucket" "$$remote/$$bucket" \
                  --fast-list --transfers 4 --use-json-log --stats-one-line \
                  --stats 24h --stats-log-level NOTICE > "$$tmp/copia.log" 2>&1; then
               erro bucket_copia
+            elif [ "$$bucket" = "$$bucket_dumps" ]; then
+              reter_pacotes "$$remote/$$bucket/backups" 'backup-????-??-??T*.sql.gz' \
+                '^backup-([0-9]{4}-[0-9]{2}-[0-9]{2})T[0-9A-Za-z-]+\.sql\.gz$$' || erro retencao_dumps
             fi
             enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$tmp/copia.log" | tail -n 1)
             if [ -n "$$enviados" ]; then bytes=$$((bytes + enviados)); else erro bucket_bytes; fi
             rm -f "$$tmp/copia.log"
           done < "$$tmp/buckets"
+          reter_removidos || erro retencao_removidos
+        }
+
+        # Apaga de vez (sem lixeira) os pacotes de uma pasta com data no nome anterior ao corte,
+        # sempre deixando os $$reter_minimo mais recentes. $$1 pasta, $$2 filtro, $$3 regex com a data.
+        reter_pacotes() {
+          rclone_local lsf "$$1" --files-only --max-depth 1 --include "/$$2" > "$$tmp/pacotes" 2>/dev/null || return 1
+          LC_ALL=C sed -nE "s/$$3/\\1 &/p" "$$tmp/pacotes" | LC_ALL=C sort -r -k2 > "$$tmp/datados" || return 1
+          restante=$$reter_minimo
+          while read -r data_pacote nome_pacote; do
+            if [ "$$restante" -gt 0 ]; then restante=$$((restante - 1)); continue; fi
+            [ "$$(printf '%s' "$$data_pacote" | tr -d -)" -lt "$$corte_n" ] || continue
+            rclone_local deletefile "$$1/$$nome_pacote" --drive-use-trash=false >/dev/null 2>&1 || return 1
+            apagados=$$((apagados + 1))
+          done < "$$tmp/datados"
+        }
+
+        reter_removidos() {
+          if ! rclone_local lsf "$$remote/removidos" --dirs-only --max-depth 1 > "$$tmp/removidos" 2>/dev/null; then
+            # A pasta só existe depois que algo some na origem.
+            rclone_local lsf "$$remote" --dirs-only --max-depth 1 --include '/removidos/' > "$$tmp/raiz" 2>/dev/null || return 1
+            [ -s "$$tmp/raiz" ] && return 1
+            return 0
+          fi
+          while IFS= read -r pasta; do
+            data_pasta=$${pasta%/}
+            printf '%s\n' "$$data_pasta" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || continue
+            [ "$$(printf '%s' "$$data_pasta" | tr -d -)" -lt "$$corte_n" ] || continue
+            rclone_local purge "$$remote/removidos/$$data_pasta" --drive-use-trash=false >/dev/null 2>&1 || return 1
+            apagados=$$((apagados + 1))
+          done < "$$tmp/removidos"
         }
 
         copiar_config() {
@@ -117,8 +161,8 @@ services:
         }
 
         reter_config() {
-          rclone_local delete "$$remote/config/diario" --min-age 31d --max-depth 1 \
-            --include '/clube-config-????-??-??.tar.age' >/dev/null 2>&1 || erro retencao_diario
+          reter_pacotes "$$remote/config/diario" 'clube-config-????-??-??.tar.age' \
+            '^clube-config-([0-9]{4}-[0-9]{2}-[0-9]{2})\.tar\.age$$' || erro retencao_diario
           # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
           [ "$$pacote_ok" = true ] || return 0
           if ! cp /data/artefatos-atuais.txt "$$tmp/atuais" 2>/dev/null; then erro retencao_lista; return; fi
@@ -129,18 +173,44 @@ services:
               erro retencao_lista
               return
             fi
-            printf '%s\n' "- /$$atual" "+ /$$nome-{{[0-9a-f]{16}}}.tar.gz.age" >> "$$tmp/filtros" || { erro retencao_lista; return; }
+            printf '%s\n' "- /$$atual" >> "$$tmp/filtros" || { erro retencao_lista; return; }
+          done
+          # Um pacote dos últimos 90 dias pode usar um artefato que já não é o atual:
+          # guarde a última data em que cada artefato foi o atual e proteja os vistos depois do corte.
+          if ! { [ ! -f /data/artefatos-vistos.txt ] || cat /data/artefatos-vistos.txt; } |
+               LC_ALL=C awk -v hoje="$$dia" -v corte="$$corte" -v atuais="$$tmp/atuais" '
+                 BEGIN { while ((getline n < atuais) > 0) visto[n] = hoje }
+                 $$1 ~ /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ && $$2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$$/ {
+                   if (!($$1 in visto) || visto[$$1] < $$2) visto[$$1] = $$2
+                 }
+                 END { for (n in visto) if (visto[n] >= corte) print n, visto[n] }
+               ' | LC_ALL=C sort > "$$tmp/vistos" ||
+             ! cp "$$tmp/vistos" /data/artefatos-vistos.txt.tmp ||
+             ! mv -f /data/artefatos-vistos.txt.tmp /data/artefatos-vistos.txt; then
+            erro retencao_lista
+            return
+          fi
+          while read -r nome_visto data_visto; do
+            printf '%s\n' "- /$$nome_visto" >> "$$tmp/filtros" || { erro retencao_lista; return; }
+          done < "$$tmp/vistos"
+          for nome in front backend pgdump15 minio; do
+            printf '%s\n' "+ /$$nome-{{[0-9a-f]{16}}}.tar.gz.age" >> "$$tmp/filtros" || { erro retencao_lista; return; }
           done
           printf '%s\n' '- **' >> "$$tmp/filtros" &&
-            rclone_local delete "$$remote/config/artefatos" --min-age 60d --max-depth 1 \
-              --filter-from "$$tmp/filtros" >/dev/null 2>&1 || erro retencao_artefatos
+            rclone_local delete "$$remote/config/artefatos" --min-age "$$((reter_dias + 1))d" --max-depth 1 \
+              --drive-use-trash=false --filter-from "$$tmp/filtros" -v --use-json-log >/dev/null 2>"$$tmp/apagou.log" ||
+            erro retencao_artefatos
+          apagados=$$((apagados + $$(grep -c '"msg":"Deleted"' "$$tmp/apagou.log" 2>/dev/null || :)))
         }
 
         rodada() (
           inicio=$$(date '+%FT%T%z')
           exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
-          erros='' buckets=0 bytes=0 config_enviado=false tmp=''
+          erros='' buckets=0 bytes=0 config_enviado=false tmp='' apagados=0
+          dia=$${inicio%%T*}
+          corte=$$(date -d "@$$(($$(date +%s) - reter_dias * 86400))" +%F)
+          corte_n=$$(printf '%s' "$$corte" | tr -d -)
           trap '[ -z "$$tmp" ] || rm -rf "$$tmp"' EXIT
           trap 'exit 1' HUP INT TERM
           find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} + || erro logs_retencao
@@ -159,8 +229,8 @@ services:
           fim=$$(date '+%FT%T%z')
           ok=false
           if [ -z "$$erros" ]; then ok=true; fi
-          if printf '{"inicio":"%s","fim":"%s","ok":%s,"buckets":%s,"bytes":%s,"pacote":{"ok":%s,"data":"%s","arquivo":"%s"},"config_enviado":%s,"erros":[%s]}\n' \
-            "$$inicio" "$$fim" "$$ok" "$$buckets" "$$bytes" "$$pacote_ok" "$$pacote_data" "$$pacote_arquivo" "$$config_enviado" "$$erros" \
+          if printf '{"inicio":"%s","fim":"%s","ok":%s,"buckets":%s,"bytes":%s,"pacote":{"ok":%s,"data":"%s","arquivo":"%s"},"config_enviado":%s,"apagados":%s,"erros":[%s]}\n' \
+            "$$inicio" "$$fim" "$$ok" "$$buckets" "$$bytes" "$$pacote_ok" "$$pacote_data" "$$pacote_arquivo" "$$config_enviado" "$$apagados" "$$erros" \
             > /data/ultimo.json.tmp && mv -f /data/ultimo.json.tmp /data/ultimo.json; then
             if [ -z "$$tmp" ] || [ ! -s "$$tmp/rclone.conf" ] ||
                ! rclone_local copyto /data/ultimo.json "$$remote/status.json" --ignore-times >/dev/null 2>&1; then
@@ -169,7 +239,7 @@ services:
           else
             printf 'Falha ao gravar ultimo.json.\n'
           fi
-          printf 'Fim: %s (ok=%s, buckets=%s, bytes=%s)\n' "$$fim" "$$ok" "$$buckets" "$$bytes"
+          printf 'Fim: %s (ok=%s, buckets=%s, bytes=%s, apagados=%s)\n' "$$fim" "$$ok" "$$buckets" "$$bytes" "$$apagados"
         )
 
         partida=$$(date +%s)

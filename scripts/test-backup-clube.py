@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -123,7 +124,7 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(self.shell('backup', script).splitlines(), ['esperou', 'false:pacote_falhou'])
 
     def test_compose_e_sigilo(self):
-        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.2.1')
+        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.2.2')
         for nome, script in SCRIPTS.items():
             with self.subTest(nome=nome):
                 subprocess.run(['/bin/sh', '-n'], input=script, text=True, check=True)
@@ -170,11 +171,13 @@ class BackupClubeTest(unittest.TestCase):
         remoto = destino / 'config'
         (remoto / 'diario').mkdir(parents=True)
         (remoto / 'artefatos').mkdir()
-        apagar = [remoto / 'diario/clube-config-2000-01-01.tar.age', remoto / 'artefatos/minio-0123456789abcdef.tar.gz.age']
-        manter = [remoto / 'diario/nao-e-pacote.tar.age', remoto / 'artefatos/front-outra-coisa.tar.gz.age']
+        apagar = [remoto / 'artefatos/minio-0123456789abcdef.tar.gz.age']
+        # Pacote antigo fica: com menos de 7 pacotes no Drive, nada sai pela idade.
+        manter = [remoto / 'diario/nao-e-pacote.tar.age', remoto / 'artefatos/front-outra-coisa.tar.gz.age',
+                  remoto / 'diario/clube-config-2000-01-01.tar.age']
         for path in apagar + manter:
             path.touch()
-            datar(path, 70)
+            datar(path, 200)
         self.pacote_json(True, datetime.now(timezone.utc))
 
         def rodada():
@@ -197,7 +200,10 @@ class BackupClubeTest(unittest.TestCase):
         self.assertTrue(all(path.exists() for path in manter))
         self.assertFalse(any(path.exists() for path in apagar))
         self.assertEqual((destino / 'backups/dump').read_bytes(), b'12345')
-        self.assertEqual(sobra.read_text(), 'manter')
+        # Espelho: o que só existia no Drive vai para removidos/<dia>/<bucket>, não some na hora.
+        self.assertFalse(sobra.exists())
+        hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y-%m-%d')
+        self.assertEqual((destino / 'removidos' / hoje / 'arquivos/so-no-drive').read_text(), 'manter')
         self.assertFalse(antigo.exists())
         self.assertEqual(rodada()['bytes'], 0)
         self.assertEqual(conf.stat().st_mode & 0o777, 0o400)
@@ -245,6 +251,92 @@ class BackupClubeTest(unittest.TestCase):
         status = rodada()
         self.assertFalse(status['config_enviado'])
         self.assertIn('pacote_arquivo_ausente', status['erros'])
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
+    def test_retencao_90_dias_minimo_7(self):
+        fuso = ZoneInfo('America/Sao_Paulo')
+        hoje = datetime.now(fuso).date()
+        def dia(atras):
+            return (hoje - timedelta(days=atras)).isoformat()
+        corte = dia(90)
+        origem = self.root / 'origem'
+        drive = self.root / 'drive'
+        destino = drive / 'Backup do clube'
+        dumps_origem = origem / 'roost-backups/backups'
+        dumps_origem.mkdir(parents=True)
+        (dumps_origem / f'backup-{dia(0)}T06-30-00-000Z.sql.gz').write_bytes(b'novo')
+        velho = dumps_origem / f'backup-{dia(120)}T06-30-00-000Z.sql.gz'
+        velho.write_bytes(b'velho')
+        datar(velho, 120)
+        (origem / 'roost-uploads').mkdir(parents=True)
+        (origem / 'roost-uploads/foto').write_bytes(b'f')
+        conf = self.data / 'rclone.conf'
+        conf.write_text(f'[minioclube]\ntype = alias\nremote = {origem}\n'
+                        f'[backupclube]\ntype = alias\nremote = {drive}\n')
+        (self.data / 'chave').mkdir()
+        (self.data / 'chave/destinatario.txt').write_text(PUBLICA + '\n')
+        config = self.data / 'saida/config'
+        (config / 'diario').mkdir(parents=True)
+        (config / 'artefatos').mkdir()
+        arquivo = f'clube-config-{DIA}.tar.age'
+        (config / 'diario' / arquivo).write_bytes(b'abc')
+        atuais = [f'{nome}-{"a" * 16}.tar.gz.age' for nome in COMPONENTES]
+        (self.data / 'artefatos-atuais.txt').write_text('\n'.join(atuais) + '\n')
+        for nome in atuais:
+            (config / 'artefatos' / nome).write_text(nome)
+        remoto = destino / 'config'
+        (remoto / 'diario').mkdir(parents=True)
+        (remoto / 'artefatos').mkdir()
+        # Diário: 9 pacotes, vários com mais de 90 dias.
+        diarios = {arquivo} | {f'clube-config-{dia(n)}.tar.age' for n in (2, 3, 100, 101, 102, 103, 104, 200)}
+        for nome in diarios - {arquivo}:
+            (remoto / 'diario' / nome).write_bytes(b'x')
+        (remoto / 'diario/nao-e-pacote.tar.age').write_bytes(b'x')
+        ordenados = sorted(diarios, reverse=True)
+        esperados = {n for i, n in enumerate(ordenados) if i < 7 or n[13:23] >= corte}
+        # Dumps no Drive: 5 antigos + o novo = 6 (< 7), nada sai mesmo com 95 e 96 dias.
+        dumps = destino / 'roost-backups/backups'
+        dumps.mkdir(parents=True)
+        for n in (1, 2, 3, 95, 96):
+            (dumps / f'backup-{dia(n)}T06-30-00-000Z.sql.gz').write_bytes(b'd')
+        # Artefatos antigos fora do pacote atual: um visto há 30 dias fica, outro visto há 120 sai.
+        recente, antigo = f'front-{"b" * 16}.tar.gz.age', f'backend-{"c" * 16}.tar.gz.age'
+        sem_historico = f'minio-{"d" * 16}.tar.gz.age'
+        for nome in (recente, antigo, sem_historico):
+            path = remoto / 'artefatos' / nome
+            path.write_text(nome)
+            datar(path, 200)
+        (self.data / 'artefatos-vistos.txt').write_text(f'{recente} {dia(30)}\n{antigo} {dia(120)}\n')
+        # Removidos: pasta de 100 dias sai, a de 10 fica.
+        for n in (100, 10):
+            pasta = destino / 'removidos' / dia(n) / 'roost-uploads'
+            pasta.mkdir(parents=True)
+            (pasta / 'x').write_text('x')
+        status_json = destino / 'status.json'
+        status_json.write_text('{}')
+        self.pacote_json(True, datetime.now(timezone.utc))
+
+        self.shell('backup', self.script('backup') + '\nrodada teste')
+        status = json.loads((self.data / 'ultimo.json').read_text())
+        self.assertTrue(status['ok'], status)
+        self.assertEqual({p.name for p in (remoto / 'diario').iterdir()}, esperados | {'nao-e-pacote.tar.age'})
+        self.assertIn(arquivo, esperados)
+        self.assertEqual(len(esperados), 7)
+        self.assertEqual(len(list(dumps.iterdir())), 6)
+        self.assertFalse((dumps / velho.name).exists())
+        self.assertEqual({p.name for p in (remoto / 'artefatos').iterdir()}, set(atuais) | {recente})
+        self.assertFalse((destino / 'removidos' / dia(100)).exists())
+        self.assertTrue((destino / 'removidos' / dia(10) / 'roost-uploads/x').exists())
+        self.assertEqual(status['apagados'], (len(diarios) - 7) + 2 + 1)
+        vistos = dict(l.split() for l in (self.data / 'artefatos-vistos.txt').read_text().splitlines())
+        self.assertEqual(vistos, {**{n: datetime.now(fuso).strftime('%Y-%m-%d') for n in atuais}, recente: dia(30)})
+        self.assertEqual(json.loads(status_json.read_text())['ok'], True)
+
+        # Sem lixeira do Drive: o rclone recebe --drive-use-trash=false em toda exclusão.
+        script = SCRIPTS['backup']
+        for comando in ('deletefile', 'purge', 'delete "$remote/config/artefatos"'):
+            trecho = script.split(comando, 1)[1].split('>/dev/null', 1)[0]
+            self.assertIn('--drive-use-trash=false', trecho, comando)
 
     def test_pacote_tar_manifesto_rotacao_cache_e_limpeza(self):
         clube_data = self.clube / 'data'
