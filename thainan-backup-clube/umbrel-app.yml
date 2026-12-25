@@ -13,8 +13,13 @@ description: >-
   e os artefatos para Backup do clube/config no Google Drive. Os dumps do bucket
   roost-backups não são mais enviados. As fotos e os arquivos dos membros são
   espelhados em Backup do clube/arquivos-cifrados, com conteúdo e nomes cifrados
-  por rclone crypt, só depois que o pacote do dia com a chave é enviado ao Drive.
-  Na partida, os serviços rodam após um e dois minutos, respectivamente.
+  por rclone crypt, só depois que o pacote do dia com a mesma chave do espelho é
+  enviado ao Drive. Na partida, os serviços rodam após um e dois minutos, respectivamente.
+
+  O app não mantém mais as pastas em claro da versão 0.2.2 (roost-backups,
+  roost-uploads e removidos na raiz de Backup do clube). Remova essas pastas à mão
+  depois de um espelho cifrado com ok=true no status.json e de um teste de
+  restauração bem-sucedido.
 
   No Drive, os pacotes diários ficam por 90 dias, sempre com os 7 mais recentes
   guardados. Os artefatos necessários para restaurar esses pacotes também ficam.
@@ -46,7 +51,10 @@ releaseNotes: >-
   Os dumps de roost-backups não vão mais ao Drive: o pacote diário cifrado com
   age já contém o banco inteiro. As fotos e seus nomes são cifrados com rclone
   crypt em Backup do clube/arquivos-cifrados. Copie data/chave/arquivos-crypt.conf
-  para fora do servidor junto com a chave privada age.
+  para fora do servidor junto com a chave privada age. O app não mantém mais
+  as pastas em claro da versão 0.2.2 (roost-backups, roost-uploads e removidos
+  na raiz de Backup do clube). Remova essas pastas à mão depois de um espelho
+  cifrado com ok=true no status.json e de um teste de restauração bem-sucedido.
 dependencies:
   - thainan-clube-teste
 path: ""

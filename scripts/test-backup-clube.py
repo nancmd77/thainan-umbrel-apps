@@ -249,7 +249,10 @@ class BackupClubeTest(unittest.TestCase):
                        'age -d -i clube-backup.agekey clube-config-AAAA-MM-DD.tar.age | tar -x',
                        'age -d -i clube-backup.agekey front-XXXX.tar.gz.age | tar -xz',
                        'rclone copy arquivoscifrados:roost-uploads ./clube-in/roost-uploads',
-                       'mkdir -p ./clube-in/roost-backups', 'docs/RESTAURAR-CLUBE.md'):
+                       'mkdir -p ./clube-in/roost-backups', 'docs/RESTAURAR-CLUBE.md',
+                       'as fotos novas daquele dia esperam o próximo pacote',
+                       'roost-backups, roost-uploads e removidos na raiz de Backup do clube',
+                       'depois de um espelho cifrado com ok=true no status.json e de um teste de restauração'):
             self.assertIn(trecho, leia_me.read_text())
         self.conferir_sigilo(r)
         for tamanho in (1000, 1957, 4000):
@@ -340,7 +343,7 @@ class BackupClubeTest(unittest.TestCase):
                 self.assertEqual(status['erros'], ['arquivos_chave_invalida'])
                 self.assertEqual((status['buckets'], status['apagados']), (0, 0))
                 self.assertTrue(status['config_enviado'])
-                self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'pacote atualizado')
+                self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'abc')
                 self.assertTrue(self.chave_arquivos.read_text() == invalida)
         self.chave_arquivos.write_text(secao)
         self.assertEqual(self.rclone('lsf', 'arquivoscifrados:roost-uploads'), 'foto\n')
@@ -451,20 +454,32 @@ class BackupClubeTest(unittest.TestCase):
         self.rclone('copyto', foto, f'arquivoscifrados:removidos/{r.dia(100)}/040000/roost-uploads/velha')
         foto.write_bytes(b'foto nova que nao deve ser enviada')
         artefato = self.artefato_remoto(r, f'front-{"b" * 16}.tar.gz.age')
-        pacote_remoto = r.remoto / 'diario' / r.arquivo
         leia_me = r.remoto / 'LEIA-ME.txt'
-        pacote_original, leia_me_original = pacote_remoto.read_bytes(), leia_me.read_bytes()
+        artefato_atual = r.remoto / 'artefatos' / r.atuais[0]
+        artefato_original = artefato_atual.read_bytes()
+        (r.config / 'artefatos' / artefato_atual.name).write_bytes(b'nao deve substituir o artefato bom')
+        for n in range(100, 107):
+            (r.remoto / 'diario' / f'clube-config-{r.dia(n)}.tar.age').write_bytes(b'pacote velho')
         (r.config / 'diario' / r.arquivo).write_bytes(b'nao deve substituir o pacote bom')
-        (self.data / 'chave/destinatario.txt').write_text('age1' + 'b' * 58 + '\n')
+        publico_novo = 'age1' + 'b' * 58
+        (self.data / 'chave/destinatario.txt').write_text(publico_novo + '\n')
 
         def verificar_bloqueio():
+            self.hoje += timedelta(days=1)
+            self.registrar_pacote_com_chave()
+            novo_pacote = f'clube-config-{r.dia(0)}.tar.age'
+            (r.config / 'diario' / novo_pacote).write_bytes(b'pacote de dia novo')
+            diarios_antes = {p.name: p.read_bytes() for p in (r.remoto / 'diario').iterdir()}
             antes = {p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}
-            status = self.rodar()
+            status = self.rodar(hora='04:30:00')
+            self.assertFalse(status['ok'])
             self.assertEqual(status['erros'], ['arquivos_chave_divergente'])
-            self.assertFalse(status['config_enviado'])
+            self.assertTrue(status['config_enviado'])
             self.assertEqual((status['buckets'], status['apagados']), (0, 0))
-            self.assertEqual(pacote_remoto.read_bytes(), pacote_original)
-            self.assertEqual(leia_me.read_bytes(), leia_me_original)
+            self.assertEqual({p.name: p.read_bytes() for p in (r.remoto / 'diario').iterdir()},
+                             {**diarios_antes, novo_pacote: b'pacote de dia novo'})
+            self.assertEqual(artefato_atual.read_bytes(), artefato_original)
+            self.assertEqual(leia_me.read_text().splitlines()[-1], f'Chave pública: {publico_novo}')
             self.assertEqual({p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}, antes)
             self.assertTrue(artefato.is_file())
 
@@ -472,10 +487,14 @@ class BackupClubeTest(unittest.TestCase):
         self.chave_arquivos.rename(original)
         self.gerar_chave_arquivos()
         self.assertNotEqual(sha(original), sha(self.chave_arquivos))
-        self.registrar_pacote_com_chave()  # SHA correto do pacote não prova que é a mesma chave do remoto.
-        verificar_bloqueio()
+        verificar_bloqueio()  # SHA correto do pacote não prova que é a mesma chave do remoto.
         original.replace(self.chave_arquivos)
-        self.registrar_pacote_com_chave()
+        self.stub('rclone', f'''
+            if [ "$3" = cat ] && [ "$4" = {sentinela} ]; then exit 1; fi
+            exec {rclone} "$@"
+        ''')
+        verificar_bloqueio()  # Falha de leitura com a chave e a sentinela intactas.
+        (self.bin / 'rclone').unlink()
         invalida = self.root / 'sentinela-invalida'
         invalida.write_text(esperado + '\n')
         self.rclone('copyto', invalida, sentinela, '--ignore-times')

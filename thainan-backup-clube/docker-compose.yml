@@ -238,7 +238,8 @@ services:
             erro pacote_arquivo_ausente
             return
           fi
-          if ! rclone_local copy /data/saida/config "$$remote/config" --checksum \
+          if [ "$$arquivos_preparados" = false ]; then set -- --ignore-existing; fi
+          if ! rclone_local copy /data/saida/config "$$remote/config" --checksum "$$@" \
                --include '/diario/clube-config-????-??-??.tar.age' \
                --include '/artefatos/*.tar.gz.age' >/dev/null 2>&1; then
             erro config_copia
@@ -261,7 +262,10 @@ services:
             'config/artefatos: artefatos do front, backend, pgdump15 e MinIO cifrados com age.' \
             'arquivos-cifrados: fotos e arquivos dos membros cifrados com rclone crypt, inclusive os nomes.' \
             'Dentro de arquivos-cifrados, removidos/<dia>/<HHMMSS> guarda os arquivos que saíram do espelho em cada rodada.' \
+            'O espelho das fotos exige o pacote do dia enviado com a mesma chave do espelho; se o pacote falhar, as fotos novas daquele dia esperam o próximo pacote.' \
             'status.json: resultado da última rodada.' \
+            '' \
+            'O app não mantém mais as pastas em claro da versão 0.2.2 (roost-backups, roost-uploads e removidos na raiz de Backup do clube). Remova essas pastas à mão depois de um espelho cifrado com ok=true no status.json e de um teste de restauração bem-sucedido.' \
             '' \
             'O Drive guarda 90 dias de pacotes diários e sempre mantém no mínimo os 7 mais recentes.' \
             'Os artefatos necessários para os pacotes guardados ficam, e os arquivos em removidos saem após 90 dias.' \
@@ -377,29 +381,30 @@ services:
             erro rclone_config
           else
             arquivos_preparados=true
-            preparar_arquivos 2>/dev/null || arquivos_preparados=false
-            if [ "$$arquivos_preparados" = true ] && ! conferir_sentinela verificar 2>/dev/null; then
+            if ! preparar_arquivos 2>/dev/null; then
+              arquivos_preparados=false
+            elif ! conferir_sentinela verificar 2>/dev/null; then
               erro arquivos_chave_divergente
-            else
-              # A publicação local pode substituir o .age do mesmo dia: leia seu estado sob o mesmo lock da cópia.
-              {
-                if flock -s 4; then
-                  ler_pacote
-                  copiar_config
-                else
-                  erro config_copia
-                fi
-              } 4>>/data/.pacote.lock || erro config_copia
-              if [ "$$arquivos_preparados" = true ]; then
-                if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
-                   [ "$$pacote_fim" -lt "$$fim_minimo_pacote" ] || [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
-                  erro arquivos_aguardando_pacote
-                elif [ ! -s "$$tmp/cifrados" ] && ! conferir_sentinela criar 2>/dev/null; then
-                  erro arquivos_chave_divergente
-                else
-                  copiar_buckets
-                  reter_config
-                fi
+              arquivos_preparados=false
+            fi
+            # A publicação local pode substituir o .age do mesmo dia: leia seu estado sob o mesmo lock da cópia.
+            {
+              if flock -s 4; then
+                ler_pacote
+                copiar_config
+              else
+                erro config_copia
+              fi
+            } 4>>/data/.pacote.lock || erro config_copia
+            if [ "$$arquivos_preparados" = true ]; then
+              if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
+                 [ "$$pacote_fim" -lt "$$fim_minimo_pacote" ] || [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
+                erro arquivos_aguardando_pacote
+              elif [ ! -s "$$tmp/cifrados" ] && ! conferir_sentinela criar 2>/dev/null; then
+                erro arquivos_chave_divergente
+              else
+                copiar_buckets
+                reter_config
               fi
             fi
           fi
