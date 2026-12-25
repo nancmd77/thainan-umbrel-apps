@@ -35,14 +35,24 @@ log "build $(build_atual)"
 CFG="$HOME/.config/pi/server/default"
 mkdir -p "$CFG"
 chmod 700 "$HOME/.config" "$HOME/.config/pi" "$HOME/.config/pi/server" "$CFG"
+# Chave em arquivo privado (o models.json lê com "!cat"); o "$VAR" do Pi lê o shell de login, que no container não herda.
+printf '%s' "${CLIPROXY_KEY:-}" > /data/cliproxy.key; chmod 600 /data/cliproxy.key
+log "chave do CLIProxy: $( [ -s /data/cliproxy.key ] && echo presente || echo AUSENTE )"
 cat > "$CFG/models.json.new" <<JSON
 {
   "providers": {
     "cliproxy": {
       "baseUrl": "${CLIPROXY_URL}",
       "api": "openai-completions",
-      "apiKey": "\$CLIPROXY_KEY",
-      "models": [ { "id": "${CLIPROXY_MODEL}", "name": "GPT 6.2 Sol (low)" } ]
+      "apiKey": "!cat /data/cliproxy.key",
+      "models": [
+        { "id": "gpt-6.2-sol(low)", "name": "GPT 6.2 Sol (low)" },
+        { "id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "reasoning": true },
+        { "id": "claude-opus-5-6", "name": "Claude Opus 5.6", "reasoning": true },
+        { "id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "reasoning": true },
+        { "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "reasoning": true },
+        { "id": "claude-fable-5-2", "name": "Claude Fable 5.2", "reasoning": true }
+      ]
     }
   }
 }
