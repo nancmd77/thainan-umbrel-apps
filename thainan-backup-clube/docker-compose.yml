@@ -22,7 +22,7 @@ services:
         chave_arquivos=/data/chave/arquivos-crypt.conf
         # Retenção: apaga de vez o que tem mais de 90 dias, mas sempre guarda os 7 pacotes mais recentes.
         reter_dias=90 reter_minimo=7
-        bucket_dumps=roost-backups
+        bucket_dumps=roost-backups buckets_esperados='roost-uploads'
 
         rclone_local() {
           # O Drive pode renovar o token; só a cópia temporária é gravável.
@@ -37,20 +37,21 @@ services:
         }
 
         ler_pacote() {
-          pacote_ok=false pacote_data='' pacote_arquivo='' pacote_fim=0 pacote_erro=pacote_ausente
+          pacote_ok=false pacote_data='' pacote_arquivo='' pacote_fim=0 pacote_erro=pacote_ausente pacote_chave=''
           [ -f /data/pacote.json ] || return 0
-          # Formato local, de uma linha, produzido pelo serviço pacote. Só propague campos validados.
-          campos=$$(sed -nE 's/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[^"]+","fim":"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z","ok":(true|false),"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age|)",.*\}$$/\1 \2_\3 \4 \5/p' /data/pacote.json 2>/dev/null)
-          set -f
-          set -- $$campos
-          set +f
+          # Uma linha, com formato fixo. O estado anterior à inclusão do SHA equivale a chave ausente.
+          campos=$$(LC_ALL=C tr '\000' '!' 2>/dev/null < /data/pacote.json | LC_ALL=C sed -nE '$$!d; 1!d; s/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{4}","fim":"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z","ok":(true|false),"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age|)","bytes":[0-9]+,"tabelas_com_dados":[0-9]+,"erro":"[a-z_]*"(,"chave_arquivos":"([[:xdigit:]]{64}|)")?\}$$/\1|\2 \3|\4|\5|\7/p' 2>/dev/null)
           pacote_erro=pacote_invalido
-          [ "$$#" -eq 3 ] || [ "$$#" -eq 4 ] || return 0
-          pacote_fim=$$(date -u -d "$${2%_*} $${2#*_}" +%s 2>/dev/null) || { pacote_fim=0; return 0; }
-          pacote_data=$$1
-          [ "$${4:-}" != "clube-config-$$pacote_data.tar.age" ] || pacote_arquivo=$$4
-          if [ "$$3" = false ]; then pacote_erro=pacote_falhou; return 0; fi
+          [ -n "$$campos" ] || return 0
+          IFS='|' read -r data_lida fim_lido ok_lido arquivo_lido chave_lida <<EOF
+        $$campos
+        EOF
+          pacote_fim=$$(date -u -d "$$fim_lido" +%s 2>/dev/null) || { pacote_fim=0; return 0; }
+          pacote_data=$$data_lida
+          [ "$$arquivo_lido" != "clube-config-$$pacote_data.tar.age" ] || pacote_arquivo=$$arquivo_lido
+          if [ "$$ok_lido" = false ]; then pacote_erro=pacote_falhou; return 0; fi
           [ -n "$$pacote_arquivo" ] || return 0
+          pacote_chave=$$(printf '%s' "$$chave_lida" | tr 'A-F' 'a-f')
           agora=$$(date +%s)
           idade=$$((agora - pacote_fim))
           [ "$$idade" -ge 0 ] || return 0
@@ -87,10 +88,22 @@ services:
         password = $$senha1
         password2 = $$senha2
         EOF
-          chmod 400 "$$chave_tmp" && mv -nT "$$chave_tmp" "$$chave_arquivos"
+          chmod 400 "$$chave_tmp" || return 1
+          # A publicação não pode substituir a chave de outra rodada.
+          ln -T "$$chave_tmp" "$$chave_arquivos" 2>/dev/null || [ -f "$$chave_arquivos" ] || return 1
+          rm -f "$$chave_tmp"
         }
 
         preparar_arquivos() {
+          # Use o mesmo parser que vai interpretar a seção crypt (inclusive espaços e BOM).
+          rclone_local listremotes > "$$tmp/remotes" || { erro arquivos_chave_config; return 1; }
+          if grep -Fxq 'arquivoscifrados:' "$$tmp/remotes"; then
+            erro arquivos_secao_duplicada
+            return 1
+          elif [ "$$?" -ne 1 ]; then
+            erro arquivos_chave_config
+            return 1
+          fi
           if [ ! -e "$$chave_arquivos" ] && [ ! -L "$$chave_arquivos" ]; then
             # Só o código 3 do rclone (pasta ausente) equivale a uma listagem vazia.
             rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" ||
@@ -115,16 +128,34 @@ services:
             erro arquivos_chave_invalida
             return 1
           fi
+          soma_chave=$$(sha256sum "$$secao") || { erro arquivos_chave_config; return 1; }
+          if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
+             [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
+            erro arquivos_aguardando_pacote
+            return 1
+          fi
           { printf '\n' && cat "$$secao"; } >> "$$tmp/rclone.conf" || { erro arquivos_chave_config; return 1; }
+        }
+
+        conferir_sentinela() {
+          rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" || [ "$$?" -eq 3 ] || return 1
+          printf '%s' 'backup-do-clube-arquivos-cifrados' > "$$tmp/sentinela" || return 1
+          if [ ! -s "$$tmp/cifrados" ]; then
+            rclone_local copyto "$$tmp/sentinela" arquivoscifrados:sentinela.txt --immutable || return 1
+          fi
+          rclone_local cat arquivoscifrados:sentinela.txt > "$$tmp/sentinela-remota" &&
+            cmp -s "$$tmp/sentinela" "$$tmp/sentinela-remota"
         }
 
         copiar_buckets() {
           if ! rclone_local lsd minioclube: > "$$tmp/buckets" 2>/dev/null; then erro minio_lista; return; fi
+          presentes='' conferidos=''
           while read -r tamanho data hora itens bucket; do
             [ -n "$$bucket" ] && [ "$$bucket" != "$$bucket_dumps" ] || continue
             buckets=$$((buckets + 1))
+            presentes="$$presentes $$bucket"
             case $$bucket in
-              config|status.json|removidos) erro bucket_nome_reservado; continue ;;
+              config|status.json|removidos|sentinela.txt) erro bucket_nome_reservado; continue ;;
             esac
             # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
             rclone_local lsf -R --files-only "minioclube:$$bucket" > "$$tmp/origem" 2>/dev/null || { erro bucket_lista; continue; }
@@ -133,19 +164,32 @@ services:
                 [ "$$?" -eq 3 ] || { erro bucket_lista; continue; }
               if [ -s "$$tmp/destino" ]; then erro bucket_origem_vazia; continue; fi
             fi
+            conferido=false
             if ! rclone_local sync "minioclube:$$bucket" "arquivoscifrados:$$bucket" \
-                 --backup-dir "arquivoscifrados:removidos/$$dia/$$bucket" \
+                 --backup-dir "arquivoscifrados:removidos/$$dia/$$hora_rodada/$$bucket" \
                  --fast-list --transfers 4 --use-json-log --stats-one-line \
                  --stats 24h --stats-log-level NOTICE > "$$tmp/copia.log" 2>&1; then
               erro bucket_copia
             elif ! rclone_local cryptcheck "minioclube:$$bucket" "arquivoscifrados:$$bucket" >/dev/null 2>&1; then
               erro bucket_conferencia
+            else
+              conferido=true
             fi
             enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$tmp/copia.log" | tail -n 1)
-            if [ -n "$$enviados" ]; then bytes=$$((bytes + enviados)); else erro bucket_bytes; fi
+            if [ -n "$$enviados" ]; then
+              bytes=$$((bytes + enviados))
+              if [ "$$conferido" = true ]; then conferidos="$$conferidos $$bucket"; fi
+            else
+              erro bucket_bytes
+            fi
             rm -f "$$tmp/copia.log"
           done < "$$tmp/buckets"
-          reter_removidos || erro retencao_removidos
+          completos=true
+          for esperado in $$buckets_esperados; do
+            case "$$presentes " in *" $$esperado "*) ;; *) erro bucket_ausente ;; esac
+            case "$$conferidos " in *" $$esperado "*) ;; *) completos=false ;; esac
+          done
+          if [ "$$completos" = true ]; then reter_removidos || erro retencao_removidos; fi
         }
 
         # Apaga de vez (sem lixeira) os pacotes de uma pasta com data no nome anterior ao corte,
@@ -207,7 +251,7 @@ services:
             'config/diario: pacote diário cifrado com age, com o banco inteiro. Os dumps de roost-backups não são mais enviados.' \
             'config/artefatos: artefatos do front, backend, pgdump15 e MinIO cifrados com age.' \
             'arquivos-cifrados: fotos e arquivos dos membros cifrados com rclone crypt, inclusive os nomes.' \
-            'Dentro de arquivos-cifrados, removidos/<dia> guarda os arquivos que saíram do espelho.' \
+            'Dentro de arquivos-cifrados, removidos/<dia>/<HHMMSS> guarda os arquivos que saíram do espelho em cada rodada.' \
             'status.json: resultado da última rodada.' \
             '' \
             'O Drive guarda 90 dias de pacotes diários e sempre mantém no mínimo os 7 mais recentes.' \
@@ -310,23 +354,40 @@ services:
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
           erros='' buckets=0 bytes=0 config_enviado=false tmp='' chave_tmp='' apagados=0
           dia=$${inicio%%T*}
+          hora_rodada=$$(printf '%.8s' "$${inicio#*T}" | tr -d :)
           corte=$$(date -d "@$$(($$(date +%s) - reter_dias * 86400))" +%F)
           corte_n=$$(printf '%s' "$$corte" | tr -d -)
           trap '[ -z "$$tmp" ] || rm -rf "$$tmp"; [ -z "$$chave_tmp" ] || rm -f "$$chave_tmp"' EXIT
           trap 'exit 1' HUP INT TERM
           find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} + || erro logs_retencao
           esperar_pacote "$$1"
-          [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
           if ! tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/backup.XXXXXX"); then
             erro temporario
           elif [ ! -s /config/rclone/rclone.conf ] || ! cp /config/rclone/rclone.conf "$$tmp/rclone.conf" ||
                ! chmod 600 "$$tmp/rclone.conf"; then
             erro rclone_config
           else
-            if preparar_arquivos 2>/dev/null; then copiar_buckets; fi
-            copiar_config
-            if [ "$$config_enviado" = true ]; then reter_config; fi
+            # A publicação local pode substituir o .age do mesmo dia: leia seu estado sob o mesmo lock da cópia.
+            {
+              if flock -s 4; then
+                ler_pacote
+                copiar_config
+              else
+                erro config_copia
+              fi
+            } 4>>/data/.pacote.lock || erro config_copia
+            chave_divergente=false
+            if preparar_arquivos 2>/dev/null; then
+              if conferir_sentinela 2>/dev/null; then
+                copiar_buckets
+              else
+                chave_divergente=true
+                erro arquivos_chave_divergente
+              fi
+            fi
+            if [ "$$config_enviado" = true ] && [ "$$chave_divergente" = false ]; then reter_config; fi
           fi
+          [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
           fim=$$(date '+%FT%T%z')
           ok=false
           if [ -z "$$erros" ]; then ok=true; fi
@@ -588,7 +649,8 @@ services:
               mv -f "$$pendente/$$nome_arquivo" "$$saida/artefatos/$$nome_arquivo" || return 1
             fi
           done
-          mv -f "$$cifrado" "$$saida/diario/$$arquivo"
+          # Se o novo estado não puder ser gravado, o anterior não deve atestar este .age.
+          rm -f /data/pacote.json && mv -f "$$cifrado" "$$saida/diario/$$arquivo"
         }
 
         rotacionar() {
@@ -625,8 +687,8 @@ services:
           [ -z "$$tmp" ] || rm -rf "$$tmp"
           [ -z "$$pendente" ] || rm -rf "$$pendente"
           fim=$$(date -u '+%FT%TZ')
-          printf '{"data":"%s","inicio":"%s","fim":"%s","ok":%s,"arquivo":"%s","bytes":%s,"tabelas_com_dados":%s,"erro":"%s"}\n' \
-            "$$dia" "$$inicio" "$$fim" "$$ok" "$$arquivo" "$$bytes" "$$tabelas" "$$etapa" > /data/pacote.json.tmp &&
+          printf '{"data":"%s","inicio":"%s","fim":"%s","ok":%s,"arquivo":"%s","bytes":%s,"tabelas_com_dados":%s,"erro":"%s","chave_arquivos":"%s"}\n' \
+            "$$dia" "$$inicio" "$$fim" "$$ok" "$$arquivo" "$$bytes" "$$tabelas" "$$etapa" "$$sha_chave" > /data/pacote.json.tmp &&
             mv -f /data/pacote.json.tmp /data/pacote.json || printf 'Falha ao gravar pacote.json.\n'
           printf 'Fim: %s (ok=%s, erro=%s)\n' "$$fim" "$$ok" "$$etapa"
         }
@@ -634,7 +696,7 @@ services:
         gerar_pacote() (
           dia=$$(date +%F)
           inicio=$$(date '+%FT%T%z')
-          ok=false arquivo='' bytes=0 tabelas=0 tmp='' pendente='' produtor=''
+          ok=false arquivo='' bytes=0 tabelas=0 tmp='' pendente='' produtor='' sha_chave=''
           etapa=preparacao
           exec 3>&2
           trap 'concluir >&3 2>&1' EXIT
@@ -672,7 +734,9 @@ services:
             registrar_versoes > "$$pacote/VERSOES.txt" || exit 1
             etapa=manifesto
             if [ -e /data/chave/arquivos-crypt.conf ]; then
-              mkdir -p "$$pacote/chave" && cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" || exit 1
+              mkdir -p "$$pacote/chave" && cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" &&
+                sha_chave=$$(sha256sum "$$pacote/chave/arquivos-crypt.conf") || exit 1
+              sha_chave=$${sha_chave%% *}
             fi
             printf '%s\n' \
               'db/: papéis, dump lógico do Postgres e relatório de conferência (contagens após o dump).' \
@@ -689,7 +753,8 @@ services:
             cifrar_tar -cf - -C "$$tmp" "$$base" && [ -s "$$cifrado" ] &&
               bytes=$$(wc -c < "$$cifrado" | tr -d ' ') || exit 1
             etapa=publicacao
-            publicar && rotacionar && mv -f "$$pendente/artefatos-atuais.txt" /data/artefatos-atuais.txt || exit 1
+            exec 4>>/data/.pacote.lock
+            flock -x 4 && publicar && rotacionar && mv -f "$$pendente/artefatos-atuais.txt" /data/artefatos-atuais.txt || exit 1
             ok=true etapa=''
           } >/dev/null 2>&1
         )

@@ -92,11 +92,14 @@ class BackupClubeTest(unittest.TestCase):
                     f'diária 2026-12-25 {hora} 87580',
                 ])
 
-    def pacote_json(self, ok, fim, dia=DIA):
-        (self.data / 'pacote.json').write_text(json.dumps({
+    def pacote_json(self, ok, fim, dia=DIA, chave=''):
+        status = {
             'data': dia, 'inicio': f'{dia}T04:10:00-0300', 'fim': fim.strftime('%Y-%m-%dT%H:%M:%SZ'), 'ok': ok,
             'arquivo': f'clube-config-{dia}.tar.age', 'bytes': 3, 'tabelas_com_dados': 1, 'erro': '',
-        }, separators=(',', ':')) + '\n')
+        }
+        if chave is not None:
+            status['chave_arquivos'] = chave
+        (self.data / 'pacote.json').write_text(json.dumps(status, separators=(',', ':')) + '\n')
 
     def test_estado_do_pacote(self):
         agora = datetime.now(timezone.utc)
@@ -108,6 +111,24 @@ class BackupClubeTest(unittest.TestCase):
                     self.pacote_json(ok, agora - timedelta(hours=horas))
                 saida = self.shell('backup', self.script('backup') + '\nler_pacote; printf "%s:%s" "$pacote_ok" "$pacote_erro"')
                 self.assertEqual(saida, f'{str(not erro).lower()}:{erro}')
+
+    def test_hash_no_estado_do_pacote(self):
+        script = self.script('backup') + '\nler_pacote; printf "%s:%s:%s" "$pacote_ok" "$pacote_erro" "$pacote_chave"'
+        valido = 'Ab9' * 21 + '0'
+        for sha_json, esperado in [(None, 'true::'), ('', 'true::'), (valido, f'true::{valido.lower()}'),
+                                   ('0' * 63, 'false:pacote_invalido:'), ('0' * 65, 'false:pacote_invalido:'),
+                                   ('g' * 64, 'false:pacote_invalido:'), (0, 'false:pacote_invalido:')]:
+            with self.subTest(sha=sha_json):
+                self.pacote_json(True, datetime.now(timezone.utc), chave=sha_json)
+                self.assertEqual(self.shell('backup', script), esperado)
+        status = self.data / 'pacote.json'
+        self.pacote_json(True, datetime.now(timezone.utc), chave=valido)
+        texto = status.read_text()
+        for invalido in (texto + '{}\n', texto.replace('"bytes":3', '"bytes":"3"'),
+                         texto.replace('.tar.age', '.tar.gz'), texto.replace('Z",', 'X",'),
+                         texto.replace('"erro":""', '"erro":"\\n"'), texto.rstrip() + '\0\n'):
+            status.write_text(invalido)
+            self.assertEqual(self.shell('backup', script), 'false:pacote_invalido:')
 
     def test_rodada_inicial_espera_pacote_novo(self):
         self.pacote_json(True, datetime.now(timezone.utc) - timedelta(hours=1))
@@ -160,7 +181,7 @@ class BackupClubeTest(unittest.TestCase):
         self.assertTrue(status['ok'], status)
         self.assertEqual(status['buckets'], 1)
         self.assertGreater(status['bytes'], 0)
-        self.assertEqual(status['pacote'], {'ok': True, 'data': r.dia(1), 'arquivo': r.arquivo})
+        self.assertEqual(status['pacote'], {'ok': True, 'data': r.dia(0), 'arquivo': r.arquivo})
         self.assertTrue(status['config_enviado'])
         self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'abc')
         self.assertTrue((r.remoto / 'diario/nao-e-pacote.tar.age').exists())
@@ -175,7 +196,7 @@ class BackupClubeTest(unittest.TestCase):
         brutos = list((r.destino / 'arquivos-cifrados').rglob('*'))
         self.assertTrue(brutos)
         self.assertTrue({'roost-uploads', 'album', 'foto', 'outra.jpg'}.isdisjoint(p.name for p in brutos))
-        self.assertEqual(len([p for p in brutos if p.is_file()]), 2)
+        self.assertEqual(len([p for p in brutos if p.is_file()]), 3)
         self.assertFalse(any(p.read_bytes() in (b'f', b'foto original') for p in brutos if p.is_file()))
         restaurado = self.root / 'restaurado'
         self.rclone('copy', 'arquivoscifrados:roost-uploads', restaurado)
@@ -188,10 +209,10 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(conf.stat().st_mode & 0o777, 0o400)
 
         foto.unlink()
-        status = self.rodar()
+        status = self.rodar(hora='04:30:10')
         self.assertTrue(status['ok'], status)
         self.assertEqual(self.rclone('lsf', '-R', '--files-only', 'arquivoscifrados:roost-uploads'), 'album/outra.jpg\n')
-        self.assertEqual(self.rclone('cat', f'arquivoscifrados:removidos/{r.dia(0)}/roost-uploads/foto'), 'f')
+        self.assertEqual(self.rclone('cat', f'arquivoscifrados:removidos/{r.dia(0)}/043010/roost-uploads/foto'), 'f')
 
         leia_me = r.remoto / 'LEIA-ME.txt'
         for trecho in (PUBLICA, 'config/diario', 'config/artefatos', 'arquivos-cifrados', 'removidos/<dia>', 'status.json',
@@ -223,32 +244,20 @@ class BackupClubeTest(unittest.TestCase):
                 status = self.rodar()
                 self.assertFalse(status['ok'])
                 self.assertFalse(status['config_enviado'])
-                self.assertEqual(status['erros'], ['config_destinatario'])
+                self.assertEqual(status['erros'], ['config_destinatario', 'arquivos_aguardando_pacote'])
                 self.assertEqual(leia_me.read_text(), ultimo_leia_me)
         destinatario.write_text(PUBLICA + '\n')
 
-        rclone = shlex.quote(shutil.which('rclone'))
-        for comando, erro in (('sync', 'bucket_copia'), ('cryptcheck', 'bucket_conferencia')):
-            with self.subTest(comando=comando):
-                self.stub('rclone', f'if [ "$3" = {comando} ]; then echo {shlex.quote(CHAVE_FICTICIA)} >&2; exit 1; fi\n'
-                                    f'exec {rclone} "$@"\n')
-                self.pacote_json(False, datetime.now(timezone.utc))
-                status = self.rodar()
-                self.assertFalse(status['ok'])
-                self.assertEqual(status['buckets'], 1)
-                self.assertIn(erro, status['erros'])
-                self.assertIn('pacote_falhou', status['erros'])
-                self.conferir_sigilo(r)
-        (self.bin / 'rclone').unlink()
-        self.pacote_json(True, datetime.now(timezone.utc), r.dia(1))
         (r.config / 'diario' / r.arquivo).unlink()
         status = self.rodar()
         self.assertFalse(status['config_enviado'])
         self.assertIn('pacote_arquivo_ausente', status['erros'])
+        self.assertIn('arquivos_aguardando_pacote', status['erros'])
+        self.assertEqual(status['buckets'], 0)
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
     def test_chave_arquivos_ausente_ou_invalida(self):
-        r = self.preparar_retencao()
+        r = self.preparar_retencao(com_chave=False)
         bruto = r.destino / 'arquivos-cifrados/pasta/objeto'
         bruto.parent.mkdir(parents=True)
         bruto.write_bytes(b'objeto ja cifrado')
@@ -270,6 +279,8 @@ class BackupClubeTest(unittest.TestCase):
         self.assertFalse(self.chave_arquivos.exists())
         (self.bin / 'rclone').unlink()
 
+        self.assertEqual(self.rodar()['erros'], ['arquivos_aguardando_pacote'])
+        self.registrar_pacote_com_chave()
         self.assertTrue(self.rodar()['ok'])
         secao = self.chave_arquivos.read_text()
         self.chave_arquivos.unlink()
@@ -292,7 +303,180 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(self.rclone('lsf', 'arquivoscifrados:roost-uploads'), 'foto\n')
         self.conferir_sigilo(r)
 
-    def preparar_retencao(self):
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_secao_crypt_duplicada_recusada(self):
+        r = self.preparar_retencao()
+        conf = self.data / 'rclone.conf'
+        original = conf.read_text()
+        for secao in ('[arquivoscifrados]', ' \t[ arquivoscifrados ]\t', '\ufeff[arquivoscifrados]'):
+            with self.subTest(secao=secao):
+                # BOM só é reconhecível no começo do arquivo.
+                conf.write_text(f'{secao}\ntype = crypt\nno_data_encryption = true\n\n{original}')
+                status = self.rodar()
+                self.assertEqual(status['erros'], ['arquivos_secao_duplicada'])
+                self.assertTrue(status['config_enviado'])
+                self.assertEqual(status['buckets'], 0)
+                self.assertFalse((r.destino / 'arquivos-cifrados').exists())
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_espelho_aguarda_pacote_do_dia_com_chave_enviado_na_rodada(self):
+        r = self.preparar_retencao(com_chave=False)
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['arquivos_aguardando_pacote'])
+        self.assertEqual(status['buckets'], 0)
+        self.assertTrue(status['config_enviado'])
+        self.assertTrue(self.chave_arquivos.is_file())
+        self.assertFalse((r.destino / 'arquivos-cifrados').exists())
+
+        ontem = f'clube-config-{r.dia(1)}.tar.age'
+        (r.config / 'diario' / ontem).write_bytes(b'antecessor')
+        for caso, dia, chave, ok in [('outro dia', r.dia(1), sha(self.chave_arquivos), True),
+                                     ('outra chave', r.dia(0), '0' * 64, True),
+                                     ('pacote falhou', r.dia(0), sha(self.chave_arquivos), False)]:
+            with self.subTest(caso=caso):
+                self.pacote_json(ok, datetime.now(timezone.utc), dia, chave)
+                status = self.rodar()
+                self.assertIn('arquivos_aguardando_pacote', status['erros'])
+                self.assertEqual(status['buckets'], 0)
+                self.assertTrue(status['config_enviado'])
+                self.assertFalse((r.destino / 'arquivos-cifrados').exists())
+
+        self.registrar_pacote_com_chave()
+        (r.config / 'diario' / r.arquivo).write_bytes(b'novo pacote')
+        rclone = shlex.quote(shutil.which('rclone'))
+        self.stub('rclone', f'[ "$3" != copy ] || exit 1\nexec {rclone} "$@"\n')
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['config_copia', 'arquivos_aguardando_pacote'])
+        self.assertEqual(status['buckets'], 0)
+        self.assertFalse(status['config_enviado'])
+        self.assertFalse((r.destino / 'arquivos-cifrados').exists())
+
+        local, remoto = (shlex.quote(str(p / 'diario' / r.arquivo)) for p in (r.config, r.remoto))
+        lock = shlex.quote(str(self.data / '.pacote.lock'))
+        self.stub('rclone', f'''
+            case $3 in
+                copy) exec 5>>{lock}; if flock -xn 5; then exit 1; fi; exec 5>&- ;;
+                sync) cmp {local} {remoto} ;;
+            esac
+            exec {rclone} "$@"
+        ''')
+        status = self.rodar()
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(status['buckets'], 1)
+        self.assertEqual(self.rclone('cat', 'arquivoscifrados:roost-uploads/foto'), 'f')
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_sentinela_bloqueia_chave_divergente_ou_conteudo_incorreto(self):
+        r = self.preparar_retencao()
+        bruto = r.destino / 'arquivos-cifrados'
+        rclone = shlex.quote(shutil.which('rclone'))
+        self.stub('rclone', f'''
+            if [ "$3" = copyto ] && [ "$5" = arquivoscifrados:sentinela.txt ]; then exit 1; fi
+            exec {rclone} "$@"
+        ''')
+        self.assertEqual(self.rodar()['erros'], ['arquivos_chave_divergente'])
+        self.assertFalse(bruto.exists())
+        (self.bin / 'rclone').unlink()
+        self.assertTrue(self.rodar()['ok'])
+        sentinela = 'arquivoscifrados:sentinela.txt'
+        esperado = 'backup-do-clube-arquivos-cifrados'
+        self.assertEqual(self.rclone('cat', sentinela), esperado)
+        foto = r.origem / 'roost-uploads/foto'
+        self.rclone('copyto', foto, f'arquivoscifrados:removidos/{r.dia(100)}/040000/roost-uploads/velha')
+        foto.write_bytes(b'foto nova que nao deve ser enviada')
+        artefato = self.artefato_remoto(r, f'front-{"b" * 16}.tar.gz.age')
+
+        def verificar_bloqueio():
+            antes = {p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}
+            status = self.rodar()
+            self.assertEqual(status['erros'], ['arquivos_chave_divergente'])
+            self.assertEqual((status['buckets'], status['apagados']), (0, 0))
+            self.assertEqual({p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}, antes)
+            self.assertTrue(artefato.is_file())
+
+        original = self.root / 'chave-original'
+        self.chave_arquivos.rename(original)
+        self.gerar_chave_arquivos()
+        self.assertNotEqual(sha(original), sha(self.chave_arquivos))
+        self.registrar_pacote_com_chave()  # SHA correto do pacote não prova que é a mesma chave do remoto.
+        verificar_bloqueio()
+        original.replace(self.chave_arquivos)
+        self.registrar_pacote_com_chave()
+        invalida = self.root / 'sentinela-invalida'
+        invalida.write_text(esperado + '\n')
+        self.rclone('copyto', invalida, sentinela, '--ignore-times')
+        verificar_bloqueio()
+        self.rclone('deletefile', sentinela)
+        verificar_bloqueio()  # Remoto com fotos, mas sem sentinela, não é uma estreia.
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_removidos_preservam_duas_versoes_no_mesmo_dia(self):
+        r = self.preparar_retencao()
+        origem = r.origem / 'roost-uploads'
+        (origem / 'manter').touch()
+        foto = origem / 'foto'
+        for hora, conteudo in [('04:31:00', 'primeira'), ('04:32:00', 'segunda')]:
+            foto.write_text(conteudo)
+            self.assertTrue(self.rodar(hora=hora)['ok'])
+            foto.unlink()
+            self.assertTrue(self.rodar(hora=hora[:-2] + '10')['ok'])
+        for hora, conteudo in [('043110', 'primeira'), ('043210', 'segunda')]:
+            self.assertEqual(self.rclone('cat', f'arquivoscifrados:removidos/{r.dia(0)}/{hora}/roost-uploads/foto'),
+                             conteudo)
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_minio_degradado_nao_libera_retencao_de_removidos(self):
+        r = self.preparar_retencao()
+        self.assertTrue(self.rodar()['ok'])
+        uploads = r.origem / 'roost-uploads'
+        velho = f'arquivoscifrados:removidos/{r.dia(100)}'
+        arquivo = f'{velho}/040000/roost-uploads/foto'
+        self.rclone('copyto', uploads / 'foto', arquivo)
+
+        def espera_retencao_bloqueada(erro, buckets):
+            status = self.rodar()
+            self.assertIn(erro, status['erros'])
+            self.assertEqual((status['buckets'], status['apagados']), (buckets, 0))
+            self.assertEqual(self.rclone('cat', arquivo), 'f')
+            self.conferir_sigilo(r)
+
+        opcional = uploads.rename(r.origem / 'roost-uploads-teste')
+        espera_retencao_bloqueada('bucket_ausente', 1)
+        opcional.rename(uploads)
+        rclone = shlex.quote(shutil.which('rclone'))
+        for comando, erro in [('lsd', 'minio_lista'), ('sync', 'bucket_copia'), ('cryptcheck', 'bucket_conferencia')]:
+            with self.subTest(comando=comando):
+                self.stub('rclone', f'if [ "$3" = {comando} ]; then echo {shlex.quote(CHAVE_FICTICIA)} >&2; exit 1; fi\n'
+                                    f'exec {rclone} "$@"\n')
+                espera_retencao_bloqueada(erro, int(comando != 'lsd'))
+        (self.bin / 'rclone').unlink()
+        (uploads / 'foto').unlink()
+        espera_retencao_bloqueada('bucket_origem_vazia', 1)
+        (uploads / 'foto').write_bytes(b'f')
+        status = self.rodar()
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(status['apagados'], 1)
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para gerar chave crypt')
+    def test_publicacao_da_chave_nao_sobrescreve_outra_rodada(self):
+        self.preparar_retencao()
+        outra = self.chave_arquivos.rename(self.root / 'chave-da-outra-rodada')
+        original = sha(outra)
+        self.stub('ln', 'exit 1\n')
+        self.assertEqual(self.rodar()['erros'], ['arquivos_chave_geracao'])
+        self.assertFalse(self.chave_arquivos.exists())
+        ln = shlex.quote(shutil.which('ln'))
+        self.stub('ln', f'''
+            for destino do :; done
+            {ln} {shlex.quote(str(outra))} "$destino"
+            exec {ln} "$@"
+        ''')
+        status = self.rodar()
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(sha(self.chave_arquivos), original)
+        self.assertEqual(self.chave_arquivos.stat().st_ino, outra.stat().st_ino)
+
+    def preparar_retencao(self, com_chave=True):
         fuso = ZoneInfo('America/Sao_Paulo')
         self.hoje = datetime.now(fuso).date()
         r = type('R', (), {})()
@@ -313,7 +497,7 @@ class BackupClubeTest(unittest.TestCase):
         r.config = self.data / 'saida/config'
         (r.config / 'diario').mkdir(parents=True)
         (r.config / 'artefatos').mkdir()
-        r.arquivo = f'clube-config-{r.dia(1)}.tar.age'
+        r.arquivo = f'clube-config-{r.dia(0)}.tar.age'
         (r.config / 'diario' / r.arquivo).write_bytes(b'abc')
         r.atuais = [f'{nome}-{"a" * 16}.tar.gz.age' for nome in COMPONENTES]
         (self.data / 'artefatos-atuais.txt').write_text('\n'.join(r.atuais) + '\n')
@@ -326,11 +510,27 @@ class BackupClubeTest(unittest.TestCase):
         r.dumps.mkdir(parents=True)
         r.status_json = r.destino / 'status.json'
         r.status_json.write_text('{}')
-        self.pacote_json(True, datetime.now(timezone.utc), r.dia(1))
+        self.pacote_json(True, datetime.now(timezone.utc), r.dia(0))
+        if com_chave:
+            self.gerar_chave_arquivos()
+            self.registrar_pacote_com_chave()
         return r
 
-    def rodar(self):
-        self.assertTrue(self.shell('backup', self.script('backup') + '\nrodada teste') == '', 'saída inesperada da rodada')
+    def gerar_chave_arquivos(self):
+        self.shell('backup', self.script('backup') + f'\ntmp={shlex.quote(str(self.data))}; gerar_chave_arquivos')
+
+    def registrar_pacote_com_chave(self, dia=None):
+        self.pacote_json(True, datetime.now(timezone.utc), dia or self.hoje.isoformat(), sha(self.chave_arquivos))
+
+    def rodar(self, hora=None):
+        script = self.script('backup')
+        if hora:
+            script += f'''
+            date() {{
+                if [ "$*" = '+%FT%T%z' ]; then echo '{self.hoje}T{hora}-0300'; else command date "$@"; fi
+            }}
+            '''
+        self.assertEqual(self.shell('backup', script + '\nrodada teste'), '', 'saída inesperada da rodada')
         status = (self.data / 'ultimo.json').read_bytes()
         self.assertTrue((self.root / 'drive/Backup do clube/status.json').read_bytes() == status, 'status remoto difere')
         self.assertEqual(list(self.tmp.iterdir()), [])
@@ -391,7 +591,7 @@ class BackupClubeTest(unittest.TestCase):
         primeiro = self.rodar()
         self.assertTrue(primeiro['ok'], primeiro)
         for n in (100, 90, 10):
-            self.rclone('copyto', r.origem / 'roost-uploads/foto', f'arquivoscifrados:removidos/{dia(n)}/roost-uploads/x')
+            self.rclone('copyto', r.origem / 'roost-uploads/foto', f'arquivoscifrados:removidos/{dia(n)}/043000/roost-uploads/x')
         claro = r.destino / 'removidos' / dia(100) / 'roost-uploads/x'
         claro.parent.mkdir(parents=True)
         claro.write_text('manter')
@@ -408,6 +608,7 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(claro.read_text(), 'manter')
         self.assertEqual(primeiro['apagados'], (len(diarios) - 7) + 2)
         self.assertEqual(status['apagados'], 1)
+        self.assertEqual(self.rclone('cat', 'arquivoscifrados:sentinela.txt'), 'backup-do-clube-arquivos-cifrados')
         vistos = dict(l.split() for l in (self.data / 'artefatos-vistos.txt').read_text().splitlines())
         self.assertEqual(vistos, {**{n: dia(0) for n in r.atuais}, recente: dia(30)})
         self.assertEqual(json.loads(r.status_json.read_text())['ok'], True)
@@ -461,6 +662,8 @@ class BackupClubeTest(unittest.TestCase):
         self.assertTrue((r.remoto / 'artefatos' / usado).exists())
 
         # Origem vazia com Drive cheio: não espelha, avisa e não move nada para removidos.
+        (r.config / 'diario' / r.arquivo).write_bytes(b'abc')
+        self.registrar_pacote_com_chave()
         (r.origem / 'roost-uploads/foto').unlink()
         status = self.rodar()
         self.assertIn('bucket_origem_vazia', status['erros'])
@@ -544,12 +747,13 @@ class BackupClubeTest(unittest.TestCase):
         def rodada(**env):
             self.shell('pacote', script + '\nrodada teste', **env)
             self.assertEqual(list(self.tmp.iterdir()), [])
-            self.assertEqual(list(self.data.glob('.pacote.*')), [])
+            self.assertEqual(list(self.data.glob('.pacote.??????')), [])
             return json.loads((self.data / 'pacote.json').read_text())
 
         status = rodada()
         self.assertTrue(status['ok'], status)
         self.assertEqual(status['tabelas_com_dados'], 1)
+        self.assertEqual(status['chave_arquivos'], '')
         self.assertEqual(len(list(diario.iterdir())), 7)
         self.assertFalse(antigo.exists())
         self.assertFalse((diario / 'clube-config-2026-12-02.tar.age').exists())
@@ -603,11 +807,14 @@ class BackupClubeTest(unittest.TestCase):
                       f'password = {credencial_ficticia}\npassword2 = {credencial_ficticia}2\n').encode()
         self.chave_arquivos.write_bytes(chave_crypt)
         self.chave_arquivos.chmod(0o400)
-        self.assertTrue(rodada()['ok'])
+        status = rodada()
+        self.assertTrue(status['ok'], status)
         with tarfile.open(tar_path) as tar:
             membro = tar.getmember(base + 'chave/arquivos-crypt.conf')
             self.assertEqual(membro.mode & 0o777, 0o400)
-            self.assertTrue(tar.extractfile(membro).read() == chave_crypt)
+            copia_chave = tar.extractfile(membro).read()
+            self.assertTrue(copia_chave == chave_crypt)
+            self.assertEqual(status['chave_arquivos'], hashlib.sha256(copia_chave).hexdigest())
             manifesto = tar.extractfile(base + 'MANIFEST.sha256').read().decode()
             self.assertIn(f'{hashlib.sha256(chave_crypt).hexdigest()}  ./chave/arquivos-crypt.conf', manifesto.splitlines())
             leia_me = tar.extractfile(base + 'LEIA-ME.txt').read().decode()
@@ -640,6 +847,25 @@ class BackupClubeTest(unittest.TestCase):
         for arquivo in (self.data / 'pacote.json', self.data / f'logs/pacote-{DIA}.log'):
             self.assertFalse(any(segredo in arquivo.read_text() for segredo in
                                  (SENHA_FICTICIA, CHAVE_FICTICIA, credencial_ficticia)))
+
+        # A promoção do .age e a escrita do estado usam o mesmo lock da cópia.
+        # Se a escrita falhar, não deixe o estado anterior atestar o novo pacote.
+        mv = shlex.quote(shutil.which('mv'))
+        lock = shlex.quote(str(self.data / '.pacote.lock'))
+        self.stub('mv', f'''
+            for destino do :; done
+            case $destino in
+                */diario/*.tar.age)
+                    exec 5>>{lock}; if flock -sn 5; then exit 1; fi; exec 5>&- ;;
+                */pacote.json) exit 1 ;;
+            esac
+            exec {mv} "$@"
+        ''')
+        antes = sha(tar_path)
+        (self.clube / 'umbrel-app.yml').write_text('version: 1.2.4\n')
+        self.shell('pacote', script + '\nrodada teste')
+        self.assertNotEqual(sha(tar_path), antes)
+        self.assertFalse((self.data / 'pacote.json').exists())
 
 
 if __name__ == '__main__':

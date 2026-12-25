@@ -13,12 +13,14 @@ description: >-
   e os artefatos para Backup do clube/config no Google Drive. Os dumps do bucket
   roost-backups não são mais enviados. As fotos e os arquivos dos membros são
   espelhados em Backup do clube/arquivos-cifrados, com conteúdo e nomes cifrados
-  por rclone crypt. Na partida, os serviços rodam após um e dois minutos, respectivamente.
+  por rclone crypt, só depois que o pacote do dia com a chave é enviado ao Drive.
+  Na partida, os serviços rodam após um e dois minutos, respectivamente.
 
   No Drive, os pacotes diários ficam por 90 dias, sempre com os 7 mais recentes
   guardados. Os artefatos necessários para restaurar esses pacotes também ficam.
-  O que some do espelho vai para removidos/<dia> dentro da área cifrada e sai
-  após 90 dias. A retenção apaga sem passar pela lixeira do Drive.
+  O que some do espelho vai para removidos/<dia>/<HHMMSS> dentro da área cifrada.
+  A retenção de removidos exige que o bucket roost-uploads seja sincronizado e
+  conferido na rodada. Ela apaga o dia inteiro após 90 dias, sem usar a lixeira do Drive.
 
   Copie data/chave/clube-backup.agekey e data/chave/arquivos-crypt.conf para um
   local seguro fora do servidor. A chave privada age não vai para o Drive, e a
