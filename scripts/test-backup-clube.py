@@ -305,6 +305,8 @@ class BackupClubeTest(unittest.TestCase):
         self.assertTrue(status['config_enviado'])
         self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'abc')
         self.assertEqual({p.name for p in (r.remoto / 'diario').iterdir()}, diarios | {r.arquivo})
+        vistos = dict(l.split() for l in (self.data / 'artefatos-vistos.txt').read_text().splitlines())
+        self.assertEqual(vistos, {nome: r.dia(0) for nome in r.atuais})
         self.assertFalse(self.chave_arquivos.exists())
         self.assertEqual([p for p in bruto.parents[1].rglob('*') if p.is_file()], [bruto])
         self.assertEqual(bruto.read_bytes(), b'objeto ja cifrado')
@@ -457,6 +459,9 @@ class BackupClubeTest(unittest.TestCase):
         leia_me = r.remoto / 'LEIA-ME.txt'
         artefato_atual = r.remoto / 'artefatos' / r.atuais[0]
         artefato_original = artefato_atual.read_bytes()
+        datar(artefato_atual, 200)
+        historico = self.data / 'artefatos-vistos.txt'
+        historico.write_text(''.join(f'{nome} {r.dia(120)}\n' for nome in r.atuais))
         (r.config / 'artefatos' / artefato_atual.name).write_bytes(b'nao deve substituir o artefato bom')
         for n in range(100, 107):
             (r.remoto / 'diario' / f'clube-config-{r.dia(n)}.tar.age').write_bytes(b'pacote velho')
@@ -479,6 +484,8 @@ class BackupClubeTest(unittest.TestCase):
             self.assertEqual({p.name: p.read_bytes() for p in (r.remoto / 'diario').iterdir()},
                              {**diarios_antes, novo_pacote: b'pacote de dia novo'})
             self.assertEqual(artefato_atual.read_bytes(), artefato_original)
+            self.assertEqual(dict(l.split() for l in historico.read_text().splitlines()),
+                             {nome: r.dia(0) for nome in r.atuais})
             self.assertEqual(leia_me.read_text().splitlines()[-1], f'Chave pública: {publico_novo}')
             self.assertEqual({p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}, antes)
             self.assertTrue(artefato.is_file())
@@ -501,6 +508,24 @@ class BackupClubeTest(unittest.TestCase):
         verificar_bloqueio()
         self.rclone('deletefile', sentinela)
         verificar_bloqueio()  # Remoto com fotos, mas sem sentinela, não é uma estreia.
+
+        # O front usado durante o bloqueio já não está no servidor, mas seu pacote fica.
+        pacote_mantido = r.remoto / 'diario' / f'clube-config-{r.dia(0)}.tar.age'
+        (r.config / 'artefatos' / artefato_atual.name).unlink()
+        r.atuais[0] = f'front-{"c" * 16}.tar.gz.age'
+        (r.config / 'artefatos' / r.atuais[0]).write_text(r.atuais[0])
+        (self.data / 'artefatos-atuais.txt').write_text('\n'.join(r.atuais) + '\n')
+        self.hoje += timedelta(days=1)
+        self.registrar_pacote_com_chave()
+        (r.config / 'diario' / f'clube-config-{r.dia(0)}.tar.age').write_bytes(b'pacote de dia novo')
+        invalida.write_text(esperado)
+        self.rclone('copyto', invalida, sentinela)
+        status = self.rodar(hora='04:30:00')
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(len(list((r.remoto / 'diario').iterdir())), 7)
+        self.assertTrue(pacote_mantido.is_file())
+        self.assertEqual(artefato_atual.read_bytes(), artefato_original)
+        self.assertFalse(artefato.exists())
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
     def test_removidos_preservam_duas_versoes_no_mesmo_dia(self):
