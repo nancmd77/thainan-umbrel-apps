@@ -1,0 +1,30 @@
+manifestVersion: 1
+id: thainan-magpie
+name: Magpie
+tagline: Todos os seus planos de IA num pool só, pra qualquer agente, com failover
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-magpie/icon.png
+category: AI
+version: "0.1.7548"
+port: 3430
+description: >-
+  Magpie (yetone/magpie) junta todos os planos de IA que você já paga — Claude, ChatGPT/Codex, GLM e outros — num pool único: cada plano entra uma vez e qualquer agente pode usar todos, sem plano preso ao agente pra quem foi comprado. Quando um plano acaba, o próximo assume (failover).
+
+
+  Roda como gateway no Nonve, gerenciado pela interface web (a mesma porta responde também as rotas /v1 do gateway pros agentes de outras máquinas, com chave de gateway criada na própria interface). A chave da página é a senha do app no Umbrel e continua a mesma a cada reinício. Provedores por chave de API entram em Providers; assinatura (ChatGPT, Claude) entra pelo login na interface, colando o endereço de retorno no campo Callback URL.
+
+
+  Tudo fica em /config dentro dos dados do app: provedores, chaves, logins, plugins e uso. Atualização automática: a loja confere a imagem oficial todo dia (bump.py, modo tag) e sobe a versão deste app pra release mais nova do projeto; o Umbrel mostra o Atualizar.
+developer: yetone
+website: https://usemagpie.ai
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/yetone/magpie
+support: https://github.com/yetone/magpie/issues
+gallery: []
+releaseNotes: >-
+  Estreia na loja: Magpie 0.1.7548, imagem oficial ghcr.io/yetone/magpie, interface web com a senha do app (MAGPIE_WEB_KEY) e dados em /config. Entra no auto-update diário da loja (modo tag). (2026-12-24)
+dependencies: []
+path: ""
+deterministicPassword: true
+defaultUsername: ""
+defaultPassword: ""

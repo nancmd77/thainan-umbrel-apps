@@ -1,0 +1,41 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-magpie_web_1
+      APP_PORT: 3430
+
+  # A imagem oficial roda como nonroot (uid 65532) e grava tudo em /config;
+  # sem este dono, o bind em ${APP_DATA_DIR} nasce sem permissão de escrita.
+  init:
+    image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    restart: "no"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /data
+        chown 65532:65532 /data
+
+  # Imagem oficial ghcr.io/yetone/magpie (Dockerfile do repo: ENTRYPOINT /magpie,
+  # VOLUME /config, MAGPIE_ADDR 0.0.0.0:3425). O comando `web` sobe a interface
+  # na 3430, que também responde as rotas /v1 do gateway (doc oficial de Docker:
+  # atrás de proxy basta esta porta). Sem `web`, o contêiner é só o gateway (serve).
+  web:
+    image: ghcr.io/yetone/magpie:0.1.7548
+    restart: unless-stopped
+    stop_grace_period: 20s
+    mem_limit: 2g
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command: ["web", "--addr", "0.0.0.0:3430", "--no-open"]
+    environment:
+      TZ: America/Sao_Paulo
+      # Chave da interface web, fixa entre reinícios: é a senha do app no Umbrel.
+      MAGPIE_WEB_KEY: "${APP_PASSWORD}"
+      MAGPIE_NAME: "Magpie do Nonve"
+    volumes:
+      - ${APP_DATA_DIR}/data:/config
