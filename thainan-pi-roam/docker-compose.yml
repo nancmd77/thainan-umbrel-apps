@@ -1,0 +1,45 @@
+version: "3.7"
+
+# Pi Roam (earendil-works/pi, apps/roam) como servidor no Nonve.
+# start.sh é baixado do repo na partida. O Pi Roam (Node próprio + pi-env) fica em /data/home e é
+# instalado/atualizado pelo instalador oficial (canal stable) a cada partida; um vigia reinicia o app
+# quando o canal publica build nova. Acesso só por https://roam.thainancaldeira.com.br (túnel Cloudflare
+# nonve -> http://thainan-pi-roam_web_1:8799); a porta 8799 não é publicada no host.
+# Modelos: CLIProxy (thainan-cliproxyapi) com gpt-6.2-sol(low).
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-pi-roam_web_1
+      APP_PORT: 8800
+
+  web:
+    image: node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb
+    restart: unless-stopped
+    init: true
+    hostname: thainan-pi-roam
+    stop_grace_period: 40s
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      REF: main
+      TZ: America/Sao_Paulo
+      PI_ROAM_CHANNEL: stable
+      PUBLIC_HOST: roam.thainancaldeira.com.br
+      PAGE_PORT: "8800"
+      CHECK_HOURS: "6"
+      CLIPROXY_URL: http://thainan-cliproxyapi_web_1:8317/v1
+      CLIPROXY_MODEL: gpt-6.2-sol(low)
+      CLIPROXY_KEY: ${APP_THAINAN_CLIPROXYAPI_API_KEY}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /app /data/cache
+        f=start.sh
+        if curl -fsSL -m 30 "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/$${REF}/thainan-pi-roam/$$f" -o "/app/$$f.new"; then
+          mv "/app/$$f.new" "/app/$$f"; cp "/app/$$f" "/data/cache/$$f"; echo "baixado $$f"
+        else
+          echo "falhou $$f, usando cache"; cp "/data/cache/$$f" "/app/$$f"
+        fi
+        exec sh /app/start.sh
+    mem_limit: 2g
