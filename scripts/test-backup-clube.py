@@ -739,6 +739,13 @@ class BackupClubeTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
     def test_retencao_preserva_artefato_quando_leia_me_falha(self):
+        self.verificar_retencao_apos_falha_config(parcial=False)
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
+    def test_retencao_preserva_artefato_quando_copia_config_falha_parcialmente(self):
+        self.verificar_retencao_apos_falha_config(parcial=True)
+
+    def verificar_retencao_apos_falha_config(self, parcial):
         r = self.preparar_retencao()
         nome = r.atuais[0]
         local = r.config / 'artefatos' / nome
@@ -749,14 +756,23 @@ class BackupClubeTest(unittest.TestCase):
         historico.write_text(f'{nome} {r.dia(120)}\n')
         rclone = shlex.quote(shutil.which('rclone'))
         stub = self.stub('rclone', f'''
+            if [ {int(parcial)} = 1 ] && [ "$3" = copy ] && [ "$5" = 'backupclube:Backup do clube/config' ]; then
+                {rclone} "$1" "$2" copy "$4" "$5" --include '/diario/{r.arquivo}' --include '/artefatos/{nome}' || exit 2
+                exit 1
+            fi
             if [ "$3" = copyto ] && [ "$5" = 'backupclube:Backup do clube/config/LEIA-ME.txt' ]; then exit 1; fi
             exec {rclone} "$@"
         ''')
         status = self.rodar()
         self.assertFalse(status['config_enviado'])
-        self.assertEqual(status['erros'], ['config_leia_me', 'arquivos_aguardando_pacote'])
-        self.assertIn(f'{nome} {r.dia(0)}', historico.read_text().splitlines())
+        self.assertEqual(status['erros'], ['config_copia' if parcial else 'config_leia_me', 'arquivos_aguardando_pacote'])
+        self.assertEqual((status['buckets'], status['apagados']), (0, 0))
+        self.assertTrue((r.remoto / 'diario' / r.arquivo).is_file())
         self.assertTrue(remoto.is_file())
+        if parcial:
+            self.assertFalse((r.remoto / 'artefatos' / r.atuais[-1]).exists())
+        self.assertCountEqual(historico.read_text().splitlines(), [f'{n} {r.dia(0)}' for n in r.atuais])
+        self.assertTrue(descartavel.is_file())
 
         stub.unlink()
         local.unlink()
