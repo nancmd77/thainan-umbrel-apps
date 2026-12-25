@@ -24,7 +24,7 @@ services:
   # na 3430, que também responde as rotas /v1 do gateway (doc oficial de Docker:
   # atrás de proxy basta esta porta). Sem `web`, o contêiner é só o gateway (serve).
   web:
-    image: ghcr.io/yetone/magpie:0.1.7548
+    image: ghcr.io/yetone/magpie:0.1.7663
     restart: unless-stopped
     stop_grace_period: 20s
     mem_limit: 2g
