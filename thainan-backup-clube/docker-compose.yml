@@ -18,6 +18,8 @@ services:
         umask 077
 
         remote='backupclube:Backup do clube'
+        remoto_cifrado=$$remote/arquivos-cifrados
+        chave_arquivos=/data/chave/arquivos-crypt.conf
         # Retenção: apaga de vez o que tem mais de 90 dias, mas sempre guarda os 7 pacotes mais recentes.
         reter_dias=90 reter_minimo=7
         bucket_dumps=roost-backups
@@ -66,35 +68,78 @@ services:
           done
         }
 
+        senha_obscurecida() (
+          # 36 bytes dão 48 caracteres base64 sem padding. A senha em claro só passa pelo stdin.
+          senha=$$(head -c 36 /dev/urandom | base64 | tr '/+' '_-')
+          [ "$${#senha}" -eq 48 ] || exit 1
+          printf '%s\n' "$$senha" | rclone_local obscure -
+        )
+
+        gerar_chave_arquivos() {
+          mkdir -p /data/chave && chave_tmp=$$(mktemp "$$chave_arquivos.XXXXXX") &&
+            senha1=$$(senha_obscurecida) && senha2=$$(senha_obscurecida) || return 1
+          cat > "$$chave_tmp" <<EOF || return 1
+        [arquivoscifrados]
+        type = crypt
+        remote = $$remoto_cifrado
+        filename_encryption = standard
+        directory_name_encryption = true
+        password = $$senha1
+        password2 = $$senha2
+        EOF
+          chmod 400 "$$chave_tmp" && mv -nT "$$chave_tmp" "$$chave_arquivos"
+        }
+
+        preparar_arquivos() {
+          if [ ! -e "$$chave_arquivos" ] && [ ! -L "$$chave_arquivos" ]; then
+            # Só o código 3 do rclone (pasta ausente) equivale a uma listagem vazia.
+            rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" ||
+              [ "$$?" -eq 3 ] || { erro arquivos_chave_lista; return 1; }
+            if [ -s "$$tmp/cifrados" ]; then erro arquivos_chave_ausente; return 1; fi
+            gerar_chave_arquivos || { erro arquivos_chave_geracao; return 1; }
+          fi
+          # Valide a mesma cópia que será anexada. O BusyBox awk pode truncar linhas em NUL.
+          secao=$$tmp/arquivos-crypt.conf
+          if [ ! -f "$$chave_arquivos" ] || ! LC_ALL=C tr '\000' '!' < "$$chave_arquivos" > "$$secao" ||
+             ! LC_ALL=C awk -v remoto="$$remoto_cifrado" '
+            NR == 1 && $$0 == "[arquivoscifrados]" { next }
+            NR == 2 && $$0 == "type = crypt" { next }
+            NR == 3 && $$0 == "remote = " remoto { next }
+            NR == 4 && $$0 == "filename_encryption = standard" { next }
+            NR == 5 && $$0 == "directory_name_encryption = true" { next }
+            NR == 6 && /^password = [a-zA-Z0-9_-]+$$/ && length($$3) >= 23 && length($$3) % 4 != 1 { next }
+            NR == 7 && /^password2 = [a-zA-Z0-9_-]+$$/ && length($$3) >= 23 && length($$3) % 4 != 1 { next }
+            { exit 1 }
+            END { if (NR != 7) exit 1 }
+          ' "$$secao"; then
+            erro arquivos_chave_invalida
+            return 1
+          fi
+          { printf '\n' && cat "$$secao"; } >> "$$tmp/rclone.conf" || { erro arquivos_chave_config; return 1; }
+        }
+
         copiar_buckets() {
           if ! rclone_local lsd minioclube: > "$$tmp/buckets" 2>/dev/null; then erro minio_lista; return; fi
           while read -r tamanho data hora itens bucket; do
-            [ -n "$$bucket" ] || continue
+            [ -n "$$bucket" ] && [ "$$bucket" != "$$bucket_dumps" ] || continue
             buckets=$$((buckets + 1))
             case $$bucket in
               config|status.json|removidos) erro bucket_nome_reservado; continue ;;
             esac
-            if [ "$$bucket" = "$$bucket_dumps" ]; then
-              # Dumps diários: cópia simples; não reenvia o que já passou da retenção.
-              set -- copy --max-age "$$((reter_dias + 1))d"
-            else
-              # Arquivos dos membros: espelho. O que some na origem vai para removidos/<dia> e sai em 90 dias.
-              # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
-              origem_tem=$$(rclone_local lsf -R --files-only "minioclube:$$bucket" 2>/dev/null | head -n 1)
-              destino_tem=$$(rclone_local lsf -R --files-only "$$remote/$$bucket" 2>/dev/null | head -n 1)
-              if [ -z "$$origem_tem" ] && [ -n "$$destino_tem" ]; then
-                erro bucket_origem_vazia
-                continue
-              fi
-              set -- sync --backup-dir "$$remote/removidos/$$dia/$$bucket"
+            # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
+            rclone_local lsf -R --files-only "minioclube:$$bucket" > "$$tmp/origem" 2>/dev/null || { erro bucket_lista; continue; }
+            if [ ! -s "$$tmp/origem" ]; then
+              rclone_local lsf -R --files-only "arquivoscifrados:$$bucket" > "$$tmp/destino" 2>/dev/null ||
+                [ "$$?" -eq 3 ] || { erro bucket_lista; continue; }
+              if [ -s "$$tmp/destino" ]; then erro bucket_origem_vazia; continue; fi
             fi
-            if ! rclone_local "$$@" "minioclube:$$bucket" "$$remote/$$bucket" \
+            if ! rclone_local sync "minioclube:$$bucket" "arquivoscifrados:$$bucket" \
+                 --backup-dir "arquivoscifrados:removidos/$$dia/$$bucket" \
                  --fast-list --transfers 4 --use-json-log --stats-one-line \
                  --stats 24h --stats-log-level NOTICE > "$$tmp/copia.log" 2>&1; then
               erro bucket_copia
-            elif [ "$$bucket" = "$$bucket_dumps" ]; then
-              reter_pacotes "$$remote/$$bucket/backups" 'backup-????-??-??T*.sql.gz' \
-                '^backup-([0-9]{4}-[0-9]{2}-[0-9]{2})T[0-9A-Za-z-]+\.sql\.gz$$' || erro retencao_dumps
+            elif ! rclone_local cryptcheck "minioclube:$$bucket" "arquivoscifrados:$$bucket" >/dev/null 2>&1; then
+              erro bucket_conferencia
             fi
             enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$tmp/copia.log" | tail -n 1)
             if [ -n "$$enviados" ]; then bytes=$$((bytes + enviados)); else erro bucket_bytes; fi
@@ -123,17 +168,14 @@ services:
         }
 
         reter_removidos() {
-          if ! rclone_local lsf "$$remote/removidos" --dirs-only --max-depth 1 > "$$tmp/removidos" 2>/dev/null; then
-            # A pasta só existe depois que algo some na origem.
-            rclone_local lsf "$$remote" --dirs-only --max-depth 1 --include '/removidos/' > "$$tmp/raiz" 2>/dev/null || return 1
-            [ -s "$$tmp/raiz" ] && return 1
-            return 0
-          fi
+          # A pasta só existe depois que algo some na origem.
+          rclone_local lsf arquivoscifrados:removidos --dirs-only --max-depth 1 > "$$tmp/removidos" 2>/dev/null ||
+            { [ "$$?" -eq 3 ]; return; }
           while IFS= read -r pasta; do
             data_pasta=$${pasta%/}
             printf '%s\n' "$$data_pasta" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || continue
             [ "$$(printf '%s' "$$data_pasta" | tr -d -)" -lt "$$corte_n" ] || continue
-            rclone_local purge "$$remote/removidos/$$data_pasta" --drive-use-trash=false >/dev/null 2>&1 || return 1
+            rclone_local purge "arquivoscifrados:removidos/$$data_pasta" --drive-use-trash=false >/dev/null 2>&1 || return 1
             apagados=$$((apagados + 1))
           done < "$$tmp/removidos"
         }
@@ -161,8 +203,29 @@ services:
             return
           fi
           if ! printf '%s\n' \
-            'Backup de recuperação do clube: pacotes diários e artefatos cifrados com age.' \
-            'Guarde a chave privada fora do servidor. Ela não é enviada ao Drive.' \
+            'O que há em Backup do clube no Google Drive:' \
+            'config/diario: pacote diário cifrado com age, com o banco inteiro. Os dumps de roost-backups não são mais enviados.' \
+            'config/artefatos: artefatos do front, backend, pgdump15 e MinIO cifrados com age.' \
+            'arquivos-cifrados: fotos e arquivos dos membros cifrados com rclone crypt, inclusive os nomes.' \
+            'Dentro de arquivos-cifrados, removidos/<dia> guarda os arquivos que saíram do espelho.' \
+            'status.json: resultado da última rodada.' \
+            '' \
+            'O Drive guarda 90 dias de pacotes diários e sempre mantém no mínimo os 7 mais recentes.' \
+            'Os artefatos necessários para os pacotes guardados ficam, e os arquivos em removidos saem após 90 dias.' \
+            '' \
+            'Como restaurar:' \
+            '1. Pacote diário: age -d -i clube-backup.agekey clube-config-AAAA-MM-DD.tar.age | tar -x' \
+            '2. Artefato: age -d -i clube-backup.agekey front-XXXX.tar.gz.age | tar -xz' \
+            '   Faça o mesmo para backend, pgdump15 e MinIO. A lista do dia está em artefatos.txt no pacote.' \
+            '3. Fotos: crie no rclone.conf um remote Google Drive chamado backupclube, na conta do backup.' \
+            '   Nesse mesmo arquivo, cole a seção de chave/arquivos-crypt.conf do pacote decifrado.' \
+            '   Se o pacote foi criado antes da chave, use um pacote posterior ou a cópia guardada fora do servidor.' \
+            '   Depois rode:' \
+            '   rclone copy arquivoscifrados:roost-uploads ./clube-in/roost-uploads' \
+            '   Para o kit restaurar.sh, crie a pasta vazia: mkdir -p ./clube-in/roost-backups' \
+            '   Apague o rclone.conf de restauração com a chave depois de usar.' \
+            '' \
+            'Guarde a chave privada age fora do servidor e do Drive. A seção crypt fica em data/chave/arquivos-crypt.conf no servidor e dentro do pacote cifrado; guarde uma cópia segura fora do servidor junto com a chave age.' \
             'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \
             "Chave pública: $$publico" > "$$tmp/LEIA-ME.txt" ||
              ! rclone_local copyto "$$tmp/LEIA-ME.txt" "$$remote/config/LEIA-ME.txt" --checksum >/dev/null 2>&1; then
@@ -245,11 +308,11 @@ services:
           inicio=$$(date '+%FT%T%z')
           exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
-          erros='' buckets=0 bytes=0 config_enviado=false tmp='' apagados=0
+          erros='' buckets=0 bytes=0 config_enviado=false tmp='' chave_tmp='' apagados=0
           dia=$${inicio%%T*}
           corte=$$(date -d "@$$(($$(date +%s) - reter_dias * 86400))" +%F)
           corte_n=$$(printf '%s' "$$corte" | tr -d -)
-          trap '[ -z "$$tmp" ] || rm -rf "$$tmp"' EXIT
+          trap '[ -z "$$tmp" ] || rm -rf "$$tmp"; [ -z "$$chave_tmp" ] || rm -f "$$chave_tmp"' EXIT
           trap 'exit 1' HUP INT TERM
           find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} + || erro logs_retencao
           esperar_pacote "$$1"
@@ -260,7 +323,7 @@ services:
                ! chmod 600 "$$tmp/rclone.conf"; then
             erro rclone_config
           else
-            copiar_buckets
+            if preparar_arquivos 2>/dev/null; then copiar_buckets; fi
             copiar_config
             if [ "$$config_enviado" = true ]; then reter_config; fi
           fi
@@ -608,9 +671,13 @@ services:
             etapa=versoes
             registrar_versoes > "$$pacote/VERSOES.txt" || exit 1
             etapa=manifesto
+            if [ -e /data/chave/arquivos-crypt.conf ]; then
+              mkdir -p "$$pacote/chave" && cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" || exit 1
+            fi
             printf '%s\n' \
               'db/: papéis, dump lógico do Postgres e relatório de conferência (contagens após o dump).' \
               'cfg/ e app/: configuração, segredos e definições do app do clube.' \
+              'chave/arquivos-crypt.conf: seção rclone crypt que decifra Backup do clube/arquivos-cifrados (fotos dos membros).' \
               'VERSOES.txt e artefatos.txt: versões e arquivos cifrados necessários para restaurar.' \
               'MANIFEST.sha256: checksums dos arquivos deste pacote.' \
               'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \

@@ -45,6 +45,7 @@ class BackupClubeTest(unittest.TestCase):
         self.clube = self.root / 'clube'
         self.tmp = self.root / 'tmp'
         self.bin = self.root / 'bin'
+        self.chave_arquivos = self.data / 'chave/arquivos-crypt.conf'
         for path in (self.data / 'logs', self.tmp, self.bin):
             path.mkdir(parents=True)
         self.env = {**os.environ, 'TMPDIR': str(self.tmp), 'PATH': f'{self.bin}:{os.environ["PATH"]}'}
@@ -124,7 +125,7 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(self.shell('backup', script).splitlines(), ['esperou', 'false:pacote_falhou'])
 
     def test_compose_e_sigilo(self):
-        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.2.2')
+        self.assertEqual(yaml.safe_load((APP / 'umbrel-app.yml').read_text())['version'], '0.3.0')
         for nome, script in SCRIPTS.items():
             with self.subTest(nome=nome):
                 subprocess.run(['/bin/sh', '-n'], input=script, text=True, check=True)
@@ -138,82 +139,73 @@ class BackupClubeTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
     def test_incremental_retencao_e_status_inclusive_em_falha(self):
-        origem = self.root / 'origem'
-        drive = self.root / 'drive'
-        destino = drive / 'Backup do clube'
-        for bucket, arquivo, conteudo in [('arquivos', 'foto', b'123'), ('backups', 'dump', b'12345')]:
-            (origem / bucket).mkdir(parents=True)
-            (origem / bucket / arquivo).write_bytes(conteudo)
-        (destino / 'arquivos').mkdir(parents=True)
-        sobra = destino / 'arquivos' / 'so-no-drive'
-        sobra.write_text('manter')
-        conf = self.data / 'rclone.conf'
-        conf.write_text(f'[minioclube]\ntype = alias\nremote = {origem}\n'
-                        f'[backupclube]\ntype = alias\nremote = {drive}\n')
-        conf.chmod(0o400)
-        (self.data / 'chave').mkdir()
+        r = self.preparar_retencao()
         destinatario = self.data / 'chave/destinatario.txt'
-        destinatario.write_text(PUBLICA + '\n')
         (self.data / 'chave/clube-backup.agekey').write_text(CHAVE_FICTICIA)
-        config = self.data / 'saida/config'
-        (config / 'diario').mkdir(parents=True)
-        (config / 'artefatos').mkdir()
-        arquivo = f'clube-config-{DIA}.tar.age'
-        (config / 'diario' / arquivo).write_bytes(b'abc')
-        nomes = [f'{nome}-{"a" * 16}.tar.gz.age' for nome in COMPONENTES]
-        (self.data / 'artefatos-atuais.txt').write_text('\n'.join(nomes) + '\n')
-        for nome in nomes:
-            path = config / 'artefatos' / nome
-            path.write_text(nome)
-            datar(path, 70)
-        for nome in ('.minio-id', 'debug.txt', 'front-incompleto.tar.gz.age.tmp'):
-            (config / 'artefatos' / nome).write_text('somente local')
-        remoto = destino / 'config'
-        (remoto / 'diario').mkdir(parents=True)
-        (remoto / 'artefatos').mkdir()
-        apagar = [remoto / 'artefatos/minio-0123456789abcdef.tar.gz.age']
-        manter = [remoto / 'diario/nao-e-pacote.tar.age', remoto / 'artefatos/front-outra-coisa.tar.gz.age']
-        for path in apagar + manter:
-            path.touch()
-            datar(path, 200)
-        velho = (datetime.now(ZoneInfo('America/Sao_Paulo')).date() - timedelta(days=200)).isoformat()
-        (self.data / 'artefatos-vistos.txt').write_text(f'{apagar[0].name} {velho}\n')
-        self.pacote_json(True, datetime.now(timezone.utc))
-
-        def rodada():
-            self.shell('backup', self.script('backup') + '\nrodada teste')
-            status = (self.data / 'ultimo.json').read_bytes()
-            self.assertEqual((destino / 'status.json').read_bytes(), status)
-            self.assertEqual(list(self.tmp.iterdir()), [])
-            return json.loads(status)
-
+        (r.config / 'artefatos/debug.txt').write_text('somente local')
+        (r.config / 'artefatos/front-incompleto.tar.gz.age.tmp').write_text('somente local')
+        (r.remoto / 'diario/nao-e-pacote.tar.age').touch()
+        conf = self.data / 'rclone.conf'
+        conf_original = conf.read_bytes()
+        conf.chmod(0o400)
+        foto = r.origem / 'roost-uploads/foto'
+        pasta = foto.parent / 'album'
+        pasta.mkdir()
+        (pasta / 'outra.jpg').write_bytes(b'foto original')
         antigo = self.data / 'logs/backup-2000-01-01.log'
         antigo.touch()
         datar(antigo, 31)
-        status = rodada()
-        self.assertEqual((status['ok'], status['buckets'], status['bytes']), (True, 2, 8))
-        self.assertEqual(status['pacote'], {'ok': True, 'data': DIA, 'arquivo': arquivo})
+
+        status = self.rodar()
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(status['buckets'], 1)
+        self.assertGreater(status['bytes'], 0)
+        self.assertEqual(status['pacote'], {'ok': True, 'data': r.dia(1), 'arquivo': r.arquivo})
         self.assertTrue(status['config_enviado'])
-        self.assertIn(PUBLICA, (remoto / 'LEIA-ME.txt').read_text())
-        self.assertEqual((remoto / 'diario' / arquivo).read_bytes(), b'abc')
-        self.assertEqual({p.name for p in (remoto / 'artefatos').iterdir()}, set(nomes) | {manter[1].name})
-        self.assertTrue(all(path.exists() for path in manter))
-        self.assertFalse(any(path.exists() for path in apagar))
-        self.assertEqual((destino / 'backups/dump').read_bytes(), b'12345')
-        # Espelho: o que só existia no Drive vai para removidos/<dia>/<bucket>, não some na hora.
-        self.assertFalse(sobra.exists())
-        hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y-%m-%d')
-        self.assertEqual((destino / 'removidos' / hoje / 'arquivos/so-no-drive').read_text(), 'manter')
+        self.assertEqual((r.remoto / 'diario' / r.arquivo).read_bytes(), b'abc')
+        self.assertTrue((r.remoto / 'diario/nao-e-pacote.tar.age').exists())
+        self.assertEqual({p.name for p in (r.remoto / 'artefatos').iterdir()}, set(r.atuais))
+        self.assertEqual(list(r.dumps.iterdir()), [])
+        self.assertFalse((r.destino / 'roost-uploads').exists())
         self.assertFalse(antigo.exists())
-        self.assertEqual(rodada()['bytes'], 0)
+
+        self.assertEqual(self.chave_arquivos.stat().st_mode & 0o777, 0o400)
+        chave_original = sha(self.chave_arquivos)
+        inode = self.chave_arquivos.stat().st_ino
+        brutos = list((r.destino / 'arquivos-cifrados').rglob('*'))
+        self.assertTrue(brutos)
+        self.assertTrue({'roost-uploads', 'album', 'foto', 'outra.jpg'}.isdisjoint(p.name for p in brutos))
+        self.assertEqual(len([p for p in brutos if p.is_file()]), 2)
+        self.assertFalse(any(p.read_bytes() in (b'f', b'foto original') for p in brutos if p.is_file()))
+        restaurado = self.root / 'restaurado'
+        self.rclone('copy', 'arquivoscifrados:roost-uploads', restaurado)
+        self.assertEqual(sha(restaurado / 'foto'), sha(foto))
+        self.assertEqual(sha(restaurado / 'album/outra.jpg'), sha(pasta / 'outra.jpg'))
+        self.rclone('cryptcheck', 'minioclube:roost-uploads', 'arquivoscifrados:roost-uploads')
+        self.assertEqual(self.rodar()['bytes'], 0)
+        self.assertTrue(sha(self.chave_arquivos) == chave_original and self.chave_arquivos.stat().st_ino == inode)
+        self.assertTrue(conf.read_bytes() == conf_original, 'configuração montada foi alterada')
         self.assertEqual(conf.stat().st_mode & 0o777, 0o400)
 
-        leia_me = remoto / 'LEIA-ME.txt'
+        foto.unlink()
+        status = self.rodar()
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(self.rclone('lsf', '-R', '--files-only', 'arquivoscifrados:roost-uploads'), 'album/outra.jpg\n')
+        self.assertEqual(self.rclone('cat', f'arquivoscifrados:removidos/{r.dia(0)}/roost-uploads/foto'), 'f')
+
+        leia_me = r.remoto / 'LEIA-ME.txt'
+        for trecho in (PUBLICA, 'config/diario', 'config/artefatos', 'arquivos-cifrados', 'removidos/<dia>', 'status.json',
+                       'age -d -i clube-backup.agekey clube-config-AAAA-MM-DD.tar.age | tar -x',
+                       'age -d -i clube-backup.agekey front-XXXX.tar.gz.age | tar -xz',
+                       'rclone copy arquivoscifrados:roost-uploads ./clube-in/roost-uploads',
+                       'mkdir -p ./clube-in/roost-backups', 'docs/RESTAURAR-CLUBE.md'):
+            self.assertIn(trecho, leia_me.read_text())
+        self.conferir_sigilo(r)
         for tamanho in (1000, 1957, 4000):
             with self.subTest(tamanho_pq=tamanho):
                 publica_pq = 'age1pq1' + 'a' * (tamanho - 7)
                 destinatario.write_text(publica_pq + '\n')
-                status = rodada()
+                status = self.rodar()
                 self.assertTrue(status['ok'], status)
                 self.assertTrue(status['config_enviado'])
                 self.assertEqual(leia_me.read_text().splitlines()[-1], f'Chave pública: {publica_pq}')
@@ -228,29 +220,77 @@ class BackupClubeTest(unittest.TestCase):
                                ('segunda linha inválida', PUBLICA + '\ninvalida\n')]:
             with self.subTest(invalido=nome):
                 destinatario.write_text(invalido)
-                status = rodada()
+                status = self.rodar()
                 self.assertFalse(status['ok'])
                 self.assertFalse(status['config_enviado'])
                 self.assertEqual(status['erros'], ['config_destinatario'])
                 self.assertEqual(leia_me.read_text(), ultimo_leia_me)
         destinatario.write_text(PUBLICA + '\n')
 
-        (destino / 'arquivos').rename(destino / 'arquivos-anteriores')
-        (destino / 'arquivos').touch()  # Impede a cópia do primeiro bucket.
-        (origem / 'backups/outro').write_bytes(b'12')
-        self.pacote_json(False, datetime.now(timezone.utc))
-        status = rodada()
-        self.assertEqual((status['ok'], status['buckets'], status['bytes']), (False, 2, 2))
-        self.assertIn('bucket_copia', status['erros'])
-        self.assertIn('pacote_falhou', status['erros'])
-        self.assertEqual((destino / 'backups/outro').read_bytes(), b'12')
-        self.assertFalse(any(CHAVE_FICTICIA.encode() in p.read_bytes() for p in destino.rglob('*') if p.is_file()))
-
-        self.pacote_json(True, datetime.now(timezone.utc))
-        (config / 'diario' / arquivo).unlink()
-        status = rodada()
+        rclone = shlex.quote(shutil.which('rclone'))
+        for comando, erro in (('sync', 'bucket_copia'), ('cryptcheck', 'bucket_conferencia')):
+            with self.subTest(comando=comando):
+                self.stub('rclone', f'if [ "$3" = {comando} ]; then echo {shlex.quote(CHAVE_FICTICIA)} >&2; exit 1; fi\n'
+                                    f'exec {rclone} "$@"\n')
+                self.pacote_json(False, datetime.now(timezone.utc))
+                status = self.rodar()
+                self.assertFalse(status['ok'])
+                self.assertEqual(status['buckets'], 1)
+                self.assertIn(erro, status['erros'])
+                self.assertIn('pacote_falhou', status['erros'])
+                self.conferir_sigilo(r)
+        (self.bin / 'rclone').unlink()
+        self.pacote_json(True, datetime.now(timezone.utc), r.dia(1))
+        (r.config / 'diario' / r.arquivo).unlink()
+        status = self.rodar()
         self.assertFalse(status['config_enviado'])
         self.assertIn('pacote_arquivo_ausente', status['erros'])
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
+    def test_chave_arquivos_ausente_ou_invalida(self):
+        r = self.preparar_retencao()
+        bruto = r.destino / 'arquivos-cifrados/pasta/objeto'
+        bruto.parent.mkdir(parents=True)
+        bruto.write_bytes(b'objeto ja cifrado')
+
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['arquivos_chave_ausente'])
+        self.assertEqual(status['buckets'], 0)
+        self.assertTrue(status['config_enviado'])
+        self.assertFalse(self.chave_arquivos.exists())
+        self.assertEqual([p for p in bruto.parents[1].rglob('*') if p.is_file()], [bruto])
+        self.assertEqual(bruto.read_bytes(), b'objeto ja cifrado')
+
+        bruto.unlink()
+        rclone = shlex.quote(shutil.which('rclone'))
+        self.stub('rclone', 'if [ "$3" = lsf ] && [ "$6" = "backupclube:Backup do clube/arquivos-cifrados" ]; '
+                            f'then echo {shlex.quote(CHAVE_FICTICIA)} >&2; exit 1; fi\nexec {rclone} "$@"\n')
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['arquivos_chave_lista'])
+        self.assertFalse(self.chave_arquivos.exists())
+        (self.bin / 'rclone').unlink()
+
+        self.assertTrue(self.rodar()['ok'])
+        secao = self.chave_arquivos.read_text()
+        self.chave_arquivos.unlink()
+        for nome, invalida in [('seção', secao.replace('[arquivoscifrados]', '[outro]')),
+                               ('tipo', secao.replace('type = crypt', 'type = alias')),
+                               ('destino', secao.replace('Backup do clube/arquivos-cifrados', 'outra pasta')),
+                               ('nomes', secao.replace('filename_encryption = standard', 'filename_encryption = off')),
+                               ('senha', re.sub(r'(?m)^password = .*$', 'password = ', secao)),
+                               ('salt', re.sub(r'(?m)^password2 = .*$', 'password2 = ', secao)),
+                               ('NUL', secao.replace('crypt\n', 'crypt\0\n')),
+                               ('extra', secao + '[outra-secao]\ntype = local\n')]:
+            with self.subTest(nome=nome):
+                self.chave_arquivos.write_text(invalida)
+                (r.origem / 'roost-uploads/nova').write_bytes(b'outra foto')
+                status = self.rodar()
+                self.assertEqual(status['erros'], ['arquivos_chave_invalida'])
+                self.assertEqual(status['buckets'], 0)
+                self.assertTrue(self.chave_arquivos.read_text() == invalida)
+        self.chave_arquivos.write_text(secao)
+        self.assertEqual(self.rclone('lsf', 'arquivoscifrados:roost-uploads'), 'foto\n')
+        self.conferir_sigilo(r)
 
     def preparar_retencao(self):
         fuso = ZoneInfo('America/Sao_Paulo')
@@ -290,8 +330,28 @@ class BackupClubeTest(unittest.TestCase):
         return r
 
     def rodar(self):
-        self.shell('backup', self.script('backup') + '\nrodada teste')
-        return json.loads((self.data / 'ultimo.json').read_text())
+        self.assertTrue(self.shell('backup', self.script('backup') + '\nrodada teste') == '', 'saída inesperada da rodada')
+        status = (self.data / 'ultimo.json').read_bytes()
+        self.assertTrue((self.root / 'drive/Backup do clube/status.json').read_bytes() == status, 'status remoto difere')
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertEqual(list(self.chave_arquivos.parent.glob('arquivos-crypt.conf.*')), [])
+        return json.loads(status)
+
+    def rclone(self, *args):
+        conf = self.root / 'restaurar.conf'
+        conf.touch(mode=0o600, exist_ok=True)
+        conf.write_bytes((self.data / 'rclone.conf').read_bytes() + b'\n' + self.chave_arquivos.read_bytes())
+        return subprocess.run(['rclone', '--config', conf, *args], text=True, capture_output=True,
+                              check=True, timeout=30, env=self.env).stdout
+
+    def conferir_sigilo(self, r):
+        credenciais = re.findall(r'(?m)^password2? = (\S+)$', self.chave_arquivos.read_text())
+        self.assertEqual(len(set(credenciais)), 2)
+        for path in [*r.destino.rglob('*'), *self.data.glob('logs/*.log'), self.data / 'ultimo.json']:
+            if path.is_file():
+                conteudo = path.read_bytes()
+                self.assertFalse(any(segredo.encode() in conteudo for segredo in [*credenciais, CHAVE_FICTICIA]),
+                                 f'credencial exposta em {path.name}')
 
     def artefato_remoto(self, r, nome, dias=200):
         path = r.remoto / 'artefatos' / nome
@@ -313,9 +373,10 @@ class BackupClubeTest(unittest.TestCase):
         (r.remoto / 'diario/nao-e-pacote.tar.age').write_bytes(b'x')
         ordenados = sorted(diarios, reverse=True)
         esperados = {n for i, n in enumerate(ordenados) if i < 7 or n[13:23] >= corte}
-        # Dumps no Drive: 5 antigos + o novo = 6 (< 7), nada sai mesmo com 95 e 96 dias.
-        for n in (1, 2, 3, 95, 96):
+        # Dumps antigos no Drive ficam intocados mesmo com mais de 90 dias e mais de 7 arquivos.
+        for n in (1, 2, 3, 95, 96, 97, 98, 120):
             (r.dumps / f'backup-{dia(n)}T06-30-00-000Z.sql.gz').write_bytes(b'd')
+        dumps_antes = {p.name: sha(p) for p in r.dumps.iterdir()}
         # Artefatos fora do pacote atual: visto há 30 dias fica, visto há 120 sai, sem histórico e velho sai.
         recente, antigo = f'front-{"b" * 16}.tar.gz.age', f'backend-{"c" * 16}.tar.gz.age'
         sem_historico = f'minio-{"d" * 16}.tar.gz.age'
@@ -326,37 +387,30 @@ class BackupClubeTest(unittest.TestCase):
         (r.config / 'artefatos' / anterior).write_text(anterior)
         self.artefato_remoto(r, anterior)
         (self.data / 'artefatos-vistos.txt').write_text(f'{recente} {dia(30)}\n{antigo} {dia(120)}\n')
-        # Removidos: pasta de 100 dias sai, a de 10 fica.
-        for n in (100, 10):
-            pasta = r.destino / 'removidos' / dia(n) / 'roost-uploads'
-            pasta.mkdir(parents=True)
-            (pasta / 'x').write_text('x')
+        # Removidos do crypt: só sai a pasta anterior ao corte. A pasta antiga em claro fica.
+        primeiro = self.rodar()
+        self.assertTrue(primeiro['ok'], primeiro)
+        for n in (100, 90, 10):
+            self.rclone('copyto', r.origem / 'roost-uploads/foto', f'arquivoscifrados:removidos/{dia(n)}/roost-uploads/x')
+        claro = r.destino / 'removidos' / dia(100) / 'roost-uploads/x'
+        claro.parent.mkdir(parents=True)
+        claro.write_text('manter')
 
         status = self.rodar()
         self.assertTrue(status['ok'], status)
         self.assertEqual({p.name for p in (r.remoto / 'diario').iterdir()}, esperados | {'nao-e-pacote.tar.age'})
         self.assertIn(r.arquivo, esperados)
         self.assertEqual(len(esperados), 7)
-        self.assertEqual(len(list(r.dumps.iterdir())), 6)
-        self.assertFalse((r.dumps / velho.name).exists())
+        self.assertEqual({p.name: sha(p) for p in r.dumps.iterdir()}, dumps_antes)
         self.assertEqual({p.name for p in (r.remoto / 'artefatos').iterdir()}, set(r.atuais) | {recente, anterior})
-        self.assertFalse((r.destino / 'removidos' / dia(100)).exists())
-        self.assertTrue((r.destino / 'removidos' / dia(10) / 'roost-uploads/x').exists())
-        self.assertEqual(status['apagados'], (len(diarios) - 7) + 2 + 1)
+        self.assertEqual(set(self.rclone('lsf', '--dirs-only', 'arquivoscifrados:removidos').splitlines()),
+                         {f'{dia(90)}/', f'{dia(10)}/'})
+        self.assertEqual(claro.read_text(), 'manter')
+        self.assertEqual(primeiro['apagados'], (len(diarios) - 7) + 2)
+        self.assertEqual(status['apagados'], 1)
         vistos = dict(l.split() for l in (self.data / 'artefatos-vistos.txt').read_text().splitlines())
         self.assertEqual(vistos, {**{n: dia(0) for n in r.atuais}, recente: dia(30)})
         self.assertEqual(json.loads(r.status_json.read_text())['ok'], True)
-
-        # Dumps acima do mínimo: saem os que passam de 90 dias além dos 7 mais recentes.
-        for n in (97, 98, 120):
-            (r.dumps / f'backup-{dia(n)}T06-30-00-000Z.sql.gz').write_bytes(b'd')
-        status = self.rodar()
-        self.assertTrue(status['ok'], status)
-        restantes = sorted(p.name for p in r.dumps.iterdir())
-        self.assertEqual(len(restantes), 7)
-        self.assertNotIn(f'backup-{dia(120)}T06-30-00-000Z.sql.gz', restantes)
-        self.assertNotIn(f'backup-{dia(98)}T06-30-00-000Z.sql.gz', restantes)
-        self.assertIn(f'backup-{dia(0)}T06-30-00-000Z.sql.gz', restantes)
 
         # Sem lixeira do Drive: o rclone recebe --drive-use-trash=false em toda exclusão.
         script = SCRIPTS['backup']
@@ -408,11 +462,9 @@ class BackupClubeTest(unittest.TestCase):
 
         # Origem vazia com Drive cheio: não espelha, avisa e não move nada para removidos.
         (r.origem / 'roost-uploads/foto').unlink()
-        (r.destino / 'roost-uploads').mkdir(exist_ok=True)
-        (r.destino / 'roost-uploads/foto').write_bytes(b'f')
         status = self.rodar()
         self.assertIn('bucket_origem_vazia', status['erros'])
-        self.assertTrue((r.destino / 'roost-uploads/foto').exists())
+        self.assertEqual(self.rclone('cat', 'arquivoscifrados:roost-uploads/foto'), 'f')
 
     def test_pacote_tar_manifesto_rotacao_cache_e_limpeza(self):
         clube_data = self.clube / 'data'
@@ -542,7 +594,25 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(set(originais), set(COMPONENTES))
         self.assertEqual(leituras.read_text().splitlines(), ['leitura'])
         inode = (artefatos / originais['minio']).stat().st_ino
+        credencial_ficticia = 'OBSCURED-FICTICIO-NAO-PROPAGAR'
+        chave_crypt = ('[arquivoscifrados]\n'
+                      'type = crypt\n'
+                      'remote = backupclube:Backup do clube/arquivos-cifrados\n'
+                      'filename_encryption = standard\n'
+                      'directory_name_encryption = true\n'
+                      f'password = {credencial_ficticia}\npassword2 = {credencial_ficticia}2\n').encode()
+        self.chave_arquivos.write_bytes(chave_crypt)
+        self.chave_arquivos.chmod(0o400)
         self.assertTrue(rodada()['ok'])
+        with tarfile.open(tar_path) as tar:
+            membro = tar.getmember(base + 'chave/arquivos-crypt.conf')
+            self.assertEqual(membro.mode & 0o777, 0o400)
+            self.assertTrue(tar.extractfile(membro).read() == chave_crypt)
+            manifesto = tar.extractfile(base + 'MANIFEST.sha256').read().decode()
+            self.assertIn(f'{hashlib.sha256(chave_crypt).hexdigest()}  ./chave/arquivos-crypt.conf', manifesto.splitlines())
+            leia_me = tar.extractfile(base + 'LEIA-ME.txt').read().decode()
+            self.assertTrue('chave/arquivos-crypt.conf: seção rclone crypt' in leia_me)
+            self.assertFalse(credencial_ficticia in leia_me)
         self.assertEqual(leituras.read_text().splitlines(), ['leitura'])
         self.assertEqual((artefatos / originais['minio']).stat().st_ino, inode)
         for versao in ('segunda', 'terceira'):
@@ -568,8 +638,8 @@ class BackupClubeTest(unittest.TestCase):
         age.write_bytes(age_original)
         self.assertTrue(rodada()['ok'])
         for arquivo in (self.data / 'pacote.json', self.data / f'logs/pacote-{DIA}.log'):
-            self.assertNotIn(SENHA_FICTICIA, arquivo.read_text())
-            self.assertNotIn(CHAVE_FICTICIA, arquivo.read_text())
+            self.assertFalse(any(segredo in arquivo.read_text() for segredo in
+                                 (SENHA_FICTICIA, CHAVE_FICTICIA, credencial_ficticia)))
 
 
 if __name__ == '__main__':

@@ -4,24 +4,26 @@ name: Backup do clube
 tagline: Backup diário do clube para recuperação em outro servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
 category: developer
-version: "0.2.2"
+version: "0.3.0"
 port: 0
 description: >-
   Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
-  do Postgres, papéis, configurações e segredos do clube, além dos artefatos do
-  front, backend, pgdump15 e MinIO. Às 04:30, envia o pacote ao Google Drive e copia os
-  buckets do MinIO para Backup do clube/<bucket>. Na partida, os serviços rodam após um e dois minutos, respectivamente.
-  Os pacotes ficam em Backup do clube/config. Retenção de 90 dias, sempre com
-  os 7 pacotes mais recentes guardados: pacotes diários e dumps do bucket
-  roost-backups saem pela data do nome; artefatos saem 90 dias depois de deixarem
-  de ser o atual. Os demais buckets são espelhados: o que some na origem vai para
-  Backup do clube/removidos/<dia> e sai depois de 90 dias. As exclusões da
-  retenção são definitivas, sem passar pela lixeira do Drive.
+  de todo o banco Postgres, papéis, configurações e segredos do clube. Também cifra
+  os artefatos do front, backend, pgdump15 e MinIO com age. Às 04:30, envia o pacote
+  e os artefatos para Backup do clube/config no Google Drive. Os dumps do bucket
+  roost-backups não são mais enviados. As fotos e os arquivos dos membros são
+  espelhados em Backup do clube/arquivos-cifrados, com conteúdo e nomes cifrados
+  por rclone crypt. Na partida, os serviços rodam após um e dois minutos, respectivamente.
 
-  Copie a chave privada data/chave/clube-backup.agekey para um local seguro fora
-  do servidor. Ela nunca vai para o Drive e é indispensável para restaurar o clube.
-  A chave pública fica em data/chave/destinatario.txt. O backup aceita a chave
-  pública pós-quântica do age 1.4 no LEIA-ME e no status.
+  No Drive, os pacotes diários ficam por 90 dias, sempre com os 7 mais recentes
+  guardados. Os artefatos necessários para restaurar esses pacotes também ficam.
+  O que some do espelho vai para removidos/<dia> dentro da área cifrada e sai
+  após 90 dias. A retenção apaga sem passar pela lixeira do Drive.
+
+  Copie data/chave/clube-backup.agekey e data/chave/arquivos-crypt.conf para um
+  local seguro fora do servidor. A chave privada age não vai para o Drive, e a
+  seção crypt só vai dentro do pacote cifrado. A chave pública age fica em
+  data/chave/destinatario.txt e no LEIA-ME do Drive.
 
   No Umbrel, preencha o arquivo data/rclone.conf deste app e reinicie. Crie o
   remote backupclube (Google Drive já autorizado) e o remote minioclube (S3,
@@ -38,7 +40,11 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: Retenção de 90 dias no Drive, sem lixeira, sempre com os 7 pacotes mais recentes; espelho dos arquivos com removidos por 90 dias.
+releaseNotes: >-
+  Os dumps de roost-backups não vão mais ao Drive: o pacote diário cifrado com
+  age já contém o banco inteiro. As fotos e seus nomes são cifrados com rclone
+  crypt em Backup do clube/arquivos-cifrados. Copie data/chave/arquivos-crypt.conf
+  para fora do servidor junto com a chave privada age.
 dependencies:
   - thainan-clube-teste
 path: ""
