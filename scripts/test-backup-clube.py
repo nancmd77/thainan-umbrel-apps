@@ -738,6 +738,41 @@ class BackupClubeTest(unittest.TestCase):
             self.assertIn('--drive-use-trash=false', trecho, comando)
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
+    def test_retencao_preserva_artefato_quando_leia_me_falha(self):
+        r = self.preparar_retencao()
+        nome = r.atuais[0]
+        local = r.config / 'artefatos' / nome
+        remoto = r.remoto / 'artefatos' / nome
+        datar(local, 200)
+        descartavel = self.artefato_remoto(r, f'front-{"b" * 16}.tar.gz.age')
+        historico = self.data / 'artefatos-vistos.txt'
+        historico.write_text(f'{nome} {r.dia(120)}\n')
+        rclone = shlex.quote(shutil.which('rclone'))
+        stub = self.stub('rclone', f'''
+            if [ "$3" = copyto ] && [ "$5" = 'backupclube:Backup do clube/config/LEIA-ME.txt' ]; then exit 1; fi
+            exec {rclone} "$@"
+        ''')
+        status = self.rodar()
+        self.assertFalse(status['config_enviado'])
+        self.assertEqual(status['erros'], ['config_leia_me', 'arquivos_aguardando_pacote'])
+        self.assertIn(f'{nome} {r.dia(0)}', historico.read_text().splitlines())
+        self.assertTrue(remoto.is_file())
+
+        stub.unlink()
+        local.unlink()
+        r.atuais[0] = f'front-{"c" * 16}.tar.gz.age'
+        (r.config / 'artefatos' / r.atuais[0]).write_text(r.atuais[0])
+        (self.data / 'artefatos-atuais.txt').write_text('\n'.join(r.atuais) + '\n')
+        self.hoje += timedelta(days=1)
+        self.registrar_pacote_com_chave()
+        (r.config / 'diario' / f'clube-config-{r.dia(0)}.tar.age').write_bytes(b'pacote de dia novo')
+        status = self.rodar(hora='04:30:00')
+        self.assertTrue(status['ok'], status)
+        self.assertTrue((r.remoto / 'diario' / r.arquivo).is_file())
+        self.assertTrue(remoto.is_file())
+        self.assertFalse(descartavel.exists())
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar dois remotes locais reais')
     def test_retencao_falhas_seguras(self):
         r = self.preparar_retencao()
         dia = r.dia

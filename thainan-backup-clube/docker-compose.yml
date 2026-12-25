@@ -245,6 +245,7 @@ services:
             erro config_copia
             return
           fi
+          pacote_enviado=true
           # Normalize bytes inválidos antes do awk, que no BusyBox pode tratar NUL como fim de linha.
           if ! publico=$$({ LC_ALL=C tr -c '0-9a-z\n' '!' < /data/chave/destinatario.txt; } 2>/dev/null | LC_ALL=C awk '
             NR != 1 { exit 1 }
@@ -369,7 +370,7 @@ services:
           inicio=$$(date '+%FT%T%z')
           exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
-          erros='' buckets=0 bytes=0 config_enviado=false tmp='' chave_tmp='' apagados=0
+          erros='' buckets=0 bytes=0 config_enviado=false pacote_enviado=false tmp='' chave_tmp='' apagados=0
           dia=$${inicio%%T*}
           hora_rodada=$$(printf '%.8s' "$${inicio#*T}" | tr -d :)
           corte=$$(date -d "@$$(($$(date +%s) - reter_dias * 86400))" +%F)
@@ -397,7 +398,7 @@ services:
               if flock -s 4; then
                 ler_pacote
                 copiar_config
-                if [ "$$config_enviado" = true ] && [ "$$pacote_ok" = true ]; then
+                if [ "$$pacote_enviado" = true ] && [ "$$pacote_ok" = true ]; then
                   if registrar_artefatos; then artefatos_registrados=true; else erro retencao_lista; fi
                 fi
               else
