@@ -1,0 +1,58 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-gemini-web_web_1
+      APP_PORT: 8000
+
+  # Sem config.yaml o servidor não sobe (ele para se nenhum cliente iniciar).
+  # Este init cria uma config mínima de convidado (cliente sem cookies) só se o
+  # arquivo ainda não existir; depois da instalação o dono edita esse mesmo
+  # arquivo e cola os cookies da conta Google. Nunca sobrescreve.
+  init:
+    image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    restart: "no"
+    volumes:
+      - ${APP_DATA_DIR}/config:/config
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /config
+        if [ ! -f /config/config.yaml ]; then
+          printf '%s\n' \
+            '# Gemini-FastAPI — config do app thainan-gemini-web' \
+            '# Cole os cookies da sua conta Google no cliente abaixo (header Cookie' \
+            '# completo de uma requisição a gemini.google.com) e reinicie o app.' \
+            '# Sem cookies o cliente roda como convidado (só texto, sem modelo).' \
+            'gemini:' \
+            '  clients:' \
+            '    - id: "principal"' \
+            '      # cookies: "__Secure-1PSID=...; __Secure-1PSIDTS=...; ..."' \
+            > /config/config.yaml
+        fi
+
+  # Imagem oficial ghcr.io/nativu5/gemini-fastapi (wrapper do gemini-webapi de
+  # HanaokaYuzu). O projeto não publica tags semver — só :latest e tags
+  # data-sha — então a imagem fica presa no digest e o auto-update da loja
+  # roda em modo digest (bump.py): digest novo do :latest, versão nova do app.
+  web:
+    image: ghcr.io/nativu5/gemini-fastapi:latest@sha256:50389d2222f0a8f2c49d00327dafc63a873bb70dbe627dde47e8d868ec64f0b9
+    restart: unless-stopped
+    stop_grace_period: 20s
+    mem_limit: 1g
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      TZ: America/Sao_Paulo
+      # Chave da API (Authorization: Bearer), fixa entre reinícios: é a senha
+      # do app no Umbrel.
+      CONFIG_SERVER__API_KEY: "${APP_PASSWORD}"
+      # Cookies renovados pelo servidor ficam no volume de cache, pra não
+      # precisar colar de novo quando o contêiner é recriado.
+      GEMINI_COOKIE_PATH: /app/cache
+    volumes:
+      - ${APP_DATA_DIR}/config:/app/config
+      - ${APP_DATA_DIR}/data:/app/data
+      - ${APP_DATA_DIR}/cache:/app/cache
