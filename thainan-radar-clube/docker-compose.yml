@@ -410,24 +410,30 @@ services:
 
         # ---------------- /publicar: esconder (cursor) e brief ----------------
         def esconder_novos():
-            linhas = []
-            if os.path.exists(EV):
-                linhas = open(EV, encoding="utf-8").read().splitlines()
-            cursor = 0
-            try:
-                cursor = int(json.load(open(CURSOR)).get("linhas", 0))
-            except Exception:
-                cursor = 0
-            if cursor > len(linhas):
-                cursor = 0  # arquivo recomeçou: relê tudo
-            novos = []
-            for l in linhas[cursor:]:
+            # sob a mesma trava das escritas: duas chamadas simultâneas não entregam nem pulam eventos
+            with open(os.path.join(SAIDA, ".trava"), "a") as tv:
+                fcntl.flock(tv, fcntl.LOCK_EX)
                 try:
-                    novos.append(json.loads(l))
-                except Exception:
-                    pass
-            grava(CURSOR, {"linhas": len(linhas)})
-            return novos
+                    linhas = []
+                    if os.path.exists(EV):
+                        linhas = open(EV, encoding="utf-8").read().splitlines()
+                    cursor = 0
+                    try:
+                        cursor = int(json.load(open(CURSOR)).get("linhas", 0))
+                    except Exception:
+                        cursor = 0
+                    if cursor > len(linhas):
+                        cursor = 0  # arquivo recomeçou: relê tudo
+                    novos = []
+                    for l in linhas[cursor:]:
+                        try:
+                            novos.append(json.loads(l))
+                        except Exception:
+                            pass
+                    grava(CURSOR, {"linhas": len(linhas)})
+                    return novos
+                finally:
+                    fcntl.flock(tv, fcntl.LOCK_UN)
 
 
         def brief_parte(recebido):
@@ -446,6 +452,8 @@ services:
             hoje = agora.strftime("%Y-%m-%d")
             agora_iso = agora.isoformat(timespec="seconds")
             resultados, candidatos = [], []
+            if not posts_brutos:
+                print("publicar: nenhum post enviado", flush=True)
             for b in posts_brutos:
                 post, dia, motivo = valida_post(b, hoje)
                 if post is None:
@@ -471,7 +479,13 @@ services:
                                 env = json.load(open(arq))
                             except Exception:
                                 env = None
-                        if not isinstance(env, dict) or not isinstance(env.get("posts"), list):
+                            if not isinstance(env, dict) or not isinstance(env.get("posts"), list):
+                                # arquivo do dia ilegível: NUNCA sobrescreve — rejeita o lote do dia e mantém o arquivo
+                                print(f"publicar: arquivo do dia {dia} ilegível, lote rejeitado sem tocar no arquivo", flush=True)
+                                for post, r in por_dia[dia]:
+                                    r.update(status="rejeitado", motivo="arquivo do dia ilegível (não sobrescrevo)")
+                                continue
+                        if env is None:
                             env = {"dia": dia, "gerado_em": agora_iso, "posts": []}
                         posts = env["posts"]
                         ids = {p.get("id") for p in posts if isinstance(p, dict)}
@@ -510,7 +524,10 @@ services:
                         maior = max(dias)
                         fonte = os.path.join(SAIDA, f"radar-{maior}.json")
                         if os.path.exists(fonte):
-                            grava(lt, json.load(open(fonte)))
+                            try:
+                                grava(lt, json.load(open(fonte)))
+                            except Exception:
+                                print(f"publicar: latest.json não regenerado (arquivo de {maior} ilegível)", flush=True)
                     fcntl.flock(tv, fcntl.LOCK_UN)
             # upsert no clube fora da trava; falha não desfaz o arquivo
             chave = clube_chave()
@@ -564,7 +581,12 @@ services:
             def do_POST(self):
                 caminho = self.path.split("?")[0].rstrip("/")
                 if caminho == "/api" or caminho.startswith("/api/"):
-                    caminho = caminho[4:]
+                    resto = caminho[4:]
+                    if resto == "/publicar":
+                        return self._publicar()
+                    if resto == "/esconder":
+                        return self._esconder()
+                    return self.resp(404, {"erro": "rota desconhecida"})
                 if caminho in ("", "/esconder"):
                     return self._esconder()
                 if caminho == "/publicar":
@@ -621,8 +643,15 @@ services:
                 posts = d.get("posts")
                 if not isinstance(posts, list):
                     return self.resp(400, {"erro": "campo posts deve ser uma lista"})
-                resultados = publicar(posts)
-                resp = {"ok": True, "resultados": resultados, "esconder": esconder_novos()}
+                if len(posts) > 100:
+                    return self.resp(400, {"erro": "máximo de 100 posts por requisição"})
+                try:
+                    resultados = publicar(posts)
+                    eventos = esconder_novos()
+                except Exception as e:
+                    print("publicar: erro inesperado:", type(e).__name__, flush=True)
+                    return self.resp(500, {"erro": "falha interna ao processar os posts"})
+                resp = {"ok": True, "resultados": resultados, "esconder": eventos}
                 resp.update(brief_parte(d.get("brief_sha")))
                 gravados = sum(1 for r in resultados if r["status"] == "gravado")
                 print(f"publicar: {gravados}/{len(resultados)} gravados com clube", flush=True)
