@@ -257,7 +257,10 @@ services:
                 u = l.get("url")
                 if not isinstance(u, str):
                     return None, None, "link com URL inválida"
-                pu = urlparse(u)
+                try:
+                    pu = urlparse(u)
+                except ValueError:
+                    return None, None, "link com URL inválida"
                 if pu.scheme not in ("http", "https") or not pu.netloc:
                     return None, None, "link com URL inválida"
                 rotulo = l.get("rotulo") or l.get("veiculo")
@@ -455,7 +458,11 @@ services:
             if not posts_brutos:
                 print("publicar: nenhum post enviado", flush=True)
             for b in posts_brutos:
-                post, dia, motivo = valida_post(b, hoje)
+                try:
+                    post, dia, motivo = valida_post(b, hoje)
+                except Exception:
+                    # rejeição individual é a regra: nenhum post derruba o lote
+                    post, dia, motivo = None, None, "post inválido (erro de validação)"
                 if post is None:
                     resultados.append({"id": b.get("id") if isinstance(b, dict) else None,
                                        "status": "rejeitado", "motivo": motivo})
