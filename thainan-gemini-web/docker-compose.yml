@@ -4,6 +4,11 @@ services:
     environment:
       APP_HOST: thainan-gemini-web_web_1
       APP_PORT: 8000
+      # Sem isto o app_proxy injeta o login do Umbrel e responde 302 até pra
+      # chamada de API com Bearer, quebrando clientes como CLIProxyAPI e
+      # LiteLLM. Mesmo padrão do thainan-cliproxyapi: quem autentica a API é
+      # a chave do próprio app (APP_PASSWORD).
+      PROXY_AUTH_ADD: "false"
 
   # Sem config.yaml o servidor não sobe (ele para se nenhum cliente iniciar).
   # Este init cria uma config mínima de convidado (cliente sem cookies) só se o
