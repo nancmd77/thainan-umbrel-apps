@@ -42,6 +42,8 @@ services:
         if [ ! -f "$cookie_file" ]; then
           : > "$cookie_file"
         fi
+        # O arquivo guarda credencial da conta Google: só o dono lê/escreve.
+        chmod 600 "$cookie_file" 2>/dev/null || true
 
         if [ -s "$cookie_file" ]; then
           cookie=''
@@ -102,8 +104,14 @@ services:
                 }
                 END { exit(done ? 0 : 1) }
               ' "$config_file" > "$tmp_file"; then
-                mv "$tmp_file" "$config_file"
-                echo 'Gemini Web: cookies.txt aplicado ao cliente principal.'
+                if mv "$tmp_file" "$config_file"; then
+                  # O config.yaml passa a guardar o mesmo segredo do cookies.txt.
+                  chmod 600 "$config_file" 2>/dev/null || true
+                  echo 'Gemini Web: cookies.txt aplicado ao cliente principal.'
+                else
+                  rm -f "$tmp_file"
+                  echo 'Gemini Web: falha ao substituir o config.yaml; cookies.txt não foi aplicado.' >&2
+                fi
               else
                 rm -f "$tmp_file"
                 echo 'Gemini Web: cliente principal não encontrado no config.yaml; cookies.txt não foi aplicado.' >&2
