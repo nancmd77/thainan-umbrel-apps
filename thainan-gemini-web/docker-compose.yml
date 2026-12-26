@@ -13,6 +13,9 @@ services:
   # por cookies.txt para poder ser trocado colando um header novo. Se o
   # config.yaml tiver uma linha cookies ativa sem essa marca, ela é de
   # configuração manual e não é tocada. O valor nunca é impresso no log.
+  # ATENÇÃO: todo $ do script abaixo vai dobrado ($$) porque o Docker Compose
+  # interpola $VAR antes de entregar o comando ao contêiner; com $ simples a
+  # variável é apagada e o script quebra (foi o bug da 1.0.1).
   init:
     image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     restart: "no"
@@ -26,7 +29,7 @@ services:
         config_file=/config/config.yaml
         cookie_file=/config/cookies.txt
 
-        if [ ! -s "$config_file" ]; then
+        if [ ! -s "$$config_file" ]; then
           printf '%s\n' \
             '# Gemini-FastAPI — config do app thainan-gemini-web' \
             '# Não edite este arquivo para colocar cookies: cole o header Cookie' \
@@ -36,65 +39,65 @@ services:
             '  clients:' \
             '    - id: "principal"' \
             '      # cookies: "__Secure-1PSID=...; __Secure-1PSIDTS=...; ..."' \
-            > "$config_file"
+            > "$$config_file"
         fi
 
-        if [ ! -f "$cookie_file" ]; then
-          : > "$cookie_file"
+        if [ ! -f "$$cookie_file" ]; then
+          : > "$$cookie_file"
         fi
         # O arquivo guarda credencial da conta Google: só o dono lê/escreve.
-        chmod 600 "$cookie_file" 2>/dev/null || true
+        chmod 600 "$$cookie_file" 2>/dev/null || true
 
-        if [ -s "$cookie_file" ]; then
+        if [ -s "$$cookie_file" ]; then
           cookie=''
-          while IFS= read -r line || [ -n "$line" ]; do
-            line=$(printf '%s' "$line" | sed 's/\r$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
-            if [ -n "$line" ]; then
-              cookie="$line"
+          while IFS= read -r line || [ -n "$$line" ]; do
+            line=$$(printf '%s' "$$line" | sed 's/\r$$//; s/^[[:space:]]*//; s/[[:space:]]*$$//')
+            if [ -n "$$line" ]; then
+              cookie="$$line"
               break
             fi
-          done < "$cookie_file"
-          cookie=$(printf '%s' "$cookie" | sed 's/^[Cc][Oo][Oo][Kk][Ii][Ee]:[[:space:]]*//')
+          done < "$$cookie_file"
+          cookie=$$(printf '%s' "$$cookie" | sed 's/^[Cc][Oo][Oo][Kk][Ii][Ee]:[[:space:]]*//')
 
-          case "$cookie" in
+          case "$$cookie" in
             *__Secure-1PSID=*) ;;
             *)
-              if [ -n "$cookie" ]; then
+              if [ -n "$$cookie" ]; then
                 echo 'Gemini Web: cookies.txt ignorado; o conteúdo não contém __Secure-1PSID.' >&2
               fi
               cookie=''
               ;;
           esac
 
-          if [ -n "$cookie" ]; then
-            if grep -Eq '^[[:space:]]*cookies:' "$config_file" && ! grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$config_file"; then
+          if [ -n "$$cookie" ]; then
+            if grep -Eq '^[[:space:]]*cookies:' "$$config_file" && ! grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$$config_file"; then
               echo 'Gemini Web: config.yaml já tem cookies configurados manualmente; cookies.txt não foi aplicado.'
             else
-              if grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$config_file"; then
+              if grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$$config_file"; then
                 mode=active
-              elif grep -Eq '^[[:space:]]*#[[:space:]]*cookies:' "$config_file"; then
+              elif grep -Eq '^[[:space:]]*#[[:space:]]*cookies:' "$$config_file"; then
                 mode=placeholder
               else
                 mode=insert
               fi
-              escaped=$(printf '%s' "$cookie" | sed 's/\\/\\\\/g; s/"/\\"/g')
-              tmp_file="$config_file.tmp.$$"
-              if MODE="$mode" COOKIE_YAML="$escaped" awk '
+              escaped=$$(printf '%s' "$$cookie" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              tmp_file="$$config_file.tmp.$$$$"
+              if MODE="$$mode" COOKIE_YAML="$$escaped" awk '
                 BEGIN { cookie = ENVIRON["COOKIE_YAML"]; mode = ENVIRON["MODE"]; done = 0 }
                 {
-                  if (!done && mode == "active" && $0 ~ /^[[:space:]]*cookies:/) {
-                    match($0, /^[[:space:]]*/)
-                    print substr($0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
+                  if (!done && mode == "active" && $$0 ~ /^[[:space:]]*cookies:/) {
+                    match($$0, /^[[:space:]]*/)
+                    print substr($$0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
                     done = 1
                     next
                   }
-                  if (!done && mode == "placeholder" && $0 ~ /^[[:space:]]*#[[:space:]]*cookies:/) {
-                    match($0, /^[[:space:]]*/)
-                    print substr($0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
+                  if (!done && mode == "placeholder" && $$0 ~ /^[[:space:]]*#[[:space:]]*cookies:/) {
+                    match($$0, /^[[:space:]]*/)
+                    print substr($$0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
                     done = 1
                     next
                   }
-                  if (!done && mode == "insert" && $0 ~ /^[[:space:]]*-[[:space:]]*id:[[:space:]]*"principal"[[:space:]]*$/) {
+                  if (!done && mode == "insert" && $$0 ~ /^[[:space:]]*-[[:space:]]*id:[[:space:]]*"principal"[[:space:]]*$$/) {
                     print
                     print "      cookies: \"" cookie "\" # gerenciado por cookies.txt"
                     done = 1
@@ -103,17 +106,17 @@ services:
                   print
                 }
                 END { exit(done ? 0 : 1) }
-              ' "$config_file" > "$tmp_file"; then
-                if mv "$tmp_file" "$config_file"; then
+              ' "$$config_file" > "$$tmp_file"; then
+                if mv "$$tmp_file" "$$config_file"; then
                   # O config.yaml passa a guardar o mesmo segredo do cookies.txt.
-                  chmod 600 "$config_file" 2>/dev/null || true
+                  chmod 600 "$$config_file" 2>/dev/null || true
                   echo 'Gemini Web: cookies.txt aplicado ao cliente principal.'
                 else
-                  rm -f "$tmp_file"
+                  rm -f "$$tmp_file"
                   echo 'Gemini Web: falha ao substituir o config.yaml; cookies.txt não foi aplicado.' >&2
                 fi
               else
-                rm -f "$tmp_file"
+                rm -f "$$tmp_file"
                 echo 'Gemini Web: cliente principal não encontrado no config.yaml; cookies.txt não foi aplicado.' >&2
               fi
             fi
