@@ -7,8 +7,12 @@ services:
 
   # Sem config.yaml o servidor não sobe (ele para se nenhum cliente iniciar).
   # Este init cria uma config mínima de convidado (cliente sem cookies) só se o
-  # arquivo ainda não existir; depois da instalação o dono edita esse mesmo
-  # arquivo e cola os cookies da conta Google. Nunca sobrescreve.
+  # arquivo ainda não existir. Para usar a conta Google, o dono cola o header
+  # Cookie completo em config/cookies.txt e reinicia: na partida, o init copia
+  # esse valor para o cliente "principal" do config.yaml, marcado como gerenciado
+  # por cookies.txt para poder ser trocado colando um header novo. Se o
+  # config.yaml tiver uma linha cookies ativa sem essa marca, ela é de
+  # configuração manual e não é tocada. O valor nunca é impresso no log.
   init:
     image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     restart: "no"
@@ -19,17 +23,93 @@ services:
       - -c
       - |
         mkdir -p /config
-        if [ ! -f /config/config.yaml ]; then
+        config_file=/config/config.yaml
+        cookie_file=/config/cookies.txt
+
+        if [ ! -s "$config_file" ]; then
           printf '%s\n' \
             '# Gemini-FastAPI — config do app thainan-gemini-web' \
-            '# Cole os cookies da sua conta Google no cliente abaixo (header Cookie' \
-            '# completo de uma requisição a gemini.google.com) e reinicie o app.' \
+            '# Não edite este arquivo para colocar cookies: cole o header Cookie' \
+            '# completo em cookies.txt, nesta mesma pasta, e reinicie o app.' \
             '# Sem cookies o cliente roda como convidado (só texto, sem modelo).' \
             'gemini:' \
             '  clients:' \
             '    - id: "principal"' \
             '      # cookies: "__Secure-1PSID=...; __Secure-1PSIDTS=...; ..."' \
-            > /config/config.yaml
+            > "$config_file"
+        fi
+
+        if [ ! -f "$cookie_file" ]; then
+          : > "$cookie_file"
+        fi
+
+        if [ -s "$cookie_file" ]; then
+          cookie=''
+          while IFS= read -r line || [ -n "$line" ]; do
+            line=$(printf '%s' "$line" | sed 's/\r$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+            if [ -n "$line" ]; then
+              cookie="$line"
+              break
+            fi
+          done < "$cookie_file"
+          cookie=$(printf '%s' "$cookie" | sed 's/^[Cc][Oo][Oo][Kk][Ii][Ee]:[[:space:]]*//')
+
+          case "$cookie" in
+            *__Secure-1PSID=*) ;;
+            *)
+              if [ -n "$cookie" ]; then
+                echo 'Gemini Web: cookies.txt ignorado; o conteúdo não contém __Secure-1PSID.' >&2
+              fi
+              cookie=''
+              ;;
+          esac
+
+          if [ -n "$cookie" ]; then
+            if grep -Eq '^[[:space:]]*cookies:' "$config_file" && ! grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$config_file"; then
+              echo 'Gemini Web: config.yaml já tem cookies configurados manualmente; cookies.txt não foi aplicado.'
+            else
+              if grep -Eq '^[[:space:]]*cookies:.*# gerenciado por cookies\.txt' "$config_file"; then
+                mode=active
+              elif grep -Eq '^[[:space:]]*#[[:space:]]*cookies:' "$config_file"; then
+                mode=placeholder
+              else
+                mode=insert
+              fi
+              escaped=$(printf '%s' "$cookie" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              tmp_file="$config_file.tmp.$$"
+              if MODE="$mode" COOKIE_YAML="$escaped" awk '
+                BEGIN { cookie = ENVIRON["COOKIE_YAML"]; mode = ENVIRON["MODE"]; done = 0 }
+                {
+                  if (!done && mode == "active" && $0 ~ /^[[:space:]]*cookies:/) {
+                    match($0, /^[[:space:]]*/)
+                    print substr($0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
+                    done = 1
+                    next
+                  }
+                  if (!done && mode == "placeholder" && $0 ~ /^[[:space:]]*#[[:space:]]*cookies:/) {
+                    match($0, /^[[:space:]]*/)
+                    print substr($0, RSTART, RLENGTH) "cookies: \"" cookie "\" # gerenciado por cookies.txt"
+                    done = 1
+                    next
+                  }
+                  if (!done && mode == "insert" && $0 ~ /^[[:space:]]*-[[:space:]]*id:[[:space:]]*"principal"[[:space:]]*$/) {
+                    print
+                    print "      cookies: \"" cookie "\" # gerenciado por cookies.txt"
+                    done = 1
+                    next
+                  }
+                  print
+                }
+                END { exit(done ? 0 : 1) }
+              ' "$config_file" > "$tmp_file"; then
+                mv "$tmp_file" "$config_file"
+                echo 'Gemini Web: cookies.txt aplicado ao cliente principal.'
+              else
+                rm -f "$tmp_file"
+                echo 'Gemini Web: cliente principal não encontrado no config.yaml; cookies.txt não foi aplicado.' >&2
+              fi
+            fi
+          fi
         fi
 
   # Imagem oficial ghcr.io/nativu5/gemini-fastapi (wrapper do gemini-webapi de
