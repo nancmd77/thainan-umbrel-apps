@@ -6,7 +6,7 @@ services:
       APP_PORT: 80
       PROXY_AUTH_ADD: "false"
   web:
-    image: bellamy/wallos:latest@sha256:2bafb54e0068af7a7841a4d88769c485ae6d155c4b7fcfcf3f1086dfb6621842
+    image: bellamy/wallos:latest@sha256:4a1307d062877f39b741844dcd9b2ea33aaf7a9abf33590ecc0c72a186377225
     restart: on-failure
     environment:
       TZ: America/Sao_Paulo

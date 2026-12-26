@@ -6,7 +6,7 @@ services:
       APP_PORT: 3000
       PROXY_AUTH_ADD: "false"
   web:
-    image: ghcr.io/ulsklyc/yuvomi:latest@sha256:9dd5d4a54eecacbfc528b03034e29d5ce080450a661b8fcd419d3eb70881268e
+    image: ghcr.io/ulsklyc/yuvomi:latest@sha256:08c58894a14e2317e92c479e1d009c30bad5e486f62687716cea1676558c305f
     restart: on-failure
     environment:
       NODE_ENV: production
