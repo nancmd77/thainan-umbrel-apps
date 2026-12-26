@@ -469,14 +469,13 @@ services:
                 else:
                     r = {"id": post["id"], "status": None}
                     resultados.append(r)
-                    candidatos.append((post, dia, r))
+                    # atualizar é do item, não do id: lote com id repetido não vaza flag
+                    candidatos.append((post, dia, r, isinstance(b, dict) and b.get("atualizar") is True))
             aceitos = []
-            brutos_por_id = {b.get("id"): b for b in posts_brutos
-                             if isinstance(b, dict) and isinstance(b.get("id"), str)}
             if candidatos:
                 por_dia = {}
-                for post, dia, r in candidatos:
-                    por_dia.setdefault(dia, []).append((post, r))
+                for post, dia, r, atualizar in candidatos:
+                    por_dia.setdefault(dia, []).append((post, r, atualizar))
                 with open(os.path.join(SAIDA, ".trava"), "a") as tv:
                     fcntl.flock(tv, fcntl.LOCK_EX)
                     oc = ocultos()
@@ -491,7 +490,7 @@ services:
                             if not isinstance(env, dict) or not isinstance(env.get("posts"), list):
                                 # arquivo do dia ilegível: NUNCA sobrescreve — rejeita o lote do dia e mantém o arquivo
                                 print(f"publicar: arquivo do dia {dia} ilegível, lote rejeitado sem tocar no arquivo", flush=True)
-                                for post, r in por_dia[dia]:
+                                for post, r, _atualizar in por_dia[dia]:
                                     r.update(status="rejeitado", motivo="arquivo do dia ilegível (não sobrescrevo)")
                                 continue
                         if env is None:
@@ -503,10 +502,9 @@ services:
                         for p in posts:
                             if isinstance(p, dict):
                                 cont_tema[p.get("tema")] = cont_tema.get(p.get("tema"), 0) + 1
-                        for post, r in por_dia[dia]:
+                        for post, r, atualizar in por_dia[dia]:
                             if post["id"] in ids:
-                                bruto = brutos_por_id.get(post["id"]) or {}
-                                if bruto.get("atualizar") is True:
+                                if atualizar:
                                     # atualização no lugar: corrige o post já publicado (ex.: a
                                     # conferência), sem duplicar, sem mexer em posição/publicação
                                     antigo = posts[indice[post["id"]]]
@@ -532,6 +530,7 @@ services:
                                 post["oculto"] = post["id"] in oc
                                 posts.append(post)
                                 ids.add(post["id"])
+                                indice[post["id"]] = len(posts) - 1
                                 cont_tema[post["tema"]] = cont_tema.get(post["tema"], 0) + 1
                                 aceitos.append((post, dia, r))
                         env["dia"] = dia
