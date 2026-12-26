@@ -234,6 +234,11 @@ services:
           done < "$$tmp/removidos"
         }
 
+        conferir_pacote_config() {
+          rclone_local check /data/saida/config/diario "$$remote/config/diario" --one-way --checksum \
+            --include "/$$pacote_arquivo" >/dev/null 2>&1
+        }
+
         copiar_config() {
           if [ "$$pacote_ok" = true ] && [ ! -s "/data/saida/config/diario/$$pacote_arquivo" ]; then
             erro pacote_arquivo_ausente
@@ -245,6 +250,19 @@ services:
                --include '/artefatos/*.tar.gz.age' >/dev/null 2>&1; then
             erro config_copia
             return
+          fi
+          # Com --ignore-existing, só repare um objeto vazio; o não vazio pode conter a chave das fotos.
+          if [ "$$arquivos_preparados" = false ] && [ "$$pacote_ok" = true ] && ! conferir_pacote_config; then
+            tamanho_remoto=$$(rclone_local lsf "$$remote/config/diario" --files-only --max-depth 1 \
+              --include "/$$pacote_arquivo" --format s 2>/dev/null) || { erro config_copia; return; }
+            case $$tamanho_remoto in
+              0)
+                rclone_local copyto "/data/saida/config/diario/$$pacote_arquivo" \
+                  "$$remote/config/diario/$$pacote_arquivo" --checksum >/dev/null 2>&1 &&
+                  conferir_pacote_config || { erro config_copia; return; } ;;
+              ''|*[!0-9]*) erro config_copia; return ;;
+              *) erro config_pacote_mantido; return ;;
+            esac
           fi
           # Normalize bytes inválidos antes do awk, que no BusyBox pode tratar NUL como fim de linha.
           if ! publico=$$({ LC_ALL=C tr -c '0-9a-z\n' '!' < /data/chave/destinatario.txt; } 2>/dev/null | LC_ALL=C awk '
@@ -331,11 +349,18 @@ services:
             elif validar_uso "$$base_uso.txt"; then
               cat "$$tmp/validos" >> "$$tmp/usados" || return 1
             else
-              lista_invalida=true
+              sem_lista=true lista_invalida=true
             fi
           done
           if [ "$$sem_lista" = true ]; then
             printf '%s\n' 'Pacote diário sem lista de uso confiável; retenção de artefatos suspensa nesta rodada.'
+            # Prolongue a proteção depois que o diário sair da rotação local e ficar só no Drive.
+            set -- "$$remote/config/artefatos"
+            if [ -d /data/saida/config/artefatos ]; then set -- "$$@" /data/saida/config/artefatos; fi
+            for pasta_artefatos do
+              rclone_local lsf "$$pasta_artefatos" --files-only --max-depth 1 \
+                --include '/{front,backend,pgdump15,minio}-{{[0-9a-f]{16}}}.tar.gz.age' >> "$$tmp/usados" 2>/dev/null || return 1
+            done
           fi
           if [ "$$pacote_ok" = true ] || [ "$$tem_diario" = true ]; then
             if validar_atuais; then
@@ -349,6 +374,8 @@ services:
           # Sem histórico, tudo o que já está no Drive conta como visto hoje.
           if [ -f /data/artefatos-vistos.txt ]; then
             cp /data/artefatos-vistos.txt "$$tmp/antes" || return 1
+          elif [ "$$sem_lista" = true ]; then
+            : > "$$tmp/antes" || return 1  # Os artefatos do Drive já estão em usados.
           elif ! rclone_local lsf "$$remote/config/artefatos" --files-only --max-depth 1 > "$$tmp/no-drive" 2>/dev/null ||
                ! LC_ALL=C awk -v hoje="$$dia" '{ print $$0, hoje }' "$$tmp/no-drive" > "$$tmp/antes"; then
             return 1
@@ -724,6 +751,19 @@ services:
             mv -fT "$$cifrado" "$$saida/diario/$$arquivo" && rm -f "$$usos/$$base.incompleto"
         }
 
+        validar_uso() {
+          # Mesma regra do backup, inclusive normalização de bytes antes do awk do BusyBox.
+          [ -f "$$1" ] && LC_ALL=C tr -c '0-9a-z.\n-' '!' 2>/dev/null < "$$1" > "$$tmp/lista" &&
+            LC_ALL=C awk '
+              /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ {
+                nome = $$0; sub(/-.*/, "", nome)
+                if (length($$0) == length(nome) + 28 && !componente[nome]++) { print; next }
+              }
+              { exit 1 }
+              END { if (NR != 4) exit 1 }
+            ' "$$tmp/lista" > "$$tmp/validos"
+        }
+
         rotacionar() {
           restante=7 sem_lista=false
           : > "$$tmp/usos" || return 1
@@ -733,10 +773,10 @@ services:
             base_uso=$${antigo##*/}; base_uso=$$usos/$${base_uso%.tar.age}
             if [ "$$restante" -gt 0 ]; then
               restante=$$((restante - 1))
-              if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] || [ ! -f "$$base_uso.txt" ]; then
+              if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] || ! validar_uso "$$base_uso.txt"; then
                 sem_lista=true
               else
-                cat "$$base_uso.txt" >> "$$tmp/usos" && printf '\n' >> "$$tmp/usos" || return 1
+                cat "$$tmp/validos" >> "$$tmp/usos" || return 1
               fi
             else
               rm -f "$$antigo" || return 1
