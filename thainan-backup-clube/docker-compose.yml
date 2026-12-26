@@ -18,9 +18,13 @@ services:
         umask 077
 
         remote='backupclube:Backup do clube'
+        remoto_cifrado=$$remote/arquivos-cifrados
+        chave_arquivos=/data/chave/arquivos-crypt.conf
+        usos=/data/saida/usos
+        legados=/data/legados.txt
         # Retenção: apaga de vez o que tem mais de 90 dias, mas sempre guarda os 7 pacotes mais recentes.
         reter_dias=90 reter_minimo=7
-        bucket_dumps=roost-backups
+        bucket_dumps=roost-backups buckets_esperados='roost-uploads'
 
         rclone_local() {
           # O Drive pode renovar o token; só a cópia temporária é gravável.
@@ -35,20 +39,21 @@ services:
         }
 
         ler_pacote() {
-          pacote_ok=false pacote_data='' pacote_arquivo='' pacote_fim=0 pacote_erro=pacote_ausente
+          pacote_ok=false pacote_data='' pacote_arquivo='' pacote_fim=0 pacote_erro=pacote_ausente pacote_chave=''
           [ -f /data/pacote.json ] || return 0
-          # Formato local, de uma linha, produzido pelo serviço pacote. Só propague campos validados.
-          campos=$$(sed -nE 's/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[^"]+","fim":"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z","ok":(true|false),"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age|)",.*\}$$/\1 \2_\3 \4 \5/p' /data/pacote.json 2>/dev/null)
-          set -f
-          set -- $$campos
-          set +f
+          # Uma linha, com formato fixo. O estado anterior à inclusão do SHA equivale a chave ausente.
+          campos=$$(LC_ALL=C tr '\000' '!' 2>/dev/null < /data/pacote.json | LC_ALL=C sed -nE '$$!d; 1!d; s/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{4}","fim":"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z","ok":(true|false),"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age|)","bytes":[0-9]+,"tabelas_com_dados":[0-9]+,"erro":"[a-z_]*"(,"chave_arquivos":"([[:xdigit:]]{64}|)")?\}$$/\1|\2 \3|\4|\5|\7/p' 2>/dev/null)
           pacote_erro=pacote_invalido
-          [ "$$#" -eq 3 ] || [ "$$#" -eq 4 ] || return 0
-          pacote_fim=$$(date -u -d "$${2%_*} $${2#*_}" +%s 2>/dev/null) || { pacote_fim=0; return 0; }
-          pacote_data=$$1
-          [ "$${4:-}" != "clube-config-$$pacote_data.tar.age" ] || pacote_arquivo=$$4
-          if [ "$$3" = false ]; then pacote_erro=pacote_falhou; return 0; fi
+          [ -n "$$campos" ] || return 0
+          IFS='|' read -r data_lida fim_lido ok_lido arquivo_lido chave_lida <<EOF
+        $$campos
+        EOF
+          pacote_fim=$$(date -u -d "$$fim_lido" +%s 2>/dev/null) || { pacote_fim=0; return 0; }
+          pacote_data=$$data_lida
+          [ "$$arquivo_lido" != "clube-config-$$pacote_data.tar.age" ] || pacote_arquivo=$$arquivo_lido
+          if [ "$$ok_lido" = false ]; then pacote_erro=pacote_falhou; return 0; fi
           [ -n "$$pacote_arquivo" ] || return 0
+          pacote_chave=$$(printf '%s' "$$chave_lida" | tr 'A-F' 'a-f')
           agora=$$(date +%s)
           idade=$$((agora - pacote_fim))
           [ "$$idade" -ge 0 ] || return 0
@@ -57,50 +62,145 @@ services:
         }
 
         esperar_pacote() {
+          fim_minimo_pacote=0
           ler_pacote
-          [ "$$1" = inicial ] || return 0
-          limite=$$(($$(date +%s) + 600))
-          while [ "$$pacote_fim" -lt "$$partida" ] && [ "$$(date +%s)" -lt "$$limite" ]; do
+          case $$1 in
+            inicial) espera=600 fim_minimo_espera=$$partida ;;
+            diária)
+              # O pacote diário começa às 04:10 (agenda do serviço pacote).
+              fim_minimo_pacote=$$(($$(date -d "$$dia 04:10:00" +%s) + 1))
+              espera=1200 fim_minimo_espera=$$fim_minimo_pacote ;;
+            *) return 0 ;;
+          esac
+          limite=$$(($$(date +%s) + espera))
+          while { [ "$$pacote_fim" -lt "$$fim_minimo_espera" ] ||
+                  { [ "$$1" = diária ] && [ "$$pacote_data" != "$$dia" ]; }; } &&
+                [ "$$(date +%s)" -lt "$$limite" ]; do
             sleep 5
             ler_pacote
           done
         }
 
+        senha_obscurecida() (
+          # 36 bytes dão 48 caracteres base64 sem padding. A senha em claro só passa pelo stdin.
+          senha=$$(head -c 36 /dev/urandom | base64 | tr '/+' '_-')
+          [ "$${#senha}" -eq 48 ] || exit 1
+          printf '%s\n' "$$senha" | rclone_local obscure -
+        )
+
+        gerar_chave_arquivos() {
+          mkdir -p /data/chave && chave_tmp=$$(mktemp "$$chave_arquivos.XXXXXX") &&
+            senha1=$$(senha_obscurecida) && senha2=$$(senha_obscurecida) || return 1
+          cat > "$$chave_tmp" <<EOF || return 1
+        [arquivoscifrados]
+        type = crypt
+        remote = $$remoto_cifrado
+        filename_encryption = standard
+        directory_name_encryption = true
+        password = $$senha1
+        password2 = $$senha2
+        EOF
+          chmod 400 "$$chave_tmp" || return 1
+          # A publicação não pode substituir a chave de outra rodada.
+          ln -T "$$chave_tmp" "$$chave_arquivos" 2>/dev/null || [ -f "$$chave_arquivos" ] || return 1
+          rm -f "$$chave_tmp"
+        }
+
+        listar_cifrados() {
+          # Só o código 3 do rclone (pasta ausente) equivale a uma listagem vazia.
+          rclone_local lsf -R --files-only "$$remoto_cifrado" > "$$tmp/cifrados" || [ "$$?" -eq 3 ]
+        }
+
+        preparar_arquivos() {
+          # Use o mesmo parser que vai interpretar a seção crypt (inclusive espaços e BOM).
+          rclone_local listremotes > "$$tmp/remotes" || { erro arquivos_chave_config; return 1; }
+          if grep -Fxq 'arquivoscifrados:' "$$tmp/remotes"; then
+            erro arquivos_secao_duplicada
+            return 1
+          elif [ "$$?" -ne 1 ]; then
+            erro arquivos_chave_config
+            return 1
+          fi
+          if [ ! -e "$$chave_arquivos" ] && [ ! -L "$$chave_arquivos" ]; then
+            listar_cifrados || { erro arquivos_chave_lista; return 1; }
+            if [ -s "$$tmp/cifrados" ]; then erro arquivos_chave_ausente; return 1; fi
+            gerar_chave_arquivos || { erro arquivos_chave_geracao; return 1; }
+          fi
+          # Valide a mesma cópia que será anexada. O BusyBox awk pode truncar linhas em NUL.
+          secao=$$tmp/arquivos-crypt.conf
+          if [ ! -f "$$chave_arquivos" ] || ! LC_ALL=C tr '\000' '!' < "$$chave_arquivos" > "$$secao" ||
+             ! LC_ALL=C awk -v remoto="$$remoto_cifrado" '
+            NR == 1 && $$0 == "[arquivoscifrados]" { next }
+            NR == 2 && $$0 == "type = crypt" { next }
+            NR == 3 && $$0 == "remote = " remoto { next }
+            NR == 4 && $$0 == "filename_encryption = standard" { next }
+            NR == 5 && $$0 == "directory_name_encryption = true" { next }
+            NR == 6 && /^password = [a-zA-Z0-9_-]+$$/ && length($$3) >= 23 && length($$3) % 4 != 1 { next }
+            NR == 7 && /^password2 = [a-zA-Z0-9_-]+$$/ && length($$3) >= 23 && length($$3) % 4 != 1 { next }
+            { exit 1 }
+            END { if (NR != 7) exit 1 }
+          ' "$$secao"; then
+            erro arquivos_chave_invalida
+            return 1
+          fi
+          soma_chave=$$(sha256sum "$$secao") || { erro arquivos_chave_config; return 1; }
+          { printf '\n' && cat "$$secao"; } >> "$$tmp/rclone.conf" || { erro arquivos_chave_config; return 1; }
+        }
+
+        conferir_sentinela() {
+          listar_cifrados || return 1
+          if [ ! -s "$$tmp/cifrados" ] && [ "$$1" != criar ]; then return 0; fi
+          printf '%s' 'backup-do-clube-arquivos-cifrados' > "$$tmp/sentinela" || return 1
+          if [ ! -s "$$tmp/cifrados" ]; then
+            rclone_local copyto "$$tmp/sentinela" arquivoscifrados:sentinela.txt --immutable || return 1
+          fi
+          rclone_local cat arquivoscifrados:sentinela.txt > "$$tmp/sentinela-remota" &&
+            cmp -s "$$tmp/sentinela" "$$tmp/sentinela-remota"
+        }
+
         copiar_buckets() {
           if ! rclone_local lsd minioclube: > "$$tmp/buckets" 2>/dev/null; then erro minio_lista; return; fi
+          presentes='' conferidos=''
           while read -r tamanho data hora itens bucket; do
-            [ -n "$$bucket" ] || continue
+            [ -n "$$bucket" ] && [ "$$bucket" != "$$bucket_dumps" ] || continue
             buckets=$$((buckets + 1))
+            presentes="$$presentes $$bucket"
             case $$bucket in
-              config|status.json|removidos) erro bucket_nome_reservado; continue ;;
+              config|status.json|removidos|sentinela.txt) erro bucket_nome_reservado; continue ;;
             esac
-            if [ "$$bucket" = "$$bucket_dumps" ]; then
-              # Dumps diários: cópia simples; não reenvia o que já passou da retenção.
-              set -- copy --max-age "$$((reter_dias + 1))d"
-            else
-              # Arquivos dos membros: espelho. O que some na origem vai para removidos/<dia> e sai em 90 dias.
-              # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
-              origem_tem=$$(rclone_local lsf -R --files-only "minioclube:$$bucket" 2>/dev/null | head -n 1)
-              destino_tem=$$(rclone_local lsf -R --files-only "$$remote/$$bucket" 2>/dev/null | head -n 1)
-              if [ -z "$$origem_tem" ] && [ -n "$$destino_tem" ]; then
-                erro bucket_origem_vazia
-                continue
-              fi
-              set -- sync --backup-dir "$$remote/removidos/$$dia/$$bucket"
+            # Origem vazia com destino cheio parece falha do MinIO: não espelha e avisa.
+            rclone_local lsf -R --files-only "minioclube:$$bucket" > "$$tmp/origem" 2>/dev/null || { erro bucket_lista; continue; }
+            if [ ! -s "$$tmp/origem" ]; then
+              rclone_local lsf -R --files-only "arquivoscifrados:$$bucket" > "$$tmp/destino" 2>/dev/null ||
+                [ "$$?" -eq 3 ] || { erro bucket_lista; continue; }
+              if [ -s "$$tmp/destino" ]; then erro bucket_origem_vazia; continue; fi
             fi
-            if ! rclone_local "$$@" "minioclube:$$bucket" "$$remote/$$bucket" \
+            conferido=false
+            if ! rclone_local sync "minioclube:$$bucket" "arquivoscifrados:$$bucket" \
+                 --backup-dir "arquivoscifrados:removidos/$$dia/$$hora_rodada/$$bucket" \
                  --fast-list --transfers 4 --use-json-log --stats-one-line \
                  --stats 24h --stats-log-level NOTICE > "$$tmp/copia.log" 2>&1; then
               erro bucket_copia
-            elif [ "$$bucket" = "$$bucket_dumps" ]; then
-              reter_pacotes "$$remote/$$bucket/backups" 'backup-????-??-??T*.sql.gz' \
-                '^backup-([0-9]{4}-[0-9]{2}-[0-9]{2})T[0-9A-Za-z-]+\.sql\.gz$$' || erro retencao_dumps
+            elif ! rclone_local cryptcheck "minioclube:$$bucket" "arquivoscifrados:$$bucket" >/dev/null 2>&1; then
+              erro bucket_conferencia
+            else
+              conferido=true
             fi
             enviados=$$(sed -n 's/.*"stats":{"bytes":\([0-9][0-9]*\),.*/\1/p' "$$tmp/copia.log" | tail -n 1)
-            if [ -n "$$enviados" ]; then bytes=$$((bytes + enviados)); else erro bucket_bytes; fi
+            if [ -n "$$enviados" ]; then
+              bytes=$$((bytes + enviados))
+              if [ "$$conferido" = true ]; then conferidos="$$conferidos $$bucket"; fi
+            else
+              erro bucket_bytes
+            fi
             rm -f "$$tmp/copia.log"
           done < "$$tmp/buckets"
-          reter_removidos || erro retencao_removidos
+          completos=true
+          for esperado in $$buckets_esperados; do
+            case "$$presentes " in *" $$esperado "*) ;; *) erro bucket_ausente ;; esac
+            case "$$conferidos " in *" $$esperado "*) ;; *) completos=false ;; esac
+          done
+          if [ "$$completos" = true ]; then reter_removidos || erro retencao_removidos; fi
         }
 
         # Apaga de vez (sem lixeira) os pacotes de uma pasta com data no nome anterior ao corte,
@@ -123,19 +223,44 @@ services:
         }
 
         reter_removidos() {
-          if ! rclone_local lsf "$$remote/removidos" --dirs-only --max-depth 1 > "$$tmp/removidos" 2>/dev/null; then
-            # A pasta só existe depois que algo some na origem.
-            rclone_local lsf "$$remote" --dirs-only --max-depth 1 --include '/removidos/' > "$$tmp/raiz" 2>/dev/null || return 1
-            [ -s "$$tmp/raiz" ] && return 1
-            return 0
-          fi
+          # A pasta só existe depois que algo some na origem.
+          rclone_local lsf arquivoscifrados:removidos --dirs-only --max-depth 1 > "$$tmp/removidos" 2>/dev/null ||
+            { [ "$$?" -eq 3 ]; return; }
           while IFS= read -r pasta; do
             data_pasta=$${pasta%/}
             printf '%s\n' "$$data_pasta" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || continue
             [ "$$(printf '%s' "$$data_pasta" | tr -d -)" -lt "$$corte_n" ] || continue
-            rclone_local purge "$$remote/removidos/$$data_pasta" --drive-use-trash=false >/dev/null 2>&1 || return 1
+            rclone_local purge "arquivoscifrados:removidos/$$data_pasta" --drive-use-trash=false >/dev/null 2>&1 || return 1
             apagados=$$((apagados + 1))
           done < "$$tmp/removidos"
+        }
+
+        conferir_pacote_config() {
+          rclone_local check /data/saida/config/diario "$$remote/config/diario" --one-way --checksum \
+            --include "/$$1" >/dev/null 2>&1
+        }
+
+        conferir_pacotes_config() {
+          conferidos=true
+          for diario in /data/saida/config/diario/clube-config-????-??-??.tar.age; do
+            [ -f "$$diario" ] || continue
+            nome_diario=$${diario##*/}
+            conferir_pacote_config "$$nome_diario" && continue
+            conferido=false
+            if tamanho_remoto=$$(rclone_local lsf "$$remote/config/diario" --files-only --max-depth 1 \
+                 --include "/$$nome_diario" --format s 2>/dev/null); then
+              case $$tamanho_remoto in
+                0)
+                  if rclone_local copyto "$$diario" "$$remote/config/diario/$$nome_diario" --checksum >/dev/null 2>&1 &&
+                     conferir_pacote_config "$$nome_diario"; then continue; fi ;;
+                ''|*[!0-9]*) ;;
+                *) erro config_pacote_mantido; conferido=true ;;
+              esac
+            fi
+            [ "$$conferido" = true ] || erro config_copia
+            conferidos=false
+          done
+          [ "$$conferidos" = true ]
         }
 
         copiar_config() {
@@ -143,12 +268,15 @@ services:
             erro pacote_arquivo_ausente
             return
           fi
-          if ! rclone_local copy /data/saida/config "$$remote/config" --checksum \
+          if [ "$$arquivos_preparados" = false ]; then set -- --ignore-existing; fi
+          if ! rclone_local copy /data/saida/config "$$remote/config" --checksum "$$@" \
                --include '/diario/clube-config-????-??-??.tar.age' \
                --include '/artefatos/*.tar.gz.age' >/dev/null 2>&1; then
             erro config_copia
             return
           fi
+          # Com --ignore-existing, só repare objetos vazios; os demais podem conter a chave das fotos.
+          if [ "$$arquivos_preparados" = false ]; then conferir_pacotes_config || return 0; fi
           # Normalize bytes inválidos antes do awk, que no BusyBox pode tratar NUL como fim de linha.
           if ! publico=$$({ LC_ALL=C tr -c '0-9a-z\n' '!' < /data/chave/destinatario.txt; } 2>/dev/null | LC_ALL=C awk '
             NR != 1 { exit 1 }
@@ -161,8 +289,32 @@ services:
             return
           fi
           if ! printf '%s\n' \
-            'Backup de recuperação do clube: pacotes diários e artefatos cifrados com age.' \
-            'Guarde a chave privada fora do servidor. Ela não é enviada ao Drive.' \
+            'O que há em Backup do clube no Google Drive:' \
+            'config/diario: pacote diário cifrado com age, com o banco inteiro. Os dumps de roost-backups não são mais enviados.' \
+            'config/artefatos: artefatos do front, backend, pgdump15 e MinIO cifrados com age.' \
+            'arquivos-cifrados: fotos e arquivos dos membros cifrados com rclone crypt, inclusive os nomes.' \
+            'Dentro de arquivos-cifrados, removidos/<dia>/<HHMMSS> guarda os arquivos que saíram do espelho em cada rodada.' \
+            'O espelho das fotos exige o pacote do dia enviado com a mesma chave do espelho; se o pacote falhar, as fotos novas daquele dia esperam o próximo pacote.' \
+            'status.json: resultado da última rodada.' \
+            '' \
+            'O app não mantém mais as pastas em claro da versão 0.2.2 (roost-backups, roost-uploads e removidos na raiz de Backup do clube). Remova essas pastas à mão depois de um espelho cifrado com ok=true no status.json e de um teste de restauração bem-sucedido.' \
+            '' \
+            'O Drive guarda 90 dias de pacotes diários e sempre mantém no mínimo os 7 mais recentes.' \
+            'Os artefatos necessários para os pacotes guardados ficam, e os arquivos em removidos saem após 90 dias.' \
+            '' \
+            'Como restaurar:' \
+            '1. Pacote diário: age -d -i clube-backup.agekey clube-config-AAAA-MM-DD.tar.age | tar -x' \
+            '2. Artefato: age -d -i clube-backup.agekey front-XXXX.tar.gz.age | tar -xz' \
+            '   Faça o mesmo para backend, pgdump15 e MinIO. A lista do dia está em artefatos.txt no pacote.' \
+            '3. Fotos: crie no rclone.conf um remote Google Drive chamado backupclube, na conta do backup.' \
+            '   Nesse mesmo arquivo, cole a seção de chave/arquivos-crypt.conf do pacote decifrado.' \
+            '   Se o pacote foi criado antes da chave, use um pacote posterior ou a cópia guardada fora do servidor.' \
+            '   Depois rode:' \
+            '   rclone copy arquivoscifrados:roost-uploads ./clube-in/roost-uploads' \
+            '   Para o kit restaurar.sh, crie a pasta vazia: mkdir -p ./clube-in/roost-backups' \
+            '   Apague o rclone.conf de restauração com a chave depois de usar.' \
+            '' \
+            'Guarde a chave privada age fora do servidor e do Drive. A seção crypt fica em data/chave/arquivos-crypt.conf no servidor e dentro do pacote cifrado; guarde uma cópia segura fora do servidor junto com a chave age.' \
             'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \
             "Chave pública: $$publico" > "$$tmp/LEIA-ME.txt" ||
              ! rclone_local copyto "$$tmp/LEIA-ME.txt" "$$remote/config/LEIA-ME.txt" --checksum >/dev/null 2>&1; then
@@ -172,12 +324,159 @@ services:
           config_enviado=true
         }
 
+        salvar_vistos() {
+          [ -s "$$1" ] && cp "$$1" /data/artefatos-vistos.txt.tmp &&
+            mv -f /data/artefatos-vistos.txt.tmp /data/artefatos-vistos.txt
+        }
+
+        validar_uso() {
+          # Normalize NUL e outros bytes que o awk do BusyBox pode ignorar.
+          [ -f "$$1" ] && LC_ALL=C tr -c '0-9a-z.\n-' '!' 2>/dev/null < "$$1" > "$$tmp/lista" &&
+            LC_ALL=C awk '
+              /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ {
+                nome = $$0; sub(/-.*/, "", nome)
+                if (length($$0) == length(nome) + 28 && !componente[nome]++) { print; next }
+              }
+              { exit 1 }
+              END { if (NR != 4) exit 1 }
+            ' "$$tmp/lista" > "$$tmp/validos"
+        }
+
+        validar_atuais() {
+          validar_uso /data/artefatos-atuais.txt || return 1
+          while IFS= read -r atual; do
+            [ -s "/data/saida/config/artefatos/$$atual" ] || return 1
+          done < "$$tmp/validos"
+        }
+
+        carregar_legados() {
+          if [ ! -e "$$legados" ] && [ ! -L "$$legados" ]; then
+            : > "$$tmp/legados"
+          else
+            [ -f "$$legados" ] && LC_ALL=C tr -c '0-9\n-' '!' < "$$legados" > "$$tmp/legados-lidos" &&
+              LC_ALL=C awk '
+                BEGIN { split("31 28 31 30 31 30 31 31 30 31 30 31", dias, " ") }
+                !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$$/ { exit 1 }
+                {
+                  split($$0, d, "-"); ano = d[1]+0; mes = d[2]+0; dia = d[3]+0
+                  bissexto = ano % 4 == 0 && (ano % 100 != 0 || ano % 400 == 0)
+                  if (!ano || mes < 1 || mes > 12 || dia < 1 || dia > dias[mes] + (mes == 2 && bissexto)) exit 1
+                  print
+                }
+              ' "$$tmp/legados-lidos" > "$$tmp/legados"
+          fi
+        }
+
+        salvar_legados() (
+          temporario=$$(mktemp /data/.legados.XXXXXX) || exit 1
+          trap 'rm -f "$$temporario"' EXIT
+          cp "$$1" "$$temporario" && mv -fT "$$temporario" "$$legados"
+        )
+
+        registrar_artefatos() {
+          sem_lista=false lista_invalida=false tem_diario=false legados_validos=false
+          carregar_legados 2>/dev/null && legados_validos=true
+          : > "$$tmp/usados" || return 1
+          for diario in /data/saida/config/diario/clube-config-????-??-??.tar.age; do
+            [ -f "$$diario" ] || continue
+            tem_diario=true
+            base_uso=$${diario##*/}; base_uso=$$usos/$${base_uso%.tar.age}
+            if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] ||
+               { [ ! -e "$$base_uso.txt" ] && [ ! -L "$$base_uso.txt" ]; }; then
+              :
+            elif validar_uso "$$base_uso.txt"; then
+              cat "$$tmp/validos" >> "$$tmp/usados" || return 1
+              continue
+            else
+              lista_invalida=true
+            fi
+            sem_lista=true
+            if [ "$$legados_validos" = true ]; then
+              data_legada=$${base_uso##*/clube-config-}
+              printf '%s\n' "$$data_legada" >> "$$tmp/legados" || legados_validos=false
+            fi
+          done
+          if [ "$$sem_lista" = true ]; then
+            printf '%s\n' 'Pacote diário sem lista de uso confiável; retenção de artefatos suspensa nesta rodada.'
+            # Persista a proteção antes da listagem, mesmo se ela vier a falhar.
+            if [ "$$legados_validos" = true ]; then
+              LC_ALL=C sort -u "$$tmp/legados" > "$$tmp/legados-unicos" &&
+                { cmp -s "$$tmp/legados-unicos" "$$legados" || salvar_legados "$$tmp/legados-unicos"; } &&
+                mv -f "$$tmp/legados-unicos" "$$tmp/legados" || legados_validos=false
+            fi
+          fi
+          todos_artefatos=false
+          if [ "$$legados_validos" = false ] || [ -s "$$tmp/legados" ]; then
+            todos_artefatos=true
+            set -- "$$remote/config/artefatos"
+            if [ -d /data/saida/config/artefatos ]; then set -- "$$@" /data/saida/config/artefatos; fi
+            for pasta_artefatos do
+              rclone_local lsf "$$pasta_artefatos" --files-only --max-depth 1 \
+                --include '/{front,backend,pgdump15,minio}-{{[0-9a-f]{16}}}.tar.gz.age' >> "$$tmp/usados" 2>/dev/null || return 1
+            done
+          fi
+          if [ "$$legados_validos" = false ]; then lista_invalida=true; fi
+          if [ "$$pacote_ok" = true ] || [ "$$tem_diario" = true ]; then
+            if validar_atuais; then
+              cat "$$tmp/validos" >> "$$tmp/usados" || return 1
+            elif [ "$$pacote_ok" = true ]; then
+              lista_invalida=true
+            fi
+          fi
+          if [ ! -s "$$tmp/usados" ]; then [ "$$lista_invalida" = false ]; return; fi
+          # Registre a última data de uso sem cortar o histórico antes da retenção dos pacotes.
+          # Sem histórico, tudo o que já está no Drive conta como visto hoje.
+          if [ -f /data/artefatos-vistos.txt ]; then
+            cp /data/artefatos-vistos.txt "$$tmp/antes" || return 1
+          elif [ "$$todos_artefatos" = true ]; then
+            : > "$$tmp/antes" || return 1  # Os artefatos do Drive já estão em usados.
+          elif ! rclone_local lsf "$$remote/config/artefatos" --files-only --max-depth 1 > "$$tmp/no-drive" 2>/dev/null ||
+               ! LC_ALL=C awk -v hoje="$$dia" '{ print $$0, hoje }' "$$tmp/no-drive" > "$$tmp/antes"; then
+            return 1
+          fi
+          LC_ALL=C awk -v hoje="$$dia" '
+                 FNR == NR { visto[$$0] = hoje; next }
+                 $$1 ~ /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ && $$2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$$/ {
+                   if (!($$1 in visto) || visto[$$1] < $$2) visto[$$1] = $$2
+                 }
+                 END { for (n in visto) print n, visto[n] }
+               ' "$$tmp/usados" "$$tmp/antes" > "$$tmp/novos" &&
+            LC_ALL=C sort "$$tmp/novos" > "$$tmp/vistos" && salvar_vistos "$$tmp/vistos" || return 1
+          [ "$$lista_invalida" = false ] || return 1
+          if [ "$$pacote_ok" = true ] && [ "$$sem_lista" = false ]; then artefatos_registrados=true; fi
+        }
+
+        limpar_legados() (
+          [ "$$legados_validos" = true ] && [ -s "$$tmp/legados" ] || exit 0
+          # Use a listagem anterior às exclusões: na próxima rodada confirmamos as ausências.
+          flock -s 4 || exit 1
+          : > "$$tmp/legados-retidos" || exit 1
+          while IFS= read -r data_legada; do
+            nome_legado=clube-config-$$data_legada.tar.age
+            local_legado=/data/saida/config/diario/$$nome_legado
+            if [ ! -e "$$local_legado" ] && [ ! -L "$$local_legado" ]; then
+              if grep -Fqx "$$data_legada $$nome_legado" "$$tmp/datados"; then
+                :
+              elif [ "$$?" -eq 1 ]; then
+                continue
+              else
+                exit 1
+              fi
+            fi
+            printf '%s\n' "$$data_legada" >> "$$tmp/legados-retidos" || exit 1
+          done < "$$tmp/legados"
+          cmp -s "$$tmp/legados-retidos" "$$tmp/legados" || salvar_legados "$$tmp/legados-retidos"
+        ) 4>>/data/.pacote.lock
+
         reter_config() {
           if ! reter_pacotes "$$remote/config/diario" 'clube-config-????-??-??.tar.age' \
                '^clube-config-([0-9]{4}-[0-9]{2}-[0-9]{2})\.tar\.age$$'; then
             erro retencao_diario
             return
           fi
+          limpar_legados || { erro retencao_lista; return; }
+          # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
+          [ "$$artefatos_registrados" = true ] || return 0
           # Os artefatos usados pelos pacotes guardados ficam: se o mínimo de 7 segura pacotes
           # mais velhos que o corte, o corte dos artefatos recua até o mais antigo deles.
           corte_art=$$corte
@@ -187,50 +486,19 @@ services:
           fi
           dias_art=$$(( ($$(date +%s) - $$(date -d "$$corte_art" +%s)) / 86400 + 1 ))
           [ "$$dias_art" -gt "$$reter_dias" ] || { erro retencao_lista; return; }
-          # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
-          [ "$$pacote_ok" = true ] || return 0
-          if ! cp /data/artefatos-atuais.txt "$$tmp/atuais" 2>/dev/null; then erro retencao_lista; return; fi
-          for nome in front backend pgdump15 minio; do
-            if ! atual=$$(grep -Ex "$$nome-[0-9a-f]{16}\.tar\.gz\.age" "$$tmp/atuais") ||
-               [ "$${#atual}" -ne "$$(($${#nome} + 28))" ] ||
-               [ ! -s "/data/saida/config/artefatos/$$atual" ]; then
-              erro retencao_lista
-              return
-            fi
-            printf '%s\n' "- /$$atual" >> "$$tmp/filtros" || { erro retencao_lista; return; }
-          done
           # O anterior que o servidor ainda guarda também fica (senão a cópia o reenvia toda noite).
           for local in /data/saida/config/artefatos/*.tar.gz.age; do
             [ -f "$$local" ] || continue
             printf '%s\n' "- /$${local##*/}" >> "$$tmp/filtros" || { erro retencao_lista; return; }
           done
-          # Um pacote guardado pode usar um artefato que já não é o atual: guarde a última data
-          # em que cada artefato foi o atual e proteja os vistos depois do corte. Sem histórico
-          # (primeira rodada ou dados zerados), tudo o que já está no Drive conta como visto hoje.
-          if [ -f /data/artefatos-vistos.txt ]; then
-            cp /data/artefatos-vistos.txt "$$tmp/antes" || { erro retencao_lista; return; }
-          elif ! rclone_local lsf "$$remote/config/artefatos" --files-only --max-depth 1 > "$$tmp/no-drive" 2>/dev/null ||
-               ! LC_ALL=C awk -v hoje="$$dia" '{ print $$0, hoje }' "$$tmp/no-drive" > "$$tmp/antes"; then
-            erro retencao_lista
-            return
-          fi
-          if ! LC_ALL=C awk -v hoje="$$dia" -v corte="$$corte_art" -v atuais="$$tmp/atuais" '
-                 BEGIN { while ((getline n < atuais) > 0) visto[n] = hoje }
-                 $$1 ~ /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ && $$2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$$/ {
-                   if (!($$1 in visto) || visto[$$1] < $$2) visto[$$1] = $$2
-                 }
-                 END { for (n in visto) if (visto[n] >= corte) print n, visto[n] }
-               ' "$$tmp/antes" > "$$tmp/novos" ||
-             ! LC_ALL=C sort "$$tmp/novos" > "$$tmp/vistos" ||
-             ! [ -s "$$tmp/vistos" ] ||
-             ! cp "$$tmp/vistos" /data/artefatos-vistos.txt.tmp ||
-             ! mv -f /data/artefatos-vistos.txt.tmp /data/artefatos-vistos.txt; then
+          if ! LC_ALL=C awk -v corte="$$corte_art" '$$2 >= corte' "$$tmp/vistos" > "$$tmp/retidos" ||
+             ! salvar_vistos "$$tmp/retidos"; then
             erro retencao_lista
             return
           fi
           while read -r nome_visto data_visto; do
             printf '%s\n' "- /$$nome_visto" >> "$$tmp/filtros" || { erro retencao_lista; return; }
-          done < "$$tmp/vistos"
+          done < "$$tmp/retidos"
           for nome in front backend pgdump15 minio; do
             printf '%s\n' "+ /$$nome-{{[0-9a-f]{16}}}.tar.gz.age" >> "$$tmp/filtros" || { erro retencao_lista; return; }
           done
@@ -245,25 +513,52 @@ services:
           inicio=$$(date '+%FT%T%z')
           exec >>"/data/logs/backup-$${inicio%%T*}.log" 2>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
-          erros='' buckets=0 bytes=0 config_enviado=false tmp='' apagados=0
+          erros='' buckets=0 bytes=0 config_enviado=false tmp='' chave_tmp='' apagados=0
           dia=$${inicio%%T*}
+          hora_rodada=$$(printf '%.8s' "$${inicio#*T}" | tr -d :)
           corte=$$(date -d "@$$(($$(date +%s) - reter_dias * 86400))" +%F)
           corte_n=$$(printf '%s' "$$corte" | tr -d -)
-          trap '[ -z "$$tmp" ] || rm -rf "$$tmp"' EXIT
+          trap '[ -z "$$tmp" ] || rm -rf "$$tmp"; [ -z "$$chave_tmp" ] || rm -f "$$chave_tmp"' EXIT
           trap 'exit 1' HUP INT TERM
           find /data/logs -type f -name 'backup-????-??-??.log' -mtime +29 -exec rm -f {} + || erro logs_retencao
           esperar_pacote "$$1"
-          [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
           if ! tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/backup.XXXXXX"); then
             erro temporario
           elif [ ! -s /config/rclone/rclone.conf ] || ! cp /config/rclone/rclone.conf "$$tmp/rclone.conf" ||
                ! chmod 600 "$$tmp/rclone.conf"; then
             erro rclone_config
           else
-            copiar_buckets
-            copiar_config
-            if [ "$$config_enviado" = true ]; then reter_config; fi
+            arquivos_preparados=true
+            if ! preparar_arquivos 2>/dev/null; then
+              arquivos_preparados=false
+            elif ! conferir_sentinela verificar 2>/dev/null; then
+              erro arquivos_chave_divergente
+              arquivos_preparados=false
+            fi
+            artefatos_registrados=false legados_validos=false
+            # A publicação pode substituir o .age do mesmo dia: leia, registre e copie sob o mesmo lock.
+            {
+              if flock -s 4; then
+                ler_pacote
+                registrar_artefatos || erro retencao_lista
+                copiar_config
+              else
+                erro config_copia
+              fi
+            } 4>>/data/.pacote.lock || erro config_copia
+            if [ "$$arquivos_preparados" = true ]; then
+              if [ "$$pacote_ok" != true ] || [ "$$pacote_data" != "$$dia" ] || [ "$$config_enviado" != true ] ||
+                 [ "$$pacote_fim" -lt "$$fim_minimo_pacote" ] || [ "$${soma_chave%% *}" != "$$pacote_chave" ]; then
+                erro arquivos_aguardando_pacote
+              elif [ ! -s "$$tmp/cifrados" ] && ! conferir_sentinela criar 2>/dev/null; then
+                erro arquivos_chave_divergente
+              else
+                copiar_buckets
+                reter_config
+              fi
+            fi
           fi
+          [ -z "$$pacote_erro" ] || erro "$$pacote_erro"
           fim=$$(date '+%FT%T%z')
           ok=false
           if [ -z "$$erros" ]; then ok=true; fi
@@ -326,6 +621,7 @@ services:
         umask 077
 
         saida=/data/saida/config
+        usos=/data/saida/usos
         chave=/data/chave/clube-backup.agekey
         destinatario=/data/chave/destinatario.txt
 
@@ -519,22 +815,64 @@ services:
             { [ -s /data/rclone-versao.txt ] || printf 'rclone v1.76.1 (imagem fixada)\n'; }
         }
 
+        anterior_sem_chave() {
+          # Só aceite o estado completo publicado junto com o .age desse mesmo dia.
+          [ -f /data/pacote.json ] &&
+            LC_ALL=C tr '\000' '!' < /data/pacote.json > "$$tmp/estado-anterior" &&
+            [ "$$(LC_ALL=C sed -nE '$$!d; 1!d; s/^\{"data":"([0-9]{4}-[0-9]{2}-[0-9]{2})","inicio":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{4}","fim":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z","ok":true,"arquivo":"(clube-config-[0-9]{4}-[0-9]{2}-[0-9]{2}\.tar\.age)","bytes":[0-9]+,"tabelas_com_dados":[0-9]+,"erro":"","chave_arquivos":""\}$$/\1|\2/p' "$$tmp/estado-anterior")" = "$$dia|$$arquivo" ]
+        }
+
         publicar() {
           for nome_arquivo in $$(cat "$$pendente/artefatos-atuais.txt"); do
             if [ -f "$$pendente/$$nome_arquivo" ]; then
               mv -f "$$pendente/$$nome_arquivo" "$$saida/artefatos/$$nome_arquivo" || return 1
             fi
           done
-          mv -f "$$cifrado" "$$saida/diario/$$arquivo"
+          # O marcador impede que uma troca incompleta do mesmo dia associe o .age antigo à lista nova.
+          # Se o novo estado não puder ser gravado, o anterior não deve atestar este .age.
+          cp "$$pendente/artefatos-atuais.txt" "$$pendente/$$base.txt" && rm -f /data/pacote.json &&
+            touch "$$usos/$$base.incompleto" && mv -fT "$$pendente/$$base.txt" "$$usos/$$base.txt" &&
+            mv -fT "$$cifrado" "$$saida/diario/$$arquivo" && rm -f "$$usos/$$base.incompleto"
+        }
+
+        validar_uso() {
+          # Mesma regra do backup, inclusive normalização de bytes antes do awk do BusyBox.
+          [ -f "$$1" ] && LC_ALL=C tr -c '0-9a-z.\n-' '!' 2>/dev/null < "$$1" > "$$tmp/lista" &&
+            LC_ALL=C awk '
+              /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ {
+                nome = $$0; sub(/-.*/, "", nome)
+                if (length($$0) == length(nome) + 28 && !componente[nome]++) { print; next }
+              }
+              { exit 1 }
+              END { if (NR != 4) exit 1 }
+            ' "$$tmp/lista" > "$$tmp/validos"
         }
 
         rotacionar() {
-          restante=7
+          restante=7 sem_lista=false
+          : > "$$tmp/usos" || return 1
           # Data ISO no nome: os sete dias mais recentes, independente de mtime.
           LC_ALL=C ls -1r "$$saida/diario/"clube-config-????-??-??.tar.age > "$$tmp/diarios" || return 1
           while IFS= read -r antigo; do
-            if [ "$$restante" -gt 0 ]; then restante=$$((restante - 1)); else rm -f "$$antigo" || return 1; fi
+            base_uso=$${antigo##*/}; base_uso=$$usos/$${base_uso%.tar.age}
+            if [ "$$restante" -gt 0 ]; then
+              restante=$$((restante - 1))
+              if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] || ! validar_uso "$$base_uso.txt"; then
+                sem_lista=true
+              else
+                cat "$$tmp/validos" >> "$$tmp/usos" || return 1
+              fi
+            else
+              rm -f "$$antigo" || return 1
+            fi
           done < "$$tmp/diarios"
+          for uso in "$$usos/"clube-config-????-??-??.txt "$$usos/"clube-config-????-??-??.incompleto; do
+            [ -f "$$uso" ] || continue
+            base_uso=$${uso##*/}
+            [ -f "$$saida/diario/$${base_uso%.*}.tar.age" ] || rm -f "$$uso" || return 1
+          done
+          # Com pacote legado ou publicação incompleta, não sabemos o que ainda pode ser necessário.
+          [ "$$sem_lista" = false ] || return 0
           while IFS= read -r atual; do
             anterior=''
             nome=$${atual%%-*}
@@ -551,7 +889,13 @@ services:
             for antigo in "$$saida/artefatos/$$nome-"*.tar.gz.age; do
               case $${antigo##*/} in
                 "$$atual"|"$$anterior") ;;
-                *) rm -f "$$antigo" || return 1 ;;
+                *)
+                  if grep -Fqx "$${antigo##*/}" "$$tmp/usos"; then
+                    continue
+                  elif [ "$$?" -ne 1 ]; then
+                    return 1
+                  fi
+                  rm -f "$$antigo" || return 1 ;;
               esac
             done
           done < "$$pendente/artefatos-atuais.txt"
@@ -562,8 +906,8 @@ services:
           [ -z "$$tmp" ] || rm -rf "$$tmp"
           [ -z "$$pendente" ] || rm -rf "$$pendente"
           fim=$$(date -u '+%FT%TZ')
-          printf '{"data":"%s","inicio":"%s","fim":"%s","ok":%s,"arquivo":"%s","bytes":%s,"tabelas_com_dados":%s,"erro":"%s"}\n' \
-            "$$dia" "$$inicio" "$$fim" "$$ok" "$$arquivo" "$$bytes" "$$tabelas" "$$etapa" > /data/pacote.json.tmp &&
+          printf '{"data":"%s","inicio":"%s","fim":"%s","ok":%s,"arquivo":"%s","bytes":%s,"tabelas_com_dados":%s,"erro":"%s","chave_arquivos":"%s"}\n' \
+            "$$dia" "$$inicio" "$$fim" "$$ok" "$$arquivo" "$$bytes" "$$tabelas" "$$etapa" "$$sha_chave" > /data/pacote.json.tmp &&
             mv -f /data/pacote.json.tmp /data/pacote.json || printf 'Falha ao gravar pacote.json.\n'
           printf 'Fim: %s (ok=%s, erro=%s)\n' "$$fim" "$$ok" "$$etapa"
         }
@@ -571,12 +915,12 @@ services:
         gerar_pacote() (
           dia=$$(date +%F)
           inicio=$$(date '+%FT%T%z')
-          ok=false arquivo='' bytes=0 tabelas=0 tmp='' pendente='' produtor=''
+          ok=false arquivo='' bytes=0 tabelas=0 tmp='' pendente='' produtor='' sha_chave=''
           etapa=preparacao
           exec 3>&2
           trap 'concluir >&3 2>&1' EXIT
           trap 'exit 1' HUP INT TERM
-          mkdir -p /data/logs "$$saida/diario" "$$saida/artefatos" || exit 1
+          mkdir -p /data/logs "$$saida/diario" "$$saida/artefatos" "$$usos" || exit 1
           exec >>"/data/logs/pacote-$$dia.log" 2>&1 3>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
           find /data/logs -type f -name 'pacote-????-??-??.log' -mtime +29 -exec rm -f {} + || exit 1
@@ -608,9 +952,18 @@ services:
             etapa=versoes
             registrar_versoes > "$$pacote/VERSOES.txt" || exit 1
             etapa=manifesto
+            if [ -f /data/chave/arquivos-crypt.conf ] && mkdir -p "$$pacote/chave" &&
+               cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" &&
+               sha_chave=$$(sha256sum "$$pacote/chave/arquivos-crypt.conf"); then
+              sha_chave=$${sha_chave%% *}
+            else
+              rm -rf "$$pacote/chave" || exit 1
+              sha_chave=''
+            fi
             printf '%s\n' \
               'db/: papéis, dump lógico do Postgres e relatório de conferência (contagens após o dump).' \
               'cfg/ e app/: configuração, segredos e definições do app do clube.' \
+              'chave/arquivos-crypt.conf: seção rclone crypt que decifra Backup do clube/arquivos-cifrados (fotos dos membros).' \
               'VERSOES.txt e artefatos.txt: versões e arquivos cifrados necessários para restaurar.' \
               'MANIFEST.sha256: checksums dos arquivos deste pacote.' \
               'Restauração: docs/RESTAURAR-CLUBE.md em nancmd77/pagina-bio (ramo clube/roost-base).' \
@@ -622,6 +975,13 @@ services:
             cifrar_tar -cf - -C "$$tmp" "$$base" && [ -s "$$cifrado" ] &&
               bytes=$$(wc -c < "$$cifrado" | tr -d ' ') || exit 1
             etapa=publicacao
+            exec 4>>/data/.pacote.lock
+            flock -x 4 || exit 1
+            if [ -z "$$sha_chave" ] && { [ -e "$$saida/diario/$$arquivo" ] || [ -L "$$saida/diario/$$arquivo" ]; } &&
+               ! anterior_sem_chave; then
+              etapa=pacote_sem_chave_mantido
+              exit 1
+            fi
             publicar && rotacionar && mv -f "$$pendente/artefatos-atuais.txt" /data/artefatos-atuais.txt || exit 1
             ok=true etapa=''
           } >/dev/null 2>&1
