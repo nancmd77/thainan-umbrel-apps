@@ -4,13 +4,13 @@ name: Gemini Web
 tagline: O Gemini da sua assinatura na web como API compatível com OpenAI
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-gemini-web/icon.png
 category: AI
-version: "1.0.0"
+version: "1.0.1"
 port: 3431
 description: >-
   Gemini Web (Nativu5/Gemini-FastAPI, sobre o gemini-webapi de HanaokaYuzu) expõe os modelos do Gemini web — os da sua assinatura, em gemini.google.com — como API: OpenAI Chat Completions e Responses em /v1 e a API nativa do Gemini em /v1beta, com streaming, ferramentas, entrada de imagem/arquivo e geração de imagem. Nada de chave de API do Google: quem autentica é o cookie da sessão web.
 
 
-  Depois de instalar, o app sobe em modo convidado (só texto, sem escolha de modelo). Pra liberar sua conta: edite o arquivo config/config.yaml dentro dos dados do app, descomente a linha cookies do cliente "principal" e cole o header Cookie completo de uma requisição a gemini.google.com (DevTools do navegador, aba Rede; feche a janela privada sem sair da conta, e prefira Firefox — cookies de navegador Chromium expiram em horas). Reinicie o app. Os cookies renovados ficam guardados nos dados do app, fora deste repositório. Aviso do próprio projeto: cookie de sessão dá acesso à conta Google, trate como senha; é engenharia reversa, pode quebrar quando o Google muda a web e pode não cumprir os termos do Google.
+  Depois de instalar, o app sobe em modo convidado (só texto, sem escolha de modelo). Pra liberar sua conta, não edite YAML: no gerenciador de arquivos do Umbrel, abra Apps → thainan-gemini-web → config → cookies.txt, cole somente o header Cookie completo de uma requisição a gemini.google.com (uma linha; DevTools do navegador, aba Rede; feche a janela privada sem sair da conta, e prefira Firefox — cookies de navegador Chromium expiram em horas), salve e reinicie o app. Na partida, ele aplica esse arquivo ao cliente "principal"; se o config.yaml já tiver cookies configurados manualmente, ele não sobrescreve. Os cookies renovados ficam guardados nos dados do app, fora deste repositório. Aviso do próprio projeto: cookie de sessão dá acesso à conta Google, trate como senha; é engenharia reversa, pode quebrar quando o Google muda a web e pode não cumprir os termos do Google.
 
 
   A chave da API é a senha do app no Umbrel e continua a mesma a cada reinício: use como Authorization: Bearer nas chamadas (ex.: aponte o LiteLLM ou o CLIProxyAPI pra http://<nonve>:3431/v1). Conversas e mídias ficam em /app/data e os cookies renovados em /app/cache, tudo dentro dos dados do app. Atualização: a imagem oficial não tem tags de versão (só latest), então a loja prende a imagem pelo digest e o robô diário (bump.py, modo digest) sobe a versão deste app quando o projeto publica imagem nova; o Umbrel mostra o Atualizar.
@@ -22,7 +22,7 @@ repo: https://github.com/Nativu5/Gemini-FastAPI
 support: https://github.com/Nativu5/Gemini-FastAPI/issues
 gallery: []
 releaseNotes: >-
-  Primeira versão na loja: Gemini-FastAPI preso no digest sha256:50389d2222f0 (imagem latest de 2026-11-24). (2026-12-26)
+  Cookies sem editar YAML: cole o header Cookie completo, em uma linha, no arquivo config/cookies.txt dos dados do app e reinicie. O app aplica o arquivo na partida e não sobrescreve cookies já configurados manualmente no config.yaml. (2026-12-26)
 dependencies: []
 path: ""
 deterministicPassword: true
