@@ -385,6 +385,26 @@ class BackupClubeTest(unittest.TestCase):
         self.assertEqual(pacote.read_bytes(), b'')
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_confere_diario_antigo_com_ignore_existing(self):
+        r = self.preparar_retencao(com_chave=False)
+        bruto = r.destino / 'arquivos-cifrados/pasta/objeto'
+        bruto.parent.mkdir(parents=True)
+        bruto.touch()
+        local = self.diario_local(r, r.dia(6), conteudo=b'pacote de seis dias')
+        remoto = r.remoto / 'diario' / local.name
+        remoto.touch()
+        status = self.rodar()
+        self.assertEqual(remoto.read_bytes(), local.read_bytes())
+        self.assertTrue(status['config_enviado'], status)
+
+        self.pacote_json(False, datetime.now(timezone.utc), r.dia(0))
+        remoto.write_bytes(b'pacote remoto preservado')
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['arquivos_chave_ausente', 'config_pacote_mantido', 'pacote_falhou'])
+        self.assertFalse(status['config_enviado'])
+        self.assertEqual(remoto.read_bytes(), b'pacote remoto preservado')
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
     def test_secao_crypt_duplicada_recusada(self):
         r = self.preparar_retencao()
         conf = self.data / 'rclone.conf'
@@ -498,6 +518,7 @@ class BackupClubeTest(unittest.TestCase):
             (r.remoto / 'diario' / f'clube-config-{r.dia(n)}.tar.age').write_bytes(b'pacote velho')
         (r.config / 'diario' / r.arquivo).write_bytes(b'nao deve substituir o pacote bom')
         publico_novo = 'age1' + 'b' * 58
+        leia_me_original = leia_me.read_text()
         (self.data / 'chave/destinatario.txt').write_text(publico_novo + '\n')
 
         def verificar_bloqueio():
@@ -508,15 +529,15 @@ class BackupClubeTest(unittest.TestCase):
             antes = {p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}
             status = self.rodar(hora='04:30:00')
             self.assertFalse(status['ok'])
-            self.assertEqual(status['erros'], ['arquivos_chave_divergente'])
-            self.assertTrue(status['config_enviado'])
+            self.assertEqual(status['erros'], ['arquivos_chave_divergente', 'config_pacote_mantido'])
+            self.assertFalse(status['config_enviado'])
             self.assertEqual((status['buckets'], status['apagados']), (0, 0))
             self.assertEqual({p.name: p.read_bytes() for p in (r.remoto / 'diario').iterdir()},
                              {**diarios_antes, novo_pacote: b'pacote de dia novo'})
             self.assertEqual(artefato_atual.read_bytes(), artefato_original)
             self.assertEqual(dict(l.split() for l in historico.read_text().splitlines()),
                              {nome: r.dia(0) for nome in r.atuais})
-            self.assertEqual(leia_me.read_text().splitlines()[-1], f'Chave pública: {publico_novo}')
+            self.assertEqual(leia_me.read_text(), leia_me_original)
             self.assertEqual({p.relative_to(bruto): sha(p) for p in bruto.rglob('*') if p.is_file()}, antes)
             self.assertTrue(artefato.is_file())
 
@@ -1231,6 +1252,8 @@ class BackupClubeTest(unittest.TestCase):
         log = (self.data / 'logs' / f'backup-{r.dia(0)}.log').read_text()
         self.assertEqual(log.count('retenção de artefatos suspensa'), 1)
 
+        registro = self.data / 'legados.txt'
+        self.assertCountEqual(registro.read_text().splitlines(), [r.dia(1), r.dia(2)])
         legado.unlink()
         pacote.unlink()
         local.unlink()
@@ -1255,8 +1278,50 @@ class BackupClubeTest(unittest.TestCase):
             self.diario_local(r, r.dia(0))
             enviar()
             self.assertFalse(legado_remoto.exists())
-            self.assertEqual(remoto.exists(), dias == 84)
-            self.assertEqual(local_enviado.exists(), dias == 84)
+            self.assertTrue(remoto.exists())
+            self.assertTrue(local_enviado.exists())
+        self.assertEqual(registro.read_text(), '')
+
+        self.hoje += timedelta(days=91)
+        for n in range(7):
+            self.diario_local(r, r.dia(n))
+        enviar()
+        self.assertFalse(remoto.exists())
+        self.assertFalse(local_enviado.exists())
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
+    def test_legado_continua_protegido_quando_ultima_listagem_local_falha(self):
+        r = self.preparar_retencao()
+        artefato = self.artefato_remoto(r, f'front-{"b" * 16}.tar.gz.age')
+        historico = self.data / 'artefatos-vistos.txt'
+        historico.write_text(f'{artefato.name} {r.dia(120)}\n')
+        dia_legado = r.dia(6)
+        legado = r.config / 'diario' / f'clube-config-{dia_legado}.tar.age'
+        legado.write_bytes(b'pacote legado')
+        rclone = shlex.quote(shutil.which('rclone'))
+        stub = self.stub('rclone', f'''
+            if [ "$3:${{4-}}" = 'lsf:backupclube:Backup do clube/config/artefatos' ]; then exit 1; fi
+            exec {rclone} "$@"
+        ''')
+        status = self.rodar()
+        self.assertEqual(status['erros'], ['retencao_lista'])
+        self.assertEqual(status['apagados'], 0)
+        registro = self.data / 'legados.txt'
+        persistido = registro.read_text() if registro.exists() else None
+        self.assertTrue((r.remoto / 'diario' / legado.name).exists())
+
+        legado.unlink()  # Saiu da janela de sete dias no servidor.
+        self.hoje += timedelta(days=1)
+        self.diario_local(r, r.dia(0))
+        self.registrar_pacote_com_chave()
+        stub.unlink()
+        status = self.rodar(hora='04:30:00')
+        self.assertTrue(status['ok'], status)
+        self.assertTrue(artefato.exists())
+        self.assertTrue((r.remoto / 'diario' / legado.name).exists())
+        self.assertEqual(persistido, dia_legado + '\n')
+        self.assertEqual(registro.read_text(), persistido)
+        self.assertIn(f'{artefato.name} {r.dia(0)}', historico.read_text().splitlines())
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar remotes locais reais')
     def test_diario_legado_falha_ao_listar_artefatos_no_drive(self):
@@ -1339,14 +1404,59 @@ class BackupClubeTest(unittest.TestCase):
                 self.assertTrue(all(p.exists() for p in (protegido, anterior, outro)))
 
     @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar o envio do pacote')
+    def test_pacote_sem_chave_preserva_pacote_do_dia_com_chave_no_local_e_no_drive(self):
+        r = self.preparar_retencao()
+        script, _, _, _ = self.preparar_pacote(r.dia(0))
+        date_stub = (self.bin / 'date').rename(self.root / 'data-pacote')
+        script += f'\ndate() {{ {shlex.quote(str(date_stub))} "$@"; }}\n'
+        agora = datetime.fromisoformat(f'{r.dia(0)}T04:30:00-03:00')
+        local = r.config / 'diario' / r.arquivo
+        remoto = r.remoto / 'diario' / r.arquivo
+        status = self.rodar_pacote(script)
+        self.assertTrue(status['ok'], status)
+        self.assertEqual(status['chave_arquivos'], sha(self.chave_arquivos))
+        original = sha(local)
+        self.assertTrue(self.rodar(agora=agora)['ok'])
+        self.assertEqual(sha(remoto), original)
+
+        chave = self.chave_arquivos.rename(self.root / 'chave-original')
+        self.chave_arquivos.mkdir()
+        estado = self.data / 'pacote.json'
+        estado_original = estado.read_text()
+        for caso, anterior in [('com chave', estado_original), ('ausente', None),
+                               ('inválido', estado_original + '{}\n'),
+                               ('sem campo de chave', estado_original.split(',"chave_arquivos"')[0] + '}\n'),
+                               ('outro dia', estado_original.replace(r.dia(0), r.dia(1))),
+                               ('outro arquivo', estado_original.replace(r.arquivo, f'clube-config-{r.dia(1)}.tar.age')),
+                               ('falhou', estado_original.replace('"ok":true', '"ok":false'))]:
+            with self.subTest(caso=caso):
+                if anterior is None:
+                    estado.unlink()
+                else:
+                    estado.write_text(anterior)
+                status = self.rodar_pacote(script)
+                if caso == 'com chave':
+                    # A chave volta antes do backup: a cópia usa --checksum, sem --ignore-existing.
+                    self.chave_arquivos.rmdir()
+                    chave.rename(self.chave_arquivos)
+                    backup = self.rodar(agora=agora)
+                    self.chave_arquivos.rename(chave)
+                    self.chave_arquivos.mkdir()
+                    self.assertTrue(backup['config_enviado'], backup)
+                    self.assertEqual(sha(remoto), original)
+                    self.assertEqual(backup['erros'], ['arquivos_aguardando_pacote', 'pacote_falhou'])
+                self.assertEqual(sha(local), original)
+                self.assertEqual((status['ok'], status['erro']), (False, 'pacote_sem_chave_mantido'))
+
+    @unittest.skipUnless(shutil.which('rclone'), 'requer rclone para testar o envio do pacote')
     def test_pacote_sem_chave_de_fotos_quando_copia_ou_sha_falha(self):
         r = self.preparar_retencao(com_chave=False)
         script, _, _, _ = self.preparar_pacote(r.dia(0))
         agora = datetime.fromisoformat(f'{r.dia(0)}T04:30:00-03:00')
         tar_path = r.config / 'diario' / r.arquivo
+        tar_path.unlink()
         for caso in ('cp', 'sha', 'diretório'):
             with self.subTest(caso=caso):
-                tar_path.unlink()
                 if caso == 'diretório':
                     self.chave_arquivos.mkdir()
                 else:
