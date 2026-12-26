@@ -502,11 +502,15 @@ services:
                         for p in posts:
                             if isinstance(p, dict):
                                 cont_tema[p.get("tema")] = cont_tema.get(p.get("tema"), 0) + 1
+                        atualizados_lote = set()
                         for post, r, atualizar in por_dia[dia]:
                             if post["id"] in ids:
                                 if atualizar:
                                     # atualização no lugar: corrige o post já publicado (ex.: a
                                     # conferência), sem duplicar, sem mexer em posição/publicação
+                                    if post["id"] in atualizados_lote:
+                                        r.update(status="rejeitado", motivo="id já atualizado neste lote")
+                                        continue
                                     antigo = posts[indice[post["id"]]]
                                     if antigo.get("tema") != post["tema"]:
                                         r.update(status="rejeitado", motivo="atualizar não muda o tema")
@@ -517,6 +521,7 @@ services:
                                     novo["oculto"] = post["id"] in oc
                                     posts[indice[post["id"]]] = novo
                                     r["_atualizado"] = True
+                                    atualizados_lote.add(post["id"])
                                     aceitos.append((novo, dia, r))
                                 else:
                                     r.update(status="rejeitado", motivo="id já existe nesse dia")
