@@ -997,6 +997,13 @@ def gravar(saida, pasta, dia):
 
 
 def main():
+    # Virada pro Mestre (0.4.0): com data/segredos/mestre-radar-ativo presente, o robô não coleta nem
+    # publica — quem alimenta o radar é o Mestre, pela rota POST /api/publicar. Remover o arquivo reativa o robô.
+    base_estado = os.path.dirname(os.environ.get("RADAR_ESTADO", "/data/estado.db"))
+    if os.path.exists(os.path.join(base_estado, "segredos", "mestre-radar-ativo")):
+        print("[mestre] data/segredos/mestre-radar-ativo presente: o Mestre assumiu o radar; "
+              "robô em espera (remova o arquivo pra reativar)")
+        return 0
     ap = argparse.ArgumentParser()
     ap.add_argument("--modo", choices=["hora", "dia"], default=os.environ.get("RADAR_MODO", "hora"))
     ap.add_argument("--max", type=int, default=int(os.environ.get("RADAR_MAX", 15)))
