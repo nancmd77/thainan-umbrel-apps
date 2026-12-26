@@ -530,6 +530,9 @@ services:
                             elif cont_tema.get(post["tema"], 0) >= MAX_TEMA:
                                 r.update(status="rejeitado", motivo=f"teto de {MAX_TEMA} posts do tema {post['tema']} no dia")
                             else:
+                                if atualizar:
+                                    r.update(status="rejeitado", motivo="atualizar exige id já existente no dia")
+                                    continue
                                 post["posicao"] = len(posts) + 1
                                 post["publicado_em"] = agora_iso
                                 post["oculto"] = post["id"] in oc
