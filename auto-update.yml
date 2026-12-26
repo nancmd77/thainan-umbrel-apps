@@ -72,6 +72,9 @@ thainan-cliproxyapi:
 thainan-magpie:
   image: ghcr.io/yetone/magpie
   mode: tag
+thainan-gemini-web:
+  image: ghcr.io/nativu5/gemini-fastapi
+  mode: digest
 thainan-langfuse:
   image: langfuse/langfuse
   mode: tag
