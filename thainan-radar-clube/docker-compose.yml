@@ -469,12 +469,13 @@ services:
                 else:
                     r = {"id": post["id"], "status": None}
                     resultados.append(r)
-                    candidatos.append((post, dia, r))
+                    # atualizar é do item, não do id: lote com id repetido não vaza flag
+                    candidatos.append((post, dia, r, isinstance(b, dict) and b.get("atualizar") is True))
             aceitos = []
             if candidatos:
                 por_dia = {}
-                for post, dia, r in candidatos:
-                    por_dia.setdefault(dia, []).append((post, r))
+                for post, dia, r, atualizar in candidatos:
+                    por_dia.setdefault(dia, []).append((post, r, atualizar))
                 with open(os.path.join(SAIDA, ".trava"), "a") as tv:
                     fcntl.flock(tv, fcntl.LOCK_EX)
                     oc = ocultos()
@@ -489,30 +490,55 @@ services:
                             if not isinstance(env, dict) or not isinstance(env.get("posts"), list):
                                 # arquivo do dia ilegível: NUNCA sobrescreve — rejeita o lote do dia e mantém o arquivo
                                 print(f"publicar: arquivo do dia {dia} ilegível, lote rejeitado sem tocar no arquivo", flush=True)
-                                for post, r in por_dia[dia]:
+                                for post, r, _atualizar in por_dia[dia]:
                                     r.update(status="rejeitado", motivo="arquivo do dia ilegível (não sobrescrevo)")
                                 continue
                         if env is None:
                             env = {"dia": dia, "gerado_em": agora_iso, "posts": []}
                         posts = env["posts"]
                         ids = {p.get("id") for p in posts if isinstance(p, dict)}
+                        indice = {p.get("id"): i for i, p in enumerate(posts) if isinstance(p, dict)}
                         cont_tema = {}
                         for p in posts:
                             if isinstance(p, dict):
                                 cont_tema[p.get("tema")] = cont_tema.get(p.get("tema"), 0) + 1
-                        for post, r in por_dia[dia]:
+                        atualizados_lote = set()
+                        for post, r, atualizar in por_dia[dia]:
                             if post["id"] in ids:
-                                r.update(status="rejeitado", motivo="id já existe nesse dia")
+                                if atualizar:
+                                    # atualização no lugar: corrige o post já publicado (ex.: a
+                                    # conferência), sem duplicar, sem mexer em posição/publicação
+                                    if post["id"] in atualizados_lote:
+                                        r.update(status="rejeitado", motivo="id já atualizado neste lote")
+                                        continue
+                                    antigo = posts[indice[post["id"]]]
+                                    if antigo.get("tema") != post["tema"]:
+                                        r.update(status="rejeitado", motivo="atualizar não muda o tema")
+                                        continue
+                                    novo = dict(post)
+                                    novo["posicao"] = antigo.get("posicao")
+                                    novo["publicado_em"] = antigo.get("publicado_em")
+                                    novo["oculto"] = post["id"] in oc
+                                    posts[indice[post["id"]]] = novo
+                                    r["_atualizado"] = True
+                                    atualizados_lote.add(post["id"])
+                                    aceitos.append((novo, dia, r))
+                                else:
+                                    r.update(status="rejeitado", motivo="id já existe nesse dia")
                             elif len(posts) >= MAX_DIA:
                                 r.update(status="rejeitado", motivo=f"teto de {MAX_DIA} posts no dia")
                             elif cont_tema.get(post["tema"], 0) >= MAX_TEMA:
                                 r.update(status="rejeitado", motivo=f"teto de {MAX_TEMA} posts do tema {post['tema']} no dia")
                             else:
+                                if atualizar:
+                                    r.update(status="rejeitado", motivo="atualizar exige id já existente no dia")
+                                    continue
                                 post["posicao"] = len(posts) + 1
                                 post["publicado_em"] = agora_iso
                                 post["oculto"] = post["id"] in oc
                                 posts.append(post)
                                 ids.add(post["id"])
+                                indice[post["id"]] = len(posts) - 1
                                 cont_tema[post["tema"]] = cont_tema.get(post["tema"], 0) + 1
                                 aceitos.append((post, dia, r))
                         env["dia"] = dia
@@ -541,14 +567,18 @@ services:
             if aceitos:
                 if not chave:
                     for post, dia, r in aceitos:
-                        r.update(status="gravado_sem_clube", motivo="clube: sem chave em data/segredos/clube-service-role")
+                        era_atualizacao = r.pop("_atualizado", False)
+                        r.update(status="atualizado_sem_clube" if era_atualizacao else "gravado_sem_clube",
+                                 motivo="clube: sem chave em data/segredos/clube-service-role")
                 else:
                     opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
                     for post, dia, r in aceitos:
+                        era_atualizacao = r.pop("_atualizado", False)
                         if envia_um_clube(post, dia, chave, opener):
-                            r["status"] = "gravado"
+                            r["status"] = "atualizado" if era_atualizacao else "gravado"
                         else:
-                            r.update(status="gravado_sem_clube", motivo="clube: upsert falhou (rede, HTTP ou dado inválido)")
+                            r.update(status="atualizado_sem_clube" if era_atualizacao else "gravado_sem_clube",
+                                     motivo="clube: upsert falhou (rede, HTTP ou dado inválido)")
             for r in resultados:
                 if r["status"] is None:
                     r["status"] = "rejeitado"
@@ -709,7 +739,7 @@ services:
       RADAR_CLUBE_URL: http://thainan-clube-teste_kong_1:8000/rest/v1
       # Chave em data/segredos/clube-service-role, fora do repo, criada à mão no Nonve.
       RADAR_CLUBE_KEY_FILE: /data/segredos/clube-service-role
-      RADAR_VERSAO: "0.4.0"
+      RADAR_VERSAO: "0.4.1"
       VENV_TAG: py3.12-slim-sem-scrapling
       DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
