@@ -471,6 +471,8 @@ services:
                     resultados.append(r)
                     candidatos.append((post, dia, r))
             aceitos = []
+            brutos_por_id = {b.get("id"): b for b in posts_brutos
+                             if isinstance(b, dict) and isinstance(b.get("id"), str)}
             if candidatos:
                 por_dia = {}
                 for post, dia, r in candidatos:
@@ -496,13 +498,30 @@ services:
                             env = {"dia": dia, "gerado_em": agora_iso, "posts": []}
                         posts = env["posts"]
                         ids = {p.get("id") for p in posts if isinstance(p, dict)}
+                        indice = {p.get("id"): i for i, p in enumerate(posts) if isinstance(p, dict)}
                         cont_tema = {}
                         for p in posts:
                             if isinstance(p, dict):
                                 cont_tema[p.get("tema")] = cont_tema.get(p.get("tema"), 0) + 1
                         for post, r in por_dia[dia]:
                             if post["id"] in ids:
-                                r.update(status="rejeitado", motivo="id já existe nesse dia")
+                                bruto = brutos_por_id.get(post["id"]) or {}
+                                if bruto.get("atualizar") is True:
+                                    # atualização no lugar: corrige o post já publicado (ex.: a
+                                    # conferência), sem duplicar, sem mexer em posição/publicação
+                                    antigo = posts[indice[post["id"]]]
+                                    if antigo.get("tema") != post["tema"]:
+                                        r.update(status="rejeitado", motivo="atualizar não muda o tema")
+                                        continue
+                                    novo = dict(post)
+                                    novo["posicao"] = antigo.get("posicao")
+                                    novo["publicado_em"] = antigo.get("publicado_em")
+                                    novo["oculto"] = post["id"] in oc
+                                    posts[indice[post["id"]]] = novo
+                                    r["_atualizado"] = True
+                                    aceitos.append((novo, dia, r))
+                                else:
+                                    r.update(status="rejeitado", motivo="id já existe nesse dia")
                             elif len(posts) >= MAX_DIA:
                                 r.update(status="rejeitado", motivo=f"teto de {MAX_DIA} posts no dia")
                             elif cont_tema.get(post["tema"], 0) >= MAX_TEMA:
@@ -541,14 +560,18 @@ services:
             if aceitos:
                 if not chave:
                     for post, dia, r in aceitos:
-                        r.update(status="gravado_sem_clube", motivo="clube: sem chave em data/segredos/clube-service-role")
+                        era_atualizacao = r.pop("_atualizado", False)
+                        r.update(status="atualizado_sem_clube" if era_atualizacao else "gravado_sem_clube",
+                                 motivo="clube: sem chave em data/segredos/clube-service-role")
                 else:
                     opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
                     for post, dia, r in aceitos:
+                        era_atualizacao = r.pop("_atualizado", False)
                         if envia_um_clube(post, dia, chave, opener):
-                            r["status"] = "gravado"
+                            r["status"] = "atualizado" if era_atualizacao else "gravado"
                         else:
-                            r.update(status="gravado_sem_clube", motivo="clube: upsert falhou (rede, HTTP ou dado inválido)")
+                            r.update(status="atualizado_sem_clube" if era_atualizacao else "gravado_sem_clube",
+                                     motivo="clube: upsert falhou (rede, HTTP ou dado inválido)")
             for r in resultados:
                 if r["status"] is None:
                     r["status"] = "rejeitado"
@@ -709,7 +732,7 @@ services:
       RADAR_CLUBE_URL: http://thainan-clube-teste_kong_1:8000/rest/v1
       # Chave em data/segredos/clube-service-role, fora do repo, criada à mão no Nonve.
       RADAR_CLUBE_KEY_FILE: /data/segredos/clube-service-role
-      RADAR_VERSAO: "0.4.0"
+      RADAR_VERSAO: "0.4.1"
       VENV_TAG: py3.12-slim-sem-scrapling
       DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]

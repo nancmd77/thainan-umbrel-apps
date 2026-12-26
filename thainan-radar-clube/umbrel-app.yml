@@ -4,7 +4,7 @@ name: Radar do clube
 tagline: Robô do radar de notícias do clube, de hora em hora, com feed JSON só pela tailnet
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
 category: developer
-version: "0.4.0"
+version: "0.4.1"
 port: 8696
 description: >-
   Robô do radar de notícias do {N0SS0_CLUB3}. No minuto 5 de cada hora coleta as fontes fixas (RSS, Steam, Epic, NVIDIA, GitHub, Hacker News, Bing Notícias) e descobre notícias por busca no FreeLLMAPI do Nonve, em rodízio entre os 10 motores com chave (consultas do brief, inclusive os subs r/GTA6PCRecomp, r/decomps, r/desktops e r/gaming e os blogs da NVIDIA e do Discord), junta repetidas, faz a triagem com IA pelo CLIProxyAPI e escreve até 15 posts por dia, reescritos e conferidos contra as fontes. Post publicado não sai nem muda de posição no dia; vaga livre só entra com nota 7 ou mais (6 depois das 22h).
