@@ -40,6 +40,7 @@ services:
         $$2
         <p>Feed do dia (só tailnet): <code>https://$$3/latest.json</code> · por dia: <code>https://$$3/radar-AAAA-MM-DD.json</code></p>
         <p>Esconder um post (só tailnet): <code>POST https://$$3/esconder</code> com JSON <code>{"id": "...", "token": "..."}</code> (token em data/segredos/esconder-token; <code>"desfazer": true</code> mostra de novo).</p>
+        <p>Publicar posts prontos (só tailnet, o Mestre): <code>POST https://$$3/api/publicar</code> com JSON <code>{"token": "...", "posts": [...]}</code> (token em data/segredos/publicar-token).</p>
         <p>Brief (o que entra, tom, buscas): <code>data/brief.md</code> no app (Arquivos do Umbrel: Apps / thainan-radar-clube / data / brief.md). O robô relê a cada rodada.</p>
         <p>Roda no minuto 5 de cada hora (até 15 notícias por dia). Última rodada:</p>
         <pre>$$(cat /www/ultima.txt 2>/dev/null || echo 'ainda não rodou')</pre>
@@ -69,7 +70,8 @@ services:
               # Só tailnet: serve (HTTPS 443 com certificado do ts.net) -> httpd dos JSON no mesmo namespace.
               $$T serve --bg --https=443 http://127.0.0.1:8082 && \
                 $$T serve --bg --https=443 --set-path=/esconder http://127.0.0.1:8083 && \
-                SERVE_OK=1 && echo "serve ok em https://$$DNS/latest.json e POST https://$$DNS/esconder"
+                $$T serve --bg --https=443 --set-path=/api http://127.0.0.1:8083 && \
+                SERVE_OK=1 && echo "serve ok em https://$$DNS/latest.json, POST https://$$DNS/esconder e POST https://$$DNS/api/publicar"
             fi
             pagina "conectado" "" "$$DNS"
           elif [ -n "$$URL" ]; then
@@ -104,9 +106,13 @@ services:
         printf '%s\n' '.json:application/json; charset=utf-8' '.md:text/markdown; charset=utf-8' > /tmp/httpd.conf
         exec httpd -f -p 127.0.0.1:8082 -h /srv -c /tmp/httpd.conf
 
-  # Rota de esconder (só tailnet, via `tailscale serve --set-path=/esconder`): POST /esconder {"id", "token"[, "desfazer"]}.
-  # Marca o post como oculto no JSON do dia na hora (mesma trava do robô) e grava o evento em data/gosto/esconder.jsonl,
-  # que o robô usa como sinal de gosto. Token gerado na 1ª partida em data/segredos/esconder-token (nunca no repo).
+  # Rotas de ação (só tailnet, via `tailscale serve --set-path=/esconder` e `--set-path=/api`):
+  # POST /esconder {"id", "token"[, "desfazer"]} — marca o post como oculto no JSON do dia na hora (mesma trava do
+  # robô) e grava o evento em data/gosto/esconder.jsonl, que vira sinal de gosto.
+  # POST /api/publicar {"token", "posts": [...], "brief_sha"} — o Mestre publica posts prontos: valida, aplica os
+  # tetos do dia (15 no total, 2 por tema), grava com a mesma trava, faz upsert na radar_noticias do clube e devolve
+  # os eventos novos do esconder (cursor em data/entrada/publicar-cursor.json) e o brief atual se o sha mudou.
+  # Tokens gerados na 1ª partida em data/segredos/esconder-token e data/segredos/publicar-token (nunca no repo).
   acoes:
     image: python:3.12-slim
     network_mode: service:tailscale
@@ -116,59 +122,492 @@ services:
     mem_limit: 64m
     volumes:
       - ${APP_DATA_DIR}/data:/data
+    environment:
+      RADAR_CLUBE_URL: http://thainan-clube-teste_kong_1:8000/rest/v1
+      RADAR_CLUBE_KEY_FILE: /data/segredos/clube-service-role
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        mkdir -p /data/gosto /data/segredos /data/saida /app
+        mkdir -p /data/gosto /data/segredos /data/saida /data/entrada /app
         cat > /app/acoes.py <<'PY'
-        import fcntl, hmac, json, os, re, secrets
-        from datetime import datetime
+        import fcntl, hashlib, hmac, json, math, os, re, secrets
+        from datetime import datetime, timezone
+        from http.client import HTTPException
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.error import HTTPError
+        from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+        from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
         from zoneinfo import ZoneInfo
+
         BRT = ZoneInfo("America/Sao_Paulo")
-        TOK = "/data/segredos/esconder-token"
-        EV = "/data/gosto/esconder.jsonl"
-        SAIDA = "/data/saida"
-        if not os.path.exists(TOK):
-            with open(TOK, "w") as f:
-                f.write(secrets.token_urlsafe(32))
-            os.chmod(TOK, 0o600)
-            print("token novo gerado em data/segredos/esconder-token", flush=True)
+        DATA = os.environ.get("DATA_DIR", "/data")
+        SEG = os.path.join(DATA, "segredos")
+        TOK = os.path.join(SEG, "esconder-token")
+        PTOK = os.path.join(SEG, "publicar-token")
+        EV = os.path.join(DATA, "gosto", "esconder.jsonl")
+        SAIDA = os.path.join(DATA, "saida")
+        BRIEF = os.path.join(DATA, "brief.md")
+        CURSOR = os.path.join(DATA, "entrada", "publicar-cursor.json")
+        CLUBE_URL = os.environ.get("RADAR_CLUBE_URL", "http://thainan-clube-teste_kong_1:8000/rest/v1").rstrip("/")
+        CLUBE_KEY_FILE = os.environ.get("RADAR_CLUBE_KEY_FILE", os.path.join(SEG, "clube-service-role"))
+        PORTA = int(os.environ.get("ACOES_PORT", "8083"))
+        TEMAS = {
+            "ia": ("novidades em IA", "🤖"),
+            "placas": ("placas de vídeo", "🎮"),
+            "gta6pc": ("GTA 6 no PC", "🌴"),
+            "discord": ("Discord", "💬"),
+            "steam": ("Steam", "🚂"),
+            "epic": ("Epic Games", "🎁"),
+            "jogospc": ("jogos no PC", "🖥️"),
+            "hypados": ("lançamentos hypados", "🔥"),
+            "windows": ("Windows e otimizações", "🪟"),
+        }
+        MAX_DIA = 15
+        MAX_TEMA = 2
+        ID_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}")
+        RASTREIO = re.compile(r"^(utm_|fbclid|gclid|ref$|ref_src|mc_|cmpid|ito|icid|guccounter|taid|smid)")
+
+        for d in (SEG, SAIDA, os.path.join(DATA, "gosto"), os.path.join(DATA, "entrada")):
+            os.makedirs(d, exist_ok=True)
+
+
+        def gera_token(caminho, nome):
+            if not os.path.exists(caminho):
+                with open(caminho, "w") as f:
+                    f.write(secrets.token_urlsafe(32))
+                os.chmod(caminho, 0o600)
+                print(f"token novo gerado em data/segredos/{nome}", flush=True)
+
+
+        gera_token(TOK, "esconder-token")
+        gera_token(PTOK, "publicar-token")
+
+
+        def token_ok(tk, caminho):
+            try:
+                esperado = open(caminho).read().strip().encode()
+            except OSError:
+                return False
+            return hmac.compare_digest(str(tk or "").encode(), esperado)
+
+
         def ocultos():
             est = {}
             if os.path.exists(EV):
                 for l in open(EV, encoding="utf-8"):
                     try:
-                        e = json.loads(l); est[e["id"]] = e
+                        e = json.loads(l)
+                        est[e["id"]] = e
                     except Exception:
                         pass
             return {k for k, v in est.items() if v.get("acao") == "esconder"}
+
+
         def grava(caminho, dados):
             tmp = caminho + ".tmp"
             json.dump(dados, open(tmp, "w"), ensure_ascii=False, indent=2)
             os.replace(tmp, caminho)
+
+
+        def dominio(u):
+            return urlparse(u).netloc.lower().removeprefix("www.")
+
+
+        def url_canonica(u):
+            # mesma regra do coleta.url_canonica do radar.py (id estável do post)
+            try:
+                p = urlparse(u.strip())
+            except Exception:
+                return u
+            q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=False) if not RASTREIO.match(k.lower())]
+            host = (p.netloc or "").lower().removeprefix("www.").removeprefix("m.")
+            path = re.sub(r"/+$", "", p.path or "")
+            return urlunparse(("https", host, path, "", urlencode(sorted(q)), ""))
+
+
+        def post_id(dia, url):
+            return f"{dia}-{hashlib.sha1(url_canonica(url).encode()).hexdigest()[:8]}"
+
+
+        # ---------------- /publicar: validação e normalização ----------------
+        def valida_post(b, hoje):
+            """Devolve (post_normalizado, dia, motivo). motivo None = válido."""
+            if not isinstance(b, dict):
+                return None, None, "post não é um objeto"
+            tema = b.get("tema")
+            if tema not in TEMAS:
+                return None, None, "tema inválido"
+            titulo, resumo = b.get("titulo"), b.get("resumo")
+            if not isinstance(titulo, str) or not titulo.strip():
+                return None, None, "titulo vazio"
+            if len(titulo) > 300:
+                return None, None, "titulo passa de 300 caracteres"
+            if not isinstance(resumo, str) or not resumo.strip():
+                return None, None, "resumo vazio"
+            if len(resumo) > 4000:
+                return None, None, "resumo passa de 4000 caracteres"
+            links_b = b.get("links")
+            if not isinstance(links_b, list) or not links_b:
+                return None, None, "links vazios"
+            fonte = b.get("fonte") if isinstance(b.get("fonte"), str) and b.get("fonte").strip() else "Feed do Muse"
+            links, principal = [], None
+            for l in links_b:
+                if not isinstance(l, dict):
+                    return None, None, "link não é um objeto"
+                u = l.get("url")
+                if not isinstance(u, str):
+                    return None, None, "link com URL inválida"
+                try:
+                    pu = urlparse(u)
+                except ValueError:
+                    return None, None, "link com URL inválida"
+                if pu.scheme not in ("http", "https") or not pu.netloc:
+                    return None, None, "link com URL inválida"
+                rotulo = l.get("rotulo") or l.get("veiculo")
+                nl = {"url": u, "fonte": l.get("fonte") if isinstance(l.get("fonte"), str) and l.get("fonte") else fonte,
+                      "veiculo": rotulo if isinstance(rotulo, str) and rotulo else dominio(u)}
+                links.append(nl)
+                if l.get("principal") and principal is None:
+                    principal = nl
+            if principal is None:
+                principal = links[0]
+            try:
+                dt = datetime.fromisoformat(b.get("data"))
+            except (TypeError, ValueError):
+                return None, None, "data inválida"
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=BRT)
+            pid = b.get("id")
+            if pid is not None:
+                if not isinstance(pid, str) or not ID_RE.fullmatch(pid):
+                    return None, None, "id inválido (formato AAAA-MM-DD-xxxxxxxx)"
+                dia = pid[:10]
+            elif isinstance(b.get("dia"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", b["dia"]):
+                dia = b["dia"]
+                pid = post_id(dia, principal["url"])
+            else:
+                dia = hoje  # sem id, o post entra no dia da publicação, como no radar.py
+                pid = post_id(dia, principal["url"])
+            nota = b.get("nota")
+            if nota is not None and (type(nota) not in (int, float) or (isinstance(nota, float) and not math.isfinite(nota))):
+                return None, None, "nota inválida"
+            conferencia = b.get("conferencia")
+            if conferencia is not None and not isinstance(conferencia, dict):
+                return None, None, "conferencia inválida"
+            fatos = b.get("fatos")
+            if fatos is not None and not isinstance(fatos, list):
+                return None, None, "fatos inválidos"
+            triagem = b.get("triagem")
+            if triagem is not None and not isinstance(triagem, dict):
+                return None, None, "triagem inválida"
+            imagem = b.get("imagem") if isinstance(b.get("imagem"), str) else None
+            titulo_original = b.get("titulo_original") if isinstance(b.get("titulo_original"), str) else titulo
+            midia = b.get("midia")
+            if not isinstance(midia, list):
+                if imagem:
+                    midia = [{"tipo": "foto", "url": imagem, "credito": principal["veiculo"]}]
+                else:
+                    midia = [{"tipo": "link", "url": principal["url"], "titulo": titulo_original,
+                              "miniatura": None, "credito": dominio(principal["url"])}]
+            fontes = b.get("fontes")
+            if not (isinstance(fontes, list) and all(isinstance(x, str) for x in fontes)):
+                fontes = [fonte]
+            titulos_itens = b.get("titulos_itens")
+            if not (isinstance(titulos_itens, list) and all(isinstance(x, str) for x in titulos_itens)):
+                titulos_itens = [titulo_original]
+            creditos = b.get("creditos") if isinstance(b.get("creditos"), list) else []
+            motores = b.get("motores_busca") if isinstance(b.get("motores_busca"), list) else []
+            emoji = b.get("emoji") if isinstance(b.get("emoji"), str) and b.get("emoji") else TEMAS[tema][1]
+            modelo = b.get("modelo_texto") if isinstance(b.get("modelo_texto"), str) and b.get("modelo_texto") else "muse"
+            post = {
+                "id": pid, "posicao": None, "tema": tema, "tema_nome": TEMAS[tema][0],
+                "titulo": titulo, "resumo": resumo, "emoji": emoji,
+                "links": links, "fonte": fonte, "fontes": fontes, "motores_busca": motores, "creditos": creditos,
+                "data": dt.astimezone(BRT).isoformat(timespec="minutes"),
+                "imagem": imagem, "midia": midia, "nota": nota, "triagem": triagem, "fatos": fatos,
+                "conferencia": conferencia if conferencia is not None else {"ok": False, "problemas": [], "tentativas": 0},
+                "modelo_texto": modelo, "oculto": False, "titulo_original": titulo_original,
+                "titulos_itens": titulos_itens, "publicado_em": None,
+            }
+            return post, dia, None
+
+
+        # ---------------- /publicar: envio ao clube (port do envia_clube/linha_clube do radar.py) ----------------
+        COLUNAS_CLUBE = """id posicao tema tema_nome titulo resumo emoji imagem links creditos midia
+        oculto fonte fontes motores_busca nota triagem fatos conferencia modelo_texto titulo_original titulos_itens""".split()
+
+
+        class ClubeSemRedirecionamento(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None  # não repassa a chave a outro destino
+
+
+        def linha_clube(post, dia, agora):
+            if not isinstance(post, dict):
+                raise ValueError("post")
+            for campo, limite in (("id", None), ("tema", None), ("titulo", 300), ("resumo", 4000)):
+                valor = post.get(campo)
+                if not isinstance(valor, str) or not valor.strip() or (limite and len(valor) > limite):
+                    raise ValueError(campo)
+            linha = {campo: post.get(campo) for campo in COLUNAS_CLUBE}
+            for campo in ("links", "creditos", "midia", "fontes", "motores_busca", "fatos", "titulos_itens"):
+                valor = linha[campo]
+                if valor is None:
+                    if campo in ("links", "creditos", "midia"):
+                        linha[campo] = []
+                    else:
+                        del linha[campo]
+                elif not isinstance(valor, list):
+                    raise ValueError(campo)
+            nota = linha["nota"]
+            if nota is None:
+                del linha["nota"]
+            elif type(nota) not in (int, float) or (isinstance(nota, float) and not math.isfinite(nota)):
+                raise ValueError("nota")
+            for origem, destino in (("data", "data_fonte"), ("publicado_em", "publicado_em")):
+                valor = post.get(origem)
+                if valor is not None:
+                    try:
+                        datetime.fromisoformat(valor)
+                    except (TypeError, ValueError):
+                        raise ValueError(destino) from None
+                    linha[destino] = valor
+            conferencia = linha["conferencia"]
+            linha.update(dia=dia, atualizado_em=agora,
+                         conferencia_ok=isinstance(conferencia, dict) and conferencia.get("ok") is True)
+            if linha["oculto"] is None:
+                linha["oculto"] = False
+            try:
+                corpo = json.dumps(linha, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError("json") from None
+            return corpo
+
+
+        def clube_chave():
+            try:
+                with open(CLUBE_KEY_FILE, encoding="utf-8") as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+
+
+        def envia_um_clube(post, dia, chave, opener):
+            """True se o clube gravou (2xx); False em qualquer falha (rede, HTTP, dado inválido)."""
+            try:
+                corpo = linha_clube(post, dia, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            except ValueError:
+                return False
+            req = Request(f"{CLUBE_URL}/radar_noticias?on_conflict=id", method="POST",
+                          data=b"[" + corpo + b"]",
+                          headers={"apikey": chave, "Authorization": f"Bearer {chave}",
+                                   "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"})
+            try:
+                with opener.open(req, timeout=20) as resposta:
+                    return 200 <= resposta.status < 300
+            except HTTPError:
+                return False
+            except (OSError, HTTPException):
+                return False
+
+
+        # ---------------- /publicar: esconder (cursor) e brief ----------------
+        def esconder_novos():
+            # sob a mesma trava das escritas: duas chamadas simultâneas não entregam nem pulam eventos
+            with open(os.path.join(SAIDA, ".trava"), "a") as tv:
+                fcntl.flock(tv, fcntl.LOCK_EX)
+                try:
+                    linhas = []
+                    if os.path.exists(EV):
+                        linhas = open(EV, encoding="utf-8").read().splitlines()
+                    cursor = 0
+                    try:
+                        cursor = int(json.load(open(CURSOR)).get("linhas", 0))
+                    except Exception:
+                        cursor = 0
+                    if cursor > len(linhas):
+                        cursor = 0  # arquivo recomeçou: relê tudo
+                    novos = []
+                    for l in linhas[cursor:]:
+                        try:
+                            novos.append(json.loads(l))
+                        except Exception:
+                            pass
+                    grava(CURSOR, {"linhas": len(linhas)})
+                    return novos
+                finally:
+                    fcntl.flock(tv, fcntl.LOCK_UN)
+
+
+        def brief_parte(recebido):
+            atual, texto = None, None
+            if os.path.exists(BRIEF):
+                bruto = open(BRIEF, "rb").read()
+                atual = hashlib.sha256(bruto).hexdigest()
+                texto = bruto.decode("utf-8", "replace")
+            if recebido != atual:
+                return {"brief_sha": atual, "brief_texto": texto}
+            return {}
+
+
+        def publicar(posts_brutos):
+            agora = datetime.now(BRT)
+            hoje = agora.strftime("%Y-%m-%d")
+            agora_iso = agora.isoformat(timespec="seconds")
+            resultados, candidatos = [], []
+            if not posts_brutos:
+                print("publicar: nenhum post enviado", flush=True)
+            for b in posts_brutos:
+                try:
+                    post, dia, motivo = valida_post(b, hoje)
+                except Exception:
+                    # rejeição individual é a regra: nenhum post derruba o lote
+                    post, dia, motivo = None, None, "post inválido (erro de validação)"
+                if post is None:
+                    resultados.append({"id": b.get("id") if isinstance(b, dict) else None,
+                                       "status": "rejeitado", "motivo": motivo})
+                else:
+                    r = {"id": post["id"], "status": None}
+                    resultados.append(r)
+                    candidatos.append((post, dia, r))
+            aceitos = []
+            if candidatos:
+                por_dia = {}
+                for post, dia, r in candidatos:
+                    por_dia.setdefault(dia, []).append((post, r))
+                with open(os.path.join(SAIDA, ".trava"), "a") as tv:
+                    fcntl.flock(tv, fcntl.LOCK_EX)
+                    oc = ocultos()
+                    for dia in sorted(por_dia):
+                        arq = os.path.join(SAIDA, f"radar-{dia}.json")
+                        env = None
+                        if os.path.exists(arq):
+                            try:
+                                env = json.load(open(arq))
+                            except Exception:
+                                env = None
+                            if not isinstance(env, dict) or not isinstance(env.get("posts"), list):
+                                # arquivo do dia ilegível: NUNCA sobrescreve — rejeita o lote do dia e mantém o arquivo
+                                print(f"publicar: arquivo do dia {dia} ilegível, lote rejeitado sem tocar no arquivo", flush=True)
+                                for post, r in por_dia[dia]:
+                                    r.update(status="rejeitado", motivo="arquivo do dia ilegível (não sobrescrevo)")
+                                continue
+                        if env is None:
+                            env = {"dia": dia, "gerado_em": agora_iso, "posts": []}
+                        posts = env["posts"]
+                        ids = {p.get("id") for p in posts if isinstance(p, dict)}
+                        cont_tema = {}
+                        for p in posts:
+                            if isinstance(p, dict):
+                                cont_tema[p.get("tema")] = cont_tema.get(p.get("tema"), 0) + 1
+                        for post, r in por_dia[dia]:
+                            if post["id"] in ids:
+                                r.update(status="rejeitado", motivo="id já existe nesse dia")
+                            elif len(posts) >= MAX_DIA:
+                                r.update(status="rejeitado", motivo=f"teto de {MAX_DIA} posts no dia")
+                            elif cont_tema.get(post["tema"], 0) >= MAX_TEMA:
+                                r.update(status="rejeitado", motivo=f"teto de {MAX_TEMA} posts do tema {post['tema']} no dia")
+                            else:
+                                post["posicao"] = len(posts) + 1
+                                post["publicado_em"] = agora_iso
+                                post["oculto"] = post["id"] in oc
+                                posts.append(post)
+                                ids.add(post["id"])
+                                cont_tema[post["tema"]] = cont_tema.get(post["tema"], 0) + 1
+                                aceitos.append((post, dia, r))
+                        env["dia"] = dia
+                        env["gerado_em"] = agora_iso
+                        grava(arq, env)
+                    # latest.json = envelope do dia mais recente (escrito agora ou o latest atual)
+                    lt = os.path.join(SAIDA, "latest.json")
+                    dias = set(por_dia)
+                    try:
+                        atual_lt = json.load(open(lt))
+                        if isinstance(atual_lt.get("dia"), str):
+                            dias.add(atual_lt["dia"])
+                    except Exception:
+                        pass
+                    if dias:
+                        maior = max(dias)
+                        fonte = os.path.join(SAIDA, f"radar-{maior}.json")
+                        if os.path.exists(fonte):
+                            try:
+                                grava(lt, json.load(open(fonte)))
+                            except Exception:
+                                print(f"publicar: latest.json não regenerado (arquivo de {maior} ilegível)", flush=True)
+                    fcntl.flock(tv, fcntl.LOCK_UN)
+            # upsert no clube fora da trava; falha não desfaz o arquivo
+            chave = clube_chave()
+            if aceitos:
+                if not chave:
+                    for post, dia, r in aceitos:
+                        r.update(status="gravado_sem_clube", motivo="clube: sem chave em data/segredos/clube-service-role")
+                else:
+                    opener = build_opener(ProxyHandler({}), ClubeSemRedirecionamento())
+                    for post, dia, r in aceitos:
+                        if envia_um_clube(post, dia, chave, opener):
+                            r["status"] = "gravado"
+                        else:
+                            r.update(status="gravado_sem_clube", motivo="clube: upsert falhou (rede, HTTP ou dado inválido)")
+            for r in resultados:
+                if r["status"] is None:
+                    r["status"] = "rejeitado"
+                    r["motivo"] = "não processado"
+            return resultados
+
+
         class H(BaseHTTPRequestHandler):
             def resp(self, cod, obj):
                 b = json.dumps(obj, ensure_ascii=False).encode()
-                self.send_response(cod); self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-            def do_GET(self):
-                self.resp(405, {"erro": "use POST /esconder com JSON {id, token} (desfazer: true pra mostrar de novo)"})
-            def do_POST(self):
-                if self.path.split("?")[0].rstrip("/") not in ("", "/esconder"):
-                    return self.resp(404, {"erro": "rota desconhecida"})
+                self.send_response(cod)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def le_corpo(self, limite):
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    if n > 10000:
-                        return self.resp(413, {"erro": "corpo grande demais"})
-                    d = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError:
+                    n = 0
+                if n > limite:
+                    self.resp(413, {"erro": "corpo grande demais"})
+                    return None
+                try:
+                    return json.loads(self.rfile.read(n) or b"{}")
                 except Exception:
-                    return self.resp(400, {"erro": "JSON inválido"})
-                tk = str(d.get("token") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip())
-                if not hmac.compare_digest(tk.encode(), open(TOK).read().strip().encode()):
+                    self.resp(400, {"erro": "JSON inválido"})
+                    return None
+
+            def token_de(self, d):
+                return str(d.get("token") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip())
+
+            def do_GET(self):
+                self.resp(405, {"erro": "use POST /esconder {id, token} ou POST /publicar {token, posts, brief_sha}"})
+
+            def do_POST(self):
+                caminho = self.path.split("?")[0].rstrip("/")
+                if caminho == "/api" or caminho.startswith("/api/"):
+                    resto = caminho[4:]
+                    if resto == "/publicar":
+                        return self._publicar()
+                    if resto == "/esconder":
+                        return self._esconder()
+                    return self.resp(404, {"erro": "rota desconhecida"})
+                if caminho in ("", "/esconder"):
+                    return self._esconder()
+                if caminho == "/publicar":
+                    return self._publicar()
+                return self.resp(404, {"erro": "rota desconhecida"})
+
+            def _esconder(self):
+                d = self.le_corpo(10000)
+                if d is None:
+                    return
+                if not token_ok(self.token_de(d), TOK):
                     return self.resp(401, {"erro": "token inválido"})
                 pid = str(d.get("id") or "")
-                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}", pid):
+                if not ID_RE.fullmatch(pid):
                     return self.resp(400, {"erro": "id inválido (formato AAAA-MM-DD-xxxxxxxx, campo id do post)"})
                 dia = pid[:10]
                 arq = os.path.join(SAIDA, "radar-" + dia + ".json")
@@ -199,10 +638,38 @@ services:
                     fcntl.flock(tv, fcntl.LOCK_UN)
                 print("post", pid, acao, flush=True)
                 self.resp(200, {"ok": True, "id": pid, "oculto": acao == "esconder"})
+
+            def _publicar(self):
+                d = self.le_corpo(2000000)
+                if d is None:
+                    return
+                if not isinstance(d, dict):
+                    return self.resp(400, {"erro": "corpo deve ser um objeto JSON"})
+                if not token_ok(self.token_de(d), PTOK):
+                    return self.resp(401, {"erro": "token inválido"})
+                posts = d.get("posts")
+                if not isinstance(posts, list):
+                    return self.resp(400, {"erro": "campo posts deve ser uma lista"})
+                if len(posts) > 100:
+                    return self.resp(400, {"erro": "máximo de 100 posts por requisição"})
+                try:
+                    resultados = publicar(posts)
+                    eventos = esconder_novos()
+                except Exception as e:
+                    print("publicar: erro inesperado:", type(e).__name__, flush=True)
+                    return self.resp(500, {"erro": "falha interna ao processar os posts"})
+                resp = {"ok": True, "resultados": resultados, "esconder": eventos}
+                resp.update(brief_parte(d.get("brief_sha")))
+                gravados = sum(1 for r in resultados if r["status"] == "gravado")
+                print(f"publicar: {gravados}/{len(resultados)} gravados com clube", flush=True)
+                self.resp(200, resp)
+
             def log_message(self, *a):
                 pass
-        print("rota de esconder em 127.0.0.1:8083 (tailnet: POST /esconder)", flush=True)
-        ThreadingHTTPServer(("127.0.0.1", 8083), H).serve_forever()
+
+
+        print(f"rotas em 127.0.0.1:{PORTA} (tailnet: POST /esconder e POST /api/publicar)", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", PORTA), H).serve_forever()
         PY
         exec python -u /app/acoes.py
 
@@ -242,7 +709,7 @@ services:
       RADAR_CLUBE_URL: http://thainan-clube-teste_kong_1:8000/rest/v1
       # Chave em data/segredos/clube-service-role, fora do repo, criada à mão no Nonve.
       RADAR_CLUBE_KEY_FILE: /data/segredos/clube-service-role
-      RADAR_VERSAO: "0.3.3"
+      RADAR_VERSAO: "0.4.0"
       VENV_TAG: py3.12-slim-sem-scrapling
       DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
