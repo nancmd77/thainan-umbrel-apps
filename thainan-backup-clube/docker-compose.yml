@@ -20,6 +20,7 @@ services:
         remote='backupclube:Backup do clube'
         remoto_cifrado=$$remote/arquivos-cifrados
         chave_arquivos=/data/chave/arquivos-crypt.conf
+        usos=/data/saida/usos
         # Retenção: apaga de vez o que tem mais de 90 dias, mas sempre guarda os 7 pacotes mais recentes.
         reter_dias=90 reter_minimo=7
         bucket_dumps=roost-backups buckets_esperados='roost-uploads'
@@ -297,16 +298,53 @@ services:
             mv -f /data/artefatos-vistos.txt.tmp /data/artefatos-vistos.txt
         }
 
+        validar_uso() {
+          # Normalize NUL e outros bytes que o awk do BusyBox pode ignorar.
+          [ -f "$$1" ] && LC_ALL=C tr -c '0-9a-z.\n-' '!' 2>/dev/null < "$$1" > "$$tmp/lista" &&
+            LC_ALL=C awk '
+              /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ {
+                nome = $$0; sub(/-.*/, "", nome)
+                if (length($$0) == length(nome) + 28 && !componente[nome]++) { print; next }
+              }
+              { exit 1 }
+              END { if (NR != 4) exit 1 }
+            ' "$$tmp/lista" > "$$tmp/validos"
+        }
+
+        validar_atuais() {
+          validar_uso /data/artefatos-atuais.txt || return 1
+          while IFS= read -r atual; do
+            [ -s "/data/saida/config/artefatos/$$atual" ] || return 1
+          done < "$$tmp/validos"
+        }
+
         registrar_artefatos() {
-          cp /data/artefatos-atuais.txt "$$tmp/atuais" 2>/dev/null || return 1
-          for nome in front backend pgdump15 minio; do
-            if ! atual=$$(grep -Ex "$$nome-[0-9a-f]{16}\.tar\.gz\.age" "$$tmp/atuais") ||
-               [ "$${#atual}" -ne "$$(($${#nome} + 28))" ] ||
-               [ ! -s "/data/saida/config/artefatos/$$atual" ]; then
-              return 1
+          sem_lista=false lista_invalida=false tem_diario=false
+          : > "$$tmp/usados" || return 1
+          for diario in /data/saida/config/diario/clube-config-????-??-??.tar.age; do
+            [ -f "$$diario" ] || continue
+            tem_diario=true
+            base_uso=$${diario##*/}; base_uso=$$usos/$${base_uso%.tar.age}
+            if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] ||
+               { [ ! -e "$$base_uso.txt" ] && [ ! -L "$$base_uso.txt" ]; }; then
+              sem_lista=true
+            elif validar_uso "$$base_uso.txt"; then
+              cat "$$tmp/validos" >> "$$tmp/usados" || return 1
+            else
+              lista_invalida=true
             fi
-            printf '%s\n' "- /$$atual" >> "$$tmp/filtros" || return 1
           done
+          if [ "$$sem_lista" = true ]; then
+            printf '%s\n' 'Pacote diário sem lista de uso confiável; retenção de artefatos suspensa nesta rodada.'
+          fi
+          if [ "$$pacote_ok" = true ] || [ "$$tem_diario" = true ]; then
+            if validar_atuais; then
+              cat "$$tmp/validos" >> "$$tmp/usados" || return 1
+            elif [ "$$pacote_ok" = true ]; then
+              lista_invalida=true
+            fi
+          fi
+          if [ ! -s "$$tmp/usados" ]; then [ "$$lista_invalida" = false ]; return; fi
           # Registre a última data de uso sem cortar o histórico antes da retenção dos pacotes.
           # Sem histórico, tudo o que já está no Drive conta como visto hoje.
           if [ -f /data/artefatos-vistos.txt ]; then
@@ -315,14 +353,16 @@ services:
                ! LC_ALL=C awk -v hoje="$$dia" '{ print $$0, hoje }' "$$tmp/no-drive" > "$$tmp/antes"; then
             return 1
           fi
-          LC_ALL=C awk -v hoje="$$dia" -v atuais="$$tmp/atuais" '
-                 BEGIN { while ((getline n < atuais) > 0) visto[n] = hoje }
+          LC_ALL=C awk -v hoje="$$dia" '
+                 FNR == NR { visto[$$0] = hoje; next }
                  $$1 ~ /^(front|backend|pgdump15|minio)-[0-9a-f]+\.tar\.gz\.age$$/ && $$2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$$/ {
                    if (!($$1 in visto) || visto[$$1] < $$2) visto[$$1] = $$2
                  }
                  END { for (n in visto) print n, visto[n] }
-               ' "$$tmp/antes" > "$$tmp/novos" &&
-            LC_ALL=C sort "$$tmp/novos" > "$$tmp/vistos" && salvar_vistos "$$tmp/vistos"
+               ' "$$tmp/usados" "$$tmp/antes" > "$$tmp/novos" &&
+            LC_ALL=C sort "$$tmp/novos" > "$$tmp/vistos" && salvar_vistos "$$tmp/vistos" || return 1
+          [ "$$lista_invalida" = false ] || return 1
+          if [ "$$pacote_ok" = true ] && [ "$$sem_lista" = false ]; then artefatos_registrados=true; fi
         }
 
         reter_config() {
@@ -331,6 +371,8 @@ services:
             erro retencao_diario
             return
           fi
+          # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
+          [ "$$artefatos_registrados" = true ] || return 0
           # Os artefatos usados pelos pacotes guardados ficam: se o mínimo de 7 segura pacotes
           # mais velhos que o corte, o corte dos artefatos recua até o mais antigo deles.
           corte_art=$$corte
@@ -340,8 +382,6 @@ services:
           fi
           dias_art=$$(( ($$(date +%s) - $$(date -d "$$corte_art" +%s)) / 86400 + 1 ))
           [ "$$dias_art" -gt "$$reter_dias" ] || { erro retencao_lista; return; }
-          # Nunca exclua artefatos sem uma lista de proteção válida de um pacote bem-sucedido.
-          [ "$$artefatos_registrados" = true ] || return 0
           # O anterior que o servidor ainda guarda também fica (senão a cópia o reenvia toda noite).
           for local in /data/saida/config/artefatos/*.tar.gz.age; do
             [ -f "$$local" ] || continue
@@ -396,9 +436,7 @@ services:
             {
               if flock -s 4; then
                 ler_pacote
-                if [ "$$pacote_ok" = true ]; then
-                  if registrar_artefatos; then artefatos_registrados=true; else erro retencao_lista; fi
-                fi
+                registrar_artefatos || erro retencao_lista
                 copiar_config
               else
                 erro config_copia
@@ -479,6 +517,7 @@ services:
         umask 077
 
         saida=/data/saida/config
+        usos=/data/saida/usos
         chave=/data/chave/clube-backup.agekey
         destinatario=/data/chave/destinatario.txt
 
@@ -678,17 +717,38 @@ services:
               mv -f "$$pendente/$$nome_arquivo" "$$saida/artefatos/$$nome_arquivo" || return 1
             fi
           done
+          # O marcador impede que uma troca incompleta do mesmo dia associe o .age antigo à lista nova.
           # Se o novo estado não puder ser gravado, o anterior não deve atestar este .age.
-          rm -f /data/pacote.json && mv -f "$$cifrado" "$$saida/diario/$$arquivo"
+          cp "$$pendente/artefatos-atuais.txt" "$$pendente/$$base.txt" && rm -f /data/pacote.json &&
+            touch "$$usos/$$base.incompleto" && mv -fT "$$pendente/$$base.txt" "$$usos/$$base.txt" &&
+            mv -fT "$$cifrado" "$$saida/diario/$$arquivo" && rm -f "$$usos/$$base.incompleto"
         }
 
         rotacionar() {
-          restante=7
+          restante=7 sem_lista=false
+          : > "$$tmp/usos" || return 1
           # Data ISO no nome: os sete dias mais recentes, independente de mtime.
           LC_ALL=C ls -1r "$$saida/diario/"clube-config-????-??-??.tar.age > "$$tmp/diarios" || return 1
           while IFS= read -r antigo; do
-            if [ "$$restante" -gt 0 ]; then restante=$$((restante - 1)); else rm -f "$$antigo" || return 1; fi
+            base_uso=$${antigo##*/}; base_uso=$$usos/$${base_uso%.tar.age}
+            if [ "$$restante" -gt 0 ]; then
+              restante=$$((restante - 1))
+              if [ -e "$$base_uso.incompleto" ] || [ -L "$$base_uso.incompleto" ] || [ ! -f "$$base_uso.txt" ]; then
+                sem_lista=true
+              else
+                cat "$$base_uso.txt" >> "$$tmp/usos" && printf '\n' >> "$$tmp/usos" || return 1
+              fi
+            else
+              rm -f "$$antigo" || return 1
+            fi
           done < "$$tmp/diarios"
+          for uso in "$$usos/"clube-config-????-??-??.txt "$$usos/"clube-config-????-??-??.incompleto; do
+            [ -f "$$uso" ] || continue
+            base_uso=$${uso##*/}
+            [ -f "$$saida/diario/$${base_uso%.*}.tar.age" ] || rm -f "$$uso" || return 1
+          done
+          # Com pacote legado ou publicação incompleta, não sabemos o que ainda pode ser necessário.
+          [ "$$sem_lista" = false ] || return 0
           while IFS= read -r atual; do
             anterior=''
             nome=$${atual%%-*}
@@ -705,7 +765,13 @@ services:
             for antigo in "$$saida/artefatos/$$nome-"*.tar.gz.age; do
               case $${antigo##*/} in
                 "$$atual"|"$$anterior") ;;
-                *) rm -f "$$antigo" || return 1 ;;
+                *)
+                  if grep -Fqx "$${antigo##*/}" "$$tmp/usos"; then
+                    continue
+                  elif [ "$$?" -ne 1 ]; then
+                    return 1
+                  fi
+                  rm -f "$$antigo" || return 1 ;;
               esac
             done
           done < "$$pendente/artefatos-atuais.txt"
@@ -730,7 +796,7 @@ services:
           exec 3>&2
           trap 'concluir >&3 2>&1' EXIT
           trap 'exit 1' HUP INT TERM
-          mkdir -p /data/logs "$$saida/diario" "$$saida/artefatos" || exit 1
+          mkdir -p /data/logs "$$saida/diario" "$$saida/artefatos" "$$usos" || exit 1
           exec >>"/data/logs/pacote-$$dia.log" 2>&1 3>&1
           printf 'Início: %s (%s)\n' "$$inicio" "$$1"
           find /data/logs -type f -name 'pacote-????-??-??.log' -mtime +29 -exec rm -f {} + || exit 1
@@ -762,10 +828,13 @@ services:
             etapa=versoes
             registrar_versoes > "$$pacote/VERSOES.txt" || exit 1
             etapa=manifesto
-            if [ -e /data/chave/arquivos-crypt.conf ]; then
-              mkdir -p "$$pacote/chave" && cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" &&
-                sha_chave=$$(sha256sum "$$pacote/chave/arquivos-crypt.conf") || exit 1
+            if [ -f /data/chave/arquivos-crypt.conf ] && mkdir -p "$$pacote/chave" &&
+               cp /data/chave/arquivos-crypt.conf "$$pacote/chave/arquivos-crypt.conf" &&
+               sha_chave=$$(sha256sum "$$pacote/chave/arquivos-crypt.conf"); then
               sha_chave=$${sha_chave%% *}
+            else
+              rm -rf "$$pacote/chave" || exit 1
+              sha_chave=''
             fi
             printf '%s\n' \
               'db/: papéis, dump lógico do Postgres e relatório de conferência (contagens após o dump).' \
