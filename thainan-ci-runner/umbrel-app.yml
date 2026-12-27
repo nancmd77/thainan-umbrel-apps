@@ -1,0 +1,28 @@
+manifestVersion: 1
+id: thainan-ci-runner
+name: Runner do GitHub Actions
+tagline: Runner self-hosted do CI do pagina-bio, com teto de CPU e RAM
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-ci-runner/icon.png
+category: developer
+version: "2.339.1-r1"
+port: 8698
+description: >-
+  Runner self-hosted do GitHub Actions (imagem oficial ghcr.io/actions/actions-runner) registrado no repo
+  privado nancmd77/pagina-bio com as labels self-hosted, Linux, X64, nan-ci e nonve. Pega um job por vez,
+  com teto de 2 CPUs e 3 GB de RAM para não pesar no clube em produção. É persistente: o registro,
+  os checkouts, o tool cache do Node, o cache do npm e os navegadores do Playwright ficam em data/ e não
+  são baixados de novo a cada job.
+
+  Na primeira partida espera o token de registro (de uso curto) em data/secrets/registration-token; registra e apaga o token.
+  Sem docker.sock: os jobs não controlam o Docker do Nonve. A página do app mostra o estado do runner.
+developer: GitHub
+website: https://github.com/actions/runner
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/actions/runner
+support: https://github.com/actions/runner/issues
+gallery: []
+releaseNotes: "2.339.1-r1: app novo. Runner oficial 2.339.1 persistente, 1 job por vez, 2 CPUs, 3 GB, shm 1 GB, caches em data/. (2026-12-27)"
+dependencies: []
+path: ""
+deterministicPassword: false

@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-ci-runner
+
+### 2.339.1-r1 - 2026-12-27
+
+- Tag: `thainan-ci-runner-v2.339.1-r1`.
+- O que mudou: app novo. Runner self-hosted do GitHub Actions (imagem oficial `ghcr.io/actions/actions-runner:2.339.1`, digest fixo) registrado em `nancmd77/pagina-bio` como `nonve`, labels `self-hosted, Linux, X64, nan-ci, nonve`. Persistente, um job por vez, 2 CPUs, 3 GB de RAM, shm 1 GB; registro, checkouts, tool cache, cache do npm e navegadores do Playwright em `data/`. Sem `docker.sock`. Token de registro lido uma vez de `data/secrets/registration-token` e apagado.
+- Como desfazer: parar ou desinstalar o app (apaga `data/` e o registro local) e remover o runner `nonve` em Settings > Actions > Runners do repo.
+
 ## thainan-supermemory-tunel
 
 ### 1.0.0 - 2026-12-26
