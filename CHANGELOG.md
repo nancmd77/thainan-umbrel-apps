@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-supermemory-tunel
+
+### 1.0.0 - 2026-12-26
+
+- Tag: `thainan-supermemory-tunel-v1.0.0`.
+- O que mudou: app novo. Roda o tunnel-client oficial da OpenAI (v0.0.23, zip conferido por SHA256) ligado ao tunnel `supermemory-nonve` (tunnel_6b305cb1efb4819198c9440f5322f744) e repassa os pedidos MCP do ChatGPT ao worker supermemory-mcp (14 ferramentas, sem as de apagar), com o Authorization lido de `data/secrets/sm-auth`. Chaves fora do repo, gravadas por um receptor de uso único.
+- Como desfazer: desinstalar o app (apaga `data/`, inclusive as chaves) e apagar o tunnel `supermemory-nonve` na Platform.
+
 ## thainan-radar-clube
 
 ### 0.3.3 - 2026-12-24

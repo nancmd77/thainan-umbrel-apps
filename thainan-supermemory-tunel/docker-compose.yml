@@ -1,0 +1,56 @@
+version: "3.7"
+
+# Supermemory PT no dot do ChatGPT pelo Secure MCP Tunnel da OpenAI.
+# tunnel-client oficial (openai/tunnel-client, release v0.0.23, linux-amd64; SHA256 do zip fixado abaixo,
+# tirado do SHA256SUMS.txt da release) faz long-poll em api.openai.com e repassa cada pedido MCP ao
+# worker supermemory-mcp (14 ferramentas, sem as de apagar), com o Authorization tirado de
+# data/secrets/sm-auth. Nenhuma porta é publicada no host; nada entra de fora.
+# Chaves: data/secrets/runtime.key (chave restrita Tunnels Read+Use) e data/secrets/sm-auth, gravadas
+# pelo receptor de uso único do iniciar.py (porta 8790, só na rede do Umbrel), fora do repo.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-supermemory-tunel_web_1
+      APP_PORT: 8080
+
+  web:
+    image: python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4
+    restart: unless-stopped
+    init: true
+    hostname: thainan-supermemory-tunel
+    stop_grace_period: 30s
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      REF: main
+      TZ: America/Sao_Paulo
+      TC_VERSION: "0.0.23"
+      TC_ZIP_SHA256: efec9415c4a565f569d93cb535782428bf53d0ec9566afbb80a352e8525c192f
+      TUNNEL_ID: tunnel_6b305cb1efb4819198c9440f5322f744
+      MCP_URL: https://supermemory-mcp.thainancaldeira.com.br/mcp
+      HEALTH_ADDR: 0.0.0.0:8080
+      RECEPTOR_PORTA: "8790"
+      INICIAR_SHA256: 842f5f4cfbeda546ee2ff13258ca6db1eb036178cb829a2e7104b24cd5a13dd3
+    # O iniciar.py vem do repo (REF) e só roda se o SHA256 bater com INICIAR_SHA256 (o cache também é conferido).
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+        import hashlib, os, sys, time, urllib.request
+        os.makedirs("/data/cache", exist_ok=True)
+        ref, esperado = os.environ["REF"], os.environ["INICIAR_SHA256"]
+        url = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/" + ref + "/thainan-supermemory-tunel/iniciar.py"
+        cache = "/data/cache/iniciar.py"
+        try:
+            dados = urllib.request.urlopen(url, timeout=30).read()
+        except Exception as e:
+            print("[boot] download falhou:", type(e).__name__, flush=True); dados = b""
+        if hashlib.sha256(dados).hexdigest() != esperado:
+            print("[boot] iniciar.py baixado não confere; tentando o cache", flush=True)
+            dados = open(cache, "rb").read() if os.path.exists(cache) else b""
+        if hashlib.sha256(dados).hexdigest() != esperado:
+            print("[boot] sem iniciar.py com o SHA256 esperado; nova tentativa em 60 s", flush=True); time.sleep(60); sys.exit(1)
+        open(cache, "wb").write(dados)
+        print("[boot] iniciar.py sha256 confere:", esperado, flush=True)
+        exec(compile(dados, "/data/cache/iniciar.py", "exec"), {"__name__": "__main__"})
+    mem_limit: 256m

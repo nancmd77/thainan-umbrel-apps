@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: thainan-supermemory-tunel
+name: Supermemory no ChatGPT
+tagline: Túnel seguro (Secure MCP Tunnel da OpenAI) do Supermemory PT para o ChatGPT
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-tunel/icon.png
+category: AI
+version: "1.0.0"
+port: 8697
+description: >-
+  Roda o tunnel-client oficial da OpenAI (openai/tunnel-client) no Nonve, ligado ao tunnel supermemory-nonve da Platform. O ChatGPT chama o MCP do Supermemory PT (worker supermemory-mcp, 14 ferramentas, sem as de apagar) por esse túnel, sem abrir porta nenhuma: o cliente só faz saída para api.openai.com.
+
+  As chaves (runtime do tunnel e Supermemory PT) ficam em data/secrets, fora do repo, gravadas uma vez por um receptor de uso único. A página do app mostra o /healthz e o /readyz do cliente.
+developer: OpenAI
+website: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/openai/tunnel-client
+support: https://github.com/openai/tunnel-client/issues
+gallery: []
+releaseNotes: "1.0.0: app novo. tunnel-client v0.0.23 (zip oficial com SHA256 conferido) apontando pro worker supermemory-mcp com Authorization de arquivo, OAuth discovery desligado, health na porta 8080 da rede do Umbrel. (2026-12-26)"
+dependencies: []
+path: "/readyz"
+deterministicPassword: false
