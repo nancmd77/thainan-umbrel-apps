@@ -1,0 +1,24 @@
+manifestVersion: 1
+id: thainan-grounded-docs
+name: Grounded Docs
+tagline: Documentação das bibliotecas, na versão certa, por MCP pra Pi, Neo e Hark
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-grounded-docs/icon.png
+category: Developer
+version: "3.7.1"
+port: 6280
+description: >-
+  Roda o Grounded Docs (arabold/docs-mcp-server) no Nonve: indexa a documentação oficial das bibliotecas na versão em uso e responde por busca híbrida (texto + vetor) pelo MCP. A página do app é a interface web do próprio Grounded Docs (com o login do Umbrel).
+
+  Embedding voyage-4-large (1024 dimensões) pelo LiteLLM do Nonve, com uma chave virtual só deste app criada sozinha na instalação. Acesso externo em https://grounded.thainancaldeira.com.br/mcp, protegido por token Bearer (portaria nginx na frente de tudo). Todo domingo às 04:00 (São Paulo) atualiza todas as bibliotecas indexadas. Telemetria desligada.
+developer: grounded.tools (Andre Rabold)
+website: https://grounded.tools
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/arabold/docs-mcp-server
+support: https://github.com/arabold/docs-mcp-server/issues
+gallery: []
+releaseNotes: "3.7.1: app novo. Imagem oficial 3.7.1 (digest fixo), embedding voyage-4-large pelo LiteLLM (chave virtual própria, input_type document/query, cache do LiteLLM desligado), portaria Bearer pro subdomínio grounded.thainancaldeira.com.br, revelação única do token e refresh semanal (domingo 04:00 BRT). (2026-12-28)"
+dependencies:
+  - thainan-litellm
+path: ""
+deterministicPassword: false
