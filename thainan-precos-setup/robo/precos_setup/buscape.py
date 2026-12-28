@@ -68,8 +68,10 @@ def coletar(config, cliente):
         loja = links.nome_loja(vendedor)
         if not 1 <= len(loja) <= 40:
             return
-        original = oferta.get("originalPrice") or oferta.get("oldPrice") or oferta.get("priceFrom") or oferta.get("listPrice")
-        lido = leitura(loja, oferta.get("price"), original, validade.agora(), "buscape", oid=str(oid))
+        # O Buscapé não tem "de" da loja: totalParceledValue é o total a prazo,
+        # priceHistory é o menor do dia entre lojas e priceTip é a mediana do produto.
+        # O "de" vem do histórico do servidor (fase 2).
+        lido = leitura(loja, oferta.get("price"), None, validade.agora(), "buscape", oid=str(oid))
         if lido and lido.preco_centavos >= piso:
             chave = (loja, lido.oid)
             antigo = por_oid.get(chave)

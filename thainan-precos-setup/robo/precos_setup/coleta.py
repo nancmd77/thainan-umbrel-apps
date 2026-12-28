@@ -84,8 +84,9 @@ def consolidar(item, leituras, afiliadas, referencias, agora, resolver=None):
         referencia = referencias.get(loja, 0)
         precos.append({
             "item_id": item["id"], "loja": loja, "preco_centavos": lido.preco_centavos,
-            "preco_de_centavos": lido.preco_de_centavos, "url": url, "quando": validade.iso(lido.quando),
-            "fonte": lido.fonte, "em_revisao": lido.preco_centavos * 5 < referencia * 2,
+            "preco_de_centavos": None,  # Só o servidor pode calcular o "de" pelo histórico.
+            "url": url, "quando": validade.iso(lido.quando), "fonte": lido.fonte,
+            "em_revisao": lido.preco_centavos * 5 < referencia * 2,
         })
     return precos
 
