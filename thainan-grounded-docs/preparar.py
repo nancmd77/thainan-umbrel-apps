@@ -41,7 +41,7 @@ class _SemRedirect(urllib.request.HTTPRedirectHandler):
 _ABRIR = urllib.request.build_opener(_SemRedirect).open
 
 
-def http(metodo, caminho, chave, corpo=None, timeout=60):
+def chamar(metodo, caminho, chave, corpo=None, timeout=60):
     """Devolve (status, json|texto, headers). Nunca levanta por status HTTP."""
     dados = json.dumps(corpo).encode() if corpo is not None else None
     req = urllib.request.Request(LITELLM + caminho, data=dados, method=metodo)
@@ -102,7 +102,7 @@ def esperar_litellm():
 def chave_virtual(mestra):
     if os.path.exists(K_WEB):
         atual = open(K_WEB).read().strip()
-        st, info, _ = http("GET", "/key/info", atual)
+        st, info, _ = chamar("GET", "/key/info", atual)
         if st == 200:
             modelos = (info.get("info") or {}).get("models") if isinstance(info, dict) else None
             log(f"chave virtual {ALIAS} já existe e vale (modelos: {modelos})")
@@ -111,11 +111,11 @@ def chave_virtual(mestra):
     if not mestra:
         log("ERRO: sem LITELLM_MASTER_KEY (o app thainan-litellm está instalado?); sem chave virtual")
         return None
-    st, r, _ = http("POST", "/key/delete", mestra, {"key_aliases": [ALIAS]})
+    st, r, _ = chamar("POST", "/key/delete", mestra, {"key_aliases": [ALIAS]})
     log(f"limpeza de chaves antigas com alias {ALIAS}: status {st}")
     corpo = {"key_alias": ALIAS, "models": [MODELO],
              "metadata": {"app": "thainan-grounded-docs", "criada_por": "preparar.py"}}
-    st, r, _ = http("POST", "/key/generate", mestra, corpo)
+    st, r, _ = chamar("POST", "/key/generate", mestra, corpo)
     if st != 200 or not isinstance(r, dict) or not r.get("key"):
         log(f"ERRO ao criar a chave virtual: status {st} {str(r)[:300] if st != 200 else ''}")
         return None
@@ -128,12 +128,12 @@ def embed(chave, entrada, extra):
     corpo = {"model": MODELO, "input": entrada, "encoding_format": "float",
              "cache": {"no-cache": True, "no-store": True}}
     corpo.update(extra)
-    return http("POST", "/v1/embeddings", chave, corpo, timeout=120)
+    return chamar("POST", "/v1/embeddings", chave, corpo, timeout=120)
 
 
 def autoteste(chave):
     res = {"quando_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "modelo": MODELO}
-    st, r, _ = http("GET", "/v1/models", chave)
+    st, r, _ = chamar("GET", "/v1/models", chave)
     ids = [m.get("id") for m in r.get("data", [])] if st == 200 and isinstance(r, dict) else []
     res["modelo_visivel_na_chave"] = MODELO in ids
     res["modelos_da_chave"] = ids
@@ -192,7 +192,19 @@ def revelar():
             pass
 
         def do_GET(self):
-            if fim.is_set() or not secrets.compare_digest(self.path.encode("utf-8", "replace"), alvo):
+            ganhou = False
+            if not fim.is_set() and secrets.compare_digest(self.path.encode("utf-8", "replace"), alvo):
+                # Marcador criado de forma atômica (O_EXCL) ANTES de ler o token: com pedidos simultâneos,
+                # só o primeiro cria o arquivo e recebe o token; os outros caem no 404.
+                try:
+                    fd = os.open(REVELADO, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "w") as f:
+                        f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                    ganhou = True
+                except FileExistsError:
+                    log("pedido extra na revelação recusado (token já entregue a outro pedido)")
+                fim.set()
+            if not ganhou:
                 b = b"nada aqui\n"; self.send_response(404)
             else:
                 token = open(K_GATE).read().strip()
@@ -201,8 +213,6 @@ def revelar():
                      "<p>Aparece só esta vez. Salve no cofre e feche a página.</p>"
                      f"<pre id=token>{token}</pre>").encode()
                 self.send_response(200)
-                open(REVELADO, "w").write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-                fim.set()
                 log("token revelado (uma vez); revelador vai sair")
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store"); self.send_header("X-Robots-Tag", "noindex")
