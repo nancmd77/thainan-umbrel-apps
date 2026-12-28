@@ -16,7 +16,7 @@ description: >-
   são baixados de novo a cada job.
 
   Na primeira partida cada runner espera o token de registro (de uso curto) no seu secrets/registration-token
-  (data/ para o nonve, nonve-1/ e nonve-2/ para os novos); registra e apaga o token. Os novos dividem com o
+  (data/ para o nonve, data/nonve-1/ e data/nonve-2/ para os novos); registra e apaga o token. Os novos dividem com o
   nonve o cache do npm e os navegadores do Playwright. Páginas de estado: / (nonve), /nonve-1/ e /nonve-2/.
   Sem docker.sock: os jobs não controlam o Docker do Nonve. A página do app mostra o estado do runner.
 developer: GitHub

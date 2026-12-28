@@ -60,7 +60,7 @@ services:
     memswap_limit: 3g
     pids_limit: 4096
     volumes:
-      - ${APP_DATA_DIR}/nonve-1:/data
+      - ${APP_DATA_DIR}/data/nonve-1:/data
       - ${APP_DATA_DIR}/data/npm:/data/npm
       - ${APP_DATA_DIR}/data/ms-playwright:/data/ms-playwright
       - ${APP_DATA_DIR}/data/status/nonve-1:/data/status
@@ -94,7 +94,7 @@ services:
     memswap_limit: 3g
     pids_limit: 4096
     volumes:
-      - ${APP_DATA_DIR}/nonve-2:/data
+      - ${APP_DATA_DIR}/data/nonve-2:/data
       - ${APP_DATA_DIR}/data/npm:/data/npm
       - ${APP_DATA_DIR}/data/ms-playwright:/data/ms-playwright
       - ${APP_DATA_DIR}/data/status/nonve-2:/data/status

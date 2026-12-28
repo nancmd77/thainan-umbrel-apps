@@ -15,8 +15,8 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 ### 2.339.1-r2 - 2026-12-28
 
 - Tag: `thainan-ci-runner-v2.339.1-r2`.
-- O que mudou: dois runners novos no mesmo app, `thainan-nonve-1` e `thainan-nonve-2` (serviços `runner-nonve-1` e `runner-nonve-2`), labels `self-hosted, Linux, X64, nan-ci, nonve`, 3 CPUs e 3 GB de RAM (sem swap extra) cada, um job por vez cada; dados em `nonve-1/` e `nonve-2/`, cache do npm e navegadores do Playwright divididos com o `nonve`. O `iniciar.sh` ganhou o hook de início de job que esvazia checkout herdado com sparse-checkout/skip-worktree e `PLAYWRIGHT_SKIP_BROWSER_GC=1` (igual ao do PC). O runner `nonve` segue como reserva. Teto somado dos três: 8 CPUs de 12 e 9 GB de 24.
-- Como desfazer: voltar à tag `thainan-ci-runner-v2.339.1-r1` (update_app) e remover `thainan-nonve-1` e `thainan-nonve-2` em Settings > Actions > Runners do repo; `nonve-1/` e `nonve-2/` podem ser apagados depois.
+- O que mudou: dois runners novos no mesmo app, `thainan-nonve-1` e `thainan-nonve-2` (serviços `runner-nonve-1` e `runner-nonve-2`), labels `self-hosted, Linux, X64, nan-ci, nonve`, 3 CPUs e 3 GB de RAM (sem swap extra) cada, um job por vez cada; dados em `data/nonve-1/` e `data/nonve-2/`, cache do npm e navegadores do Playwright divididos com o `nonve`. O `iniciar.sh` ganhou o hook de início de job que esvazia checkout herdado com sparse-checkout/skip-worktree e `PLAYWRIGHT_SKIP_BROWSER_GC=1` (igual ao do PC). O runner `nonve` segue como reserva. Teto somado dos três: 8 CPUs de 12 e 9 GB de 24.
+- Como desfazer: voltar à tag `thainan-ci-runner-v2.339.1-r1` (update_app) e remover `thainan-nonve-1` e `thainan-nonve-2` em Settings > Actions > Runners do repo; `data/nonve-1/` e `data/nonve-2/` podem ser apagados depois.
 
 ### 2.339.1-r1 - 2026-12-27
 
