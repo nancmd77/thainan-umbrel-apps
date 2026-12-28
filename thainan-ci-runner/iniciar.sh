@@ -45,6 +45,23 @@ if [ ! -f .runner ]; then
   log "registrado; token apagado"
 fi
 
+# Hook de início de job (27/12 16:10): um job com sparse-checkout (ex. "segredos" do workflow segurança)
+# deixa skip-worktree e .git/info/sparse-checkout no checkout persistente; o actions/checkout do job seguinte
+# não restaura os arquivos (clube-app some). Se o checkout herdado tiver esse estado, esvazia a pasta do repo
+# (mantém a pasta, que é o cwd dos passos; o checkout clona de novo). Também evita que um `playwright install` de outra versão apague navegadores do cache comum.
+cat > /home/runner/hook-inicio-job.sh <<'HOOK'
+#!/bin/bash
+ws=${GITHUB_WORKSPACE:-}
+[ -n "$ws" ] && [ -d "$ws/.git" ] || exit 0
+if [ -s "$ws/.git/info/sparse-checkout" ] || git -c safe.directory='*' -C "$ws" ls-files -v 2>/dev/null | grep -q '^S'; then
+  echo "[hook nan-ci] checkout herdado com sparse/skip-worktree de outro job: esvaziando $ws pra clonar limpo"
+  find "$ws" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+else
+  echo "[hook nan-ci] checkout herdado ok"
+fi
+HOOK
+chmod +x /home/runner/hook-inicio-job.sh
+export ACTIONS_RUNNER_HOOK_JOB_STARTED=/home/runner/hook-inicio-job.sh PLAYWRIGHT_SKIP_BROWSER_GC=1
 export npm_config_cache=$D/npm PLAYWRIGHT_BROWSERS_PATH=$D/ms-playwright
 status "no ar (escutando jobs). Logs no app."
 log "iniciando o runner"

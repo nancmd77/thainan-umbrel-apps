@@ -4,7 +4,11 @@ version: "3.7"
 # Imagem oficial do runner (digest fixo). O iniciar.sh vem do repo (REF) e só roda se o SHA256 bater
 # com INICIAR_SHA256 (cópia em data/cache). Um job por vez (um runner), teto de CPU/RAM porque o clube
 # em produção roda neste servidor. Sem docker.sock montado.
-# Mesmo iniciar.sh roda no PC thainan (WSL nan-ci, 4 runners com a label pc); o workflow pede só nan-ci.
+# Mesmo iniciar.sh roda no PC thainan (WSL nan-ci, runners com a label pc); o workflow pede só nan-ci.
+# 2.339.1-r2 (28/12/2026): + runner-nonve-1 e runner-nonve-2 (thainan-nonve-1/-2, labels nan-ci,nonve), 3 CPUs e
+# 3 GB cada, pra compensar o teto novo do PC. O runner "nonve" segue reserva (sem a label nan-ci no GitHub).
+# Teto total dos runners: 8 CPUs de 12 e 9 GB de 24, deixando >= 4 threads e >= 4 GB pro clube e os apps.
+# Desligar só os novos: comentar/remover os dois serviços (nova versão) ou stop_app (para os três).
 
 services:
   app_proxy:
@@ -28,9 +32,77 @@ services:
       - ${APP_DATA_DIR}/data:/data
     environment:
       REF: main
-      INICIAR_SHA256: 7f50e9787bbacdf3728732c78374adccfd8f15274dee382aea56b3f820b38cfb
+      INICIAR_SHA256: 8494be2659351799ac21e09f47254930c79172e8f97d43ed3956dacf19e5ae41
       REPO_URL: https://github.com/nancmd77/pagina-bio
       RUNNER_NAME: nonve
+      RUNNER_LABELS: nan-ci,nonve
+      PW_VERSION: "1.58.1"
+      TZ: America/Sao_Paulo
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - 'sudo mkdir -p /data/cache && sudo chown runner:runner /data /data/cache; u="https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/$$REF/thainan-ci-runner/iniciar.sh"; if curl -fsSL --max-time 30 "$$u" -o /tmp/iniciar.sh && echo "$$INICIAR_SHA256  /tmp/iniciar.sh" | sha256sum -c --quiet; then cp /tmp/iniciar.sh /data/cache/iniciar.sh; else echo "[boot] download não confere; usando o cache"; fi; if echo "$$INICIAR_SHA256  /data/cache/iniciar.sh" | sha256sum -c --quiet; then exec bash /data/cache/iniciar.sh; else echo "[boot] sem iniciar.sh com o SHA256 esperado; nova tentativa em 60 s"; sleep 60; exit 1; fi'
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  runner-nonve-1:
+    image: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+    restart: unless-stopped
+    init: true
+    user: runner
+    hostname: nonve-1
+    stop_grace_period: 60s
+    shm_size: 1g
+    cpus: 3
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 4096
+    volumes:
+      - ${APP_DATA_DIR}/data/nonve-1:/data
+      - ${APP_DATA_DIR}/data/npm:/data/npm
+      - ${APP_DATA_DIR}/data/ms-playwright:/data/ms-playwright
+      - ${APP_DATA_DIR}/data/status/nonve-1:/data/status
+    environment:
+      REF: main
+      INICIAR_SHA256: 8494be2659351799ac21e09f47254930c79172e8f97d43ed3956dacf19e5ae41
+      REPO_URL: https://github.com/nancmd77/pagina-bio
+      RUNNER_NAME: thainan-nonve-1
+      RUNNER_LABELS: nan-ci,nonve
+      PW_VERSION: "1.58.1"
+      TZ: America/Sao_Paulo
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - 'sudo mkdir -p /data/cache && sudo chown runner:runner /data /data/cache; u="https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/$$REF/thainan-ci-runner/iniciar.sh"; if curl -fsSL --max-time 30 "$$u" -o /tmp/iniciar.sh && echo "$$INICIAR_SHA256  /tmp/iniciar.sh" | sha256sum -c --quiet; then cp /tmp/iniciar.sh /data/cache/iniciar.sh; else echo "[boot] download não confere; usando o cache"; fi; if echo "$$INICIAR_SHA256  /data/cache/iniciar.sh" | sha256sum -c --quiet; then exec bash /data/cache/iniciar.sh; else echo "[boot] sem iniciar.sh com o SHA256 esperado; nova tentativa em 60 s"; sleep 60; exit 1; fi'
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  runner-nonve-2:
+    image: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+    restart: unless-stopped
+    init: true
+    user: runner
+    hostname: nonve-2
+    stop_grace_period: 60s
+    shm_size: 1g
+    cpus: 3
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 4096
+    volumes:
+      - ${APP_DATA_DIR}/data/nonve-2:/data
+      - ${APP_DATA_DIR}/data/npm:/data/npm
+      - ${APP_DATA_DIR}/data/ms-playwright:/data/ms-playwright
+      - ${APP_DATA_DIR}/data/status/nonve-2:/data/status
+    environment:
+      REF: main
+      INICIAR_SHA256: 8494be2659351799ac21e09f47254930c79172e8f97d43ed3956dacf19e5ae41
+      REPO_URL: https://github.com/nancmd77/pagina-bio
+      RUNNER_NAME: thainan-nonve-2
       RUNNER_LABELS: nan-ci,nonve
       PW_VERSION: "1.58.1"
       TZ: America/Sao_Paulo
