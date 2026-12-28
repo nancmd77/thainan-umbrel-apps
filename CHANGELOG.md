@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-precos-setup
+
+### 0.1.0 - 2026-12-28
+
+- Tag: `thainan-precos-setup-v0.1.0`.
+- O que mudou: app novo. Robô de preços do setup do clube (pagina-bio `robos/precos-setup`, PR #149, pacote do commit `a5acdbbf44a6997790f6894e028df442c29f97e6`). Consulta Buscapé, Amazon Brasil e AliExpress às 00:17, 06:17, 12:17 e 18:17 (São Paulo) e envia as leituras a `POST /api/admin/setup-precos` do backend do clube pela rede interna do Umbrel, com o token de `data/segredos/setup-precos-token` (fora do repo; nunca `service_role`). `REF` fixado no SHA do commit do pacote nesta loja. Página de status atrás do login do Umbrel, sem porta publicada.
+- Como desfazer: parar o app (`stop_app`); os preços vencem sozinhos no clube em 30 h. Desinstalar apaga `data/` (estado, logs e o token). Para desligar de vez, tirar também `SETUP_PRECOS_TOKEN` do `backend.env` do clube.
+
 ## thainan-ci-runner
 
 ### 2.339.1-r1 - 2026-12-27
