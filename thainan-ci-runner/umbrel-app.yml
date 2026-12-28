@@ -1,19 +1,23 @@
 manifestVersion: 1
 id: thainan-ci-runner
 name: Runner do GitHub Actions
-tagline: Runner self-hosted do CI do pagina-bio, com teto de CPU e RAM
+tagline: Runners self-hosted do CI do pagina-bio, com teto de CPU e RAM
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-ci-runner/icon.png
 category: developer
-version: "2.339.1-r1"
+version: "2.339.1-r2"
 port: 8698
 description: >-
   Runner self-hosted do GitHub Actions (imagem oficial ghcr.io/actions/actions-runner) registrado no repo
-  privado nancmd77/pagina-bio com as labels self-hosted, Linux, X64, nan-ci e nonve. Pega um job por vez,
-  com teto de 2 CPUs e 3 GB de RAM para não pesar no clube em produção. É persistente: o registro,
+  privado nancmd77/pagina-bio. Três runners, cada um num container e pegando um job por vez:
+  thainan-nonve-1 e thainan-nonve-2 (labels self-hosted, Linux, X64, nan-ci, nonve; 3 CPUs e 3 GB cada) e o
+  reserva nonve (2 CPUs e 3 GB, fora do pool nan-ci). Teto somado de 8 CPUs e 9 GB, para sobrar CPU e RAM
+  para o clube em produção e os outros apps. É persistente: o registro,
   os checkouts, o tool cache do Node, o cache do npm e os navegadores do Playwright ficam em data/ e não
   são baixados de novo a cada job.
 
-  Na primeira partida espera o token de registro (de uso curto) em data/secrets/registration-token; registra e apaga o token.
+  Na primeira partida cada runner espera o token de registro (de uso curto) no seu secrets/registration-token
+  (data/ para o nonve, nonve-1/ e nonve-2/ para os novos); registra e apaga o token. Os novos dividem com o
+  nonve o cache do npm e os navegadores do Playwright. Páginas de estado: / (nonve), /nonve-1/ e /nonve-2/.
   Sem docker.sock: os jobs não controlam o Docker do Nonve. A página do app mostra o estado do runner.
 developer: GitHub
 website: https://github.com/actions/runner
@@ -22,7 +26,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/actions/runner
 support: https://github.com/actions/runner/issues
 gallery: []
-releaseNotes: "2.339.1-r1: app novo. Runner oficial 2.339.1 persistente, 1 job por vez, 2 CPUs, 3 GB, shm 1 GB, caches em data/. (2026-12-27)"
+releaseNotes: "2.339.1-r2: mais dois runners, thainan-nonve-1 e thainan-nonve-2 (labels nan-ci,nonve, 3 CPUs e 3 GB cada), e o hook de início de job que limpa checkout herdado com sparse-checkout (o mesmo do PC). O runner nonve segue como reserva. (2026-12-28) 2.339.1-r1: app novo. Runner oficial 2.339.1 persistente, 1 job por vez, 2 CPUs, 3 GB, shm 1 GB, caches em data/. (2026-12-27)"
 dependencies: []
 path: ""
 deterministicPassword: false
