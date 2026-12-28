@@ -4,7 +4,7 @@ name: Grounded Docs
 tagline: Documentação das bibliotecas, na versão certa, por MCP pra Pi, Neo e Hark
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-grounded-docs/icon.png
 category: Developer
-version: "3.7.1-r1"
+version: "3.7.1-r2"
 port: 6280
 description: >-
   Roda o Grounded Docs (arabold/docs-mcp-server) no Nonve: indexa a documentação oficial das bibliotecas na versão em uso e responde por busca híbrida (texto + vetor) pelo MCP. A página do app é a interface web do próprio Grounded Docs (com o login do Umbrel).
@@ -17,7 +17,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/arabold/docs-mcp-server
 support: https://github.com/arabold/docs-mcp-server/issues
 gallery: []
-releaseNotes: "3.7.1-r1: revelador do token à prova de corrida (marcador criado com O_EXCL antes de ler o token; com pedidos simultâneos só um recebe) e conserto do revelador, que não abria (nome de função escondia o módulo http). 3.7.1: app novo. Imagem oficial 3.7.1 (digest fixo), embedding voyage-4-large pelo LiteLLM (chave virtual própria, input_type document/query, cache do LiteLLM desligado), portaria Bearer pro subdomínio grounded.thainancaldeira.com.br, revelação única do token e refresh semanal (domingo 04:00 BRT). (2026-12-28)"
+releaseNotes: "3.7.1-r2: portaria sobe (map_hash_bucket_size 128, a linha do token passava do limite de 64). 3.7.1-r1: revelador do token à prova de corrida (marcador criado com O_EXCL antes de ler o token; com pedidos simultâneos só um recebe) e conserto do revelador, que não abria (nome de função escondia o módulo http). 3.7.1: app novo. Imagem oficial 3.7.1 (digest fixo), embedding voyage-4-large pelo LiteLLM (chave virtual própria, input_type document/query, cache do LiteLLM desligado), portaria Bearer pro subdomínio grounded.thainancaldeira.com.br, revelação única do token e refresh semanal (domingo 04:00 BRT). (2026-12-28)"
 dependencies:
   - thainan-litellm
 path: ""
