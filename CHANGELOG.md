@@ -4,6 +4,12 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-precos-setup
 
+### 0.1.1 - 2026-12-28
+
+- Tag: `thainan-precos-setup-v0.1.1`.
+- O que mudou: robô atualizado para o código de pagina-bio `robos/precos-setup` no merge da PR #226 (`f26bcf4cc563bb1b8d4536bc3548cd76cdf0d116`, preço "de" fase 1): o robô nunca envia `preco_de_centavos` (sempre null; o "de" passa a ser calculado só pelo servidor com histórico), o "preço original" do AliExpress deixa de ser usado, o Buscapé não procura mais campos de "de" que não existem e o parser da Amazon só aceita a cotação ligada ao ASIN pedido. `REF` fixado no SHA do commit do pacote nesta loja. Compose, horários, segredos e página de status sem mudança.
+- Como desfazer: voltar à tag `thainan-precos-setup-v0.1.0` (update_app). Antes de voltar, tirar `data/segredos/ali-secret` (a 0.1.0 envia o "original" do AliExpress como "de").
+
 ### 0.1.0 - 2026-12-28
 
 - Tag: `thainan-precos-setup-v0.1.0`.
