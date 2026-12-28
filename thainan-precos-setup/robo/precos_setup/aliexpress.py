@@ -45,7 +45,7 @@ def ler(pid, cliente, appkey, segredo):
     for p in produtos:
         if str(p.get("product_id")) != pid or p.get("target_sale_price_currency", "BRL") != "BRL":
             continue
-        original = p.get("target_original_price") if p.get("target_original_price_currency", "BRL") == "BRL" else None
-        return leitura("aliexpress", p.get("target_sale_price"), original, validade.agora(), "aliexpress",
+        # O preço "original" do vendedor nunca foi praticado; o "de" vem do histórico do servidor.
+        return leitura("aliexpress", p.get("target_sale_price"), None, validade.agora(), "aliexpress",
                        p.get("promotion_link") or f"https://www.aliexpress.com/item/{pid}.html")
     return None
