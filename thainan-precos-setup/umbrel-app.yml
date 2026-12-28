@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: thainan-precos-setup
+name: Preços do setup
+tagline: Consulta de preços do setup do clube a cada seis horas
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
+category: developer
+version: "0.1.0"
+port: 8699
+description: >-
+  Consulta os itens do setup do clube no Buscapé, na Amazon Brasil e no AliExpress
+  e envia as leituras ao clube. Mostra a última rodada, a próxima e o que falta
+  configurar. O ícone é o do radar do clube até este app ter um próprio.
+developer: Thainan Caldeira
+website: https://github.com/nancmd77/thainan-umbrel-apps
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

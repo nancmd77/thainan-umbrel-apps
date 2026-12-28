@@ -1,0 +1,592 @@
+{
+  "afiliadas": [
+    "magalu",
+    "amazon",
+    "mercado livre",
+    "kabum",
+    "aliexpress"
+  ],
+  "itens": [
+    {
+      "id": "alienware-aw3225qf",
+      "nome": "alienware 32\" 4k 240hz qd-oled, hdr, gsync",
+      "lojas_conhecidas": [
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/monitor-gamer-alienware-32-4k-qd-oled-aw3225qf/p/bab5438g3h/"
+        },
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/534732/monitor-gamer-alienware-32-4k-qd-oled-aw3225qf"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "monitor alienware aw3225qf"
+        ],
+        "casar": "aw3225qf",
+        "fora": "suporte|capa|pel[ií]cula|cabo",
+        "min": 5000,
+        "urls": [
+          "/monitor/monitor-gamer-alienware-32-4k-qd-oled-aw3225qf-monitor-gamer-alienware-32-4k-qd-oled-aw3225qf"
+        ]
+      }
+    },
+    {
+      "id": "braco-articulado-zinnia-nimbo-110",
+      "nome": "braço articulado zinnia nimbo 110",
+      "lojas_conhecidas": [
+        {
+          "loja": "tiktok shop",
+          "url": "https://vt.tiktok.com/ZS9aBBMTKCTAv-6GIlu/"
+        },
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B0F7Y174XT?tag=thainancald0c-20"
+        }
+      ],
+      "tiktok": "1731466119556400625",
+      "amazon": [
+        "B0F7Y174XT"
+      ]
+    },
+    {
+      "id": "mesa-tecno-mobili-me4109",
+      "nome": "mesa tecno mobili me4109",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://link.amazon/B0h6mwftl"
+        }
+      ],
+      "amazon": [
+        "B092C84CLC"
+      ]
+    },
+    {
+      "id": "mesa-multimoveis-cr25266",
+      "nome": "mesa multimóveis cr25266",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://link.amazon/B0jdo36xP"
+        }
+      ],
+      "amazon": [
+        "B0CKTXZT3K"
+      ]
+    },
+    {
+      "id": "sony-a6400",
+      "nome": "sony a6400",
+      "lojas_conhecidas": [
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/camera-sony-a6400-mirrorless-corpo/p/kcae0f8kab/cf/cmfd/"
+        },
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B07MTWVN3M"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "camera sony a6400",
+          "sony alpha a6400 corpo"
+        ],
+        "casar": "(c[aâ]mera|mirrorless).*(a6400|ilce-?6400)|(a6400|ilce-?6400).*(c[aâ]mera|mirrorless|corpo)",
+        "fora": "kit|16-50|18-135|lente|bateria|carregador|capa|grip|cage|tela|usad|recondicion",
+        "min": 3500,
+        "urls": [
+          "/camera-digital/camera-digital-sony-alpha-a6400-mirrorless-4k"
+        ]
+      }
+    },
+    {
+      "id": "sigma-16mm-f1-4",
+      "nome": "sigma 16mm f1.4",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B077BWD2BB"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/lente-sigma-16mm-f-1-4-dc-dn-contemporary-para-sony/p/ebd3657adk/cf/lent/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "lente sigma 16mm f1.4 dc dn sony"
+        ],
+        "casar": "sigma.*16 ?mm.*1[.,]4|16 ?mm.*1[.,]4.*sigma",
+        "fora": "canon|nikon|fuji|m4/3|micro|l-mount|parasol|filtro|tampa|usad",
+        "min": 1500
+      }
+    },
+    {
+      "id": "elgato-cam-link-4k",
+      "nome": "elgato cam link 4k",
+      "lojas_conhecidas": [
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/99886/adaptador-de-video-elgato-cam-link-4k-2160p-hdmi-10gam9901"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/adaptador-de-video-elgato-cam-link-4k-3840x2160-hdmi-nfe/p/hjbc25a7jk/in/pepc/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "elgato cam link 4k",
+          "placa de captura elgato cam link 4k"
+        ],
+        "casar": "cam ?link 4k",
+        "fora": "usad|neo|pro|hd60|suporte|cabo",
+        "min": 300
+      }
+    },
+    {
+      "id": "sony-50mm-f1-8-oss",
+      "nome": "sony 50mm f1.8 oss",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B00EPWC30O"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/lente-sony-e-50mm-f-1-8-oss/p/ef5444354j/cf/lent/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "lente sony 50mm f1.8 oss sel50f18",
+          "sony sel50f18"
+        ],
+        "casar": "sel50f18|(sony.*e.*50 ?mm.*1[.,]8.*oss)",
+        "fora": "fe 50|sel50f18f|full ?frame|canon|nikon|yongnuo|viltrox|7artisans|ttartisan|tampa|parasol|usad",
+        "min": 1200
+      }
+    },
+    {
+      "id": "iphone-15",
+      "nome": "iphone 15",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B0CP6CR795"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/apple-iphone-15-128gb-rosa-61-48mp-ios-5g/p/238035900/te/ip15/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "iphone 15 128gb"
+        ],
+        "casar": "iphone 15\\b.*128",
+        "fora": "pro|plus|capa|pel[ií]cula|usad|seminovo|recondicion|vitrine",
+        "min": 2500,
+        "urls": [
+          "/celular/smartphone-apple-iphone-15-128gb-camera-dupla"
+        ]
+      }
+    },
+    {
+      "id": "acer-nitro-v15",
+      "nome": "acer nitro v15",
+      "lojas_conhecidas": [
+        {
+          "loja": "maxxi tech",
+          "url": "https://maxxitech.com.br/produto/notebook-acer-nitro-v15-anv15-51-50kd-intel-core-i5-13420h-15-6-144hz-rtx-2050-4gb-8gb-ram-512gb-ssd-preto/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "notebook acer nitro v15 anv15-51 i5 13420h rtx 2050",
+          "acer nitro v15 anv15-51-50kd"
+        ],
+        "casar": "anv15-51.*(13420h|rtx ?2050)|(13420h.*rtx ?2050)",
+        "fora": "4050|3050|i7|ryzen|usad|bateria|carregador",
+        "min": 3000
+      }
+    },
+    {
+      "id": "blue-snowball-ice",
+      "nome": "blue snowball ice",
+      "lojas_conhecidas": [
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/microfone-condensador-streaming-blue-snowball-ice-usb-com-tripe/p/227722000/im/micc/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "microfone blue snowball ice"
+        ],
+        "casar": "snowball ice",
+        "fora": "suporte|espuma|usad",
+        "min": 250,
+        "urls": [
+          "/microfone/microfone-condensador-usb-blue-snowball-ice"
+        ]
+      }
+    },
+    {
+      "id": "edifier-r1280t",
+      "nome": "edifier r1280t",
+      "lojas_conhecidas": [
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/caixa-de-som-edifier-r1280t-ativa-com-entrada-rca-para-computador-e-televisao-marrom/p/bf1463g1kb/in/cspc/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "caixa de som edifier r1280t",
+          "edifier r1280t"
+        ],
+        "casar": "r1280 ?t\\b",
+        "fora": "usad|cabo|suporte|r1280t?db",
+        "min": 400,
+        "so_afiliadas": true
+      }
+    },
+    {
+      "id": "kit-gmk67-branco-sem-switch",
+      "nome": "kit gmk67 branco, sem switch",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c2ukokRP"
+        }
+      ],
+      "aesku": "1005005989586531:gmk67-branco-sem-switch"
+    },
+    {
+      "id": "teclas-pbt-kbdiy-wob",
+      "nome": "teclas pbt kbdiy wob",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c3U9Mbtn"
+        }
+      ],
+      "aliexpress": "1005010492385107"
+    },
+    {
+      "id": "switch-outemu-silent-lemon-v3",
+      "nome": "switch outemu silent lemon v3",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c4DCoBBb"
+        }
+      ],
+      "aliexpress": "1005007459638140"
+    },
+    {
+      "id": "mouse-pad-fantech-agile",
+      "nome": "mouse pad fantech agile",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c4nuhGst"
+        }
+      ],
+      "aliexpress": "1005005825522484"
+    },
+    {
+      "id": "luz-luxceo-v8",
+      "nome": "luz luxceo v8",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c3yh5quZ"
+        }
+      ],
+      "aliexpress": "1005007539795740"
+    },
+    {
+      "id": "luz-luxceo-p200",
+      "nome": "luz luxceo p200",
+      "lojas_conhecidas": []
+    },
+    {
+      "id": "dac-usb-c-cb1200au",
+      "nome": "dac usb-c cb1200au",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c4t0L2a9"
+        }
+      ],
+      "aliexpress": "1005007343019376"
+    },
+    {
+      "id": "philips-shp9500",
+      "nome": "philips shp9500",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c2zfwzmp"
+        },
+        {
+          "loja": "aliexpress, outra loja",
+          "url": "https://s.click.aliexpress.com/e/_c3ICou3f"
+        }
+      ],
+      "aliexpress": "1005006769561765"
+    },
+    {
+      "id": "braco-de-microfone-dobravel",
+      "nome": "braço de microfone dobrável",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c40VJiXJ"
+        }
+      ],
+      "aliexpress": "1005010536595970"
+    },
+    {
+      "id": "fita-velcro-rocoren",
+      "nome": "fita velcro rocoren",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c2yGDohj"
+        }
+      ],
+      "aliexpress": "1005005392210702"
+    },
+    {
+      "id": "presilha-adesiva-de-cabo",
+      "nome": "presilha adesiva de cabo",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/s/NdpwztbAIgDMmxGbP8fFks7yUFfsHjzlImSYmA68h7xlMRgzueFsRgokQ9f9hcpVKttxtQE2VzIoqkXJXrpOr6uR3zv7mP4CDO9CddoFf4t0QE5DXPy8Pgjhz4irfQSEjEGUmy5yF3A5gJ9h3NYjLMgqIMqa3zcpq5E2BC3W5EbV40Dm9buQxWpZzw1lbX8Zm2kZtNIa4KyDieNjsH7IU6Yv8StELKVvT9r4eFAaXPGhwHsgaDqdNcmY116r3GC2YvmvR57S69fGyn8Tt4pCtmLccxQz3g0L1ZKu00BPwYOT3BF4QZOqRqMDB0DQjh2gnm8Z1KIbHxDPzGggiqQeUrkMi2u3GNU08TNGxCOLrjg46rwb488HNbAcMikxQu6w72eu7Th3YDcFOrdikq2YrtLDqIBSG1YA1W9hrRLzrsdMcQXiWsOEiVFxGw2Q1djiOqNshYHsLRCkN1DizlejBa9qWVhbgRkilBF4ZfhtcpIKy6oTK1bGKiz749pMH6VjlyVxTTzj6tAur5YOkNP5KGTWfE9L3EiUlmqJsF94eIngRNj6idcVnMXEdqJSeh4WemSpRmebfWlSX2yAxjf2f2W4n2bS6prD22t523bbuZXSUnHTyyG6QbMx8FGu18ADfoMKNhkY7xDRMsXyt4Eq6Wc6mEfPmHr8Sjkwcxbh2RI7An634itkGf3rYdBcwuU11iHXVtyLDGa9pecp2eRsol6MzjPXAFSyOBFr3xDnYMS1DBuOmN0kCRaUkAF0IkmWunaBN716uShwNh8Uyn2MwnZjRex6rmHNu8WQlEITKFbouYtqeLuU5JKUhvigtAg1nJvek0Kex2RGQL0vhXPwhQKEpWmcnTuzy5znT3UgOguQttFrdC5kzLHq9rXYIkxGd4irImB8P3PH7tArXONXtCOUJv5ZgDu4xxocQOseWPmGkYDsxwb7T1dtvkQ8qneRjG3LprEr3GmVgfoL8pHoqQX3QdtKkCiA2Rgqw2aS1SfQ3"
+        }
+      ],
+      "aliexpress": "1005008259420380"
+    },
+    {
+      "id": "dragonfly-r1-pro-max",
+      "nome": "dragonfly r1 pro max",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c3njdegv"
+        }
+      ],
+      "aesku": "1005007675157598:12000041764587761"
+    },
+    {
+      "id": "8bitdo-ultimate-2c",
+      "nome": "8bitdo ultimate 2c",
+      "lojas_conhecidas": [
+        {
+          "loja": "amazon",
+          "url": "https://www.amazon.com.br/dp/B0D72RVDLH"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/controle-8bitdo-ultimate-2c-usb-verde-82cd02/p/daek34kk7e/ga/acno/"
+        },
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/634469/controle-wireless-8bitdo-ultimate-2c-mint-81hd03"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "controle 8bitdo ultimate 2c"
+        ],
+        "casar": "ultimate 2c",
+        "fora": "usad|case|capa",
+        "min": 120
+      }
+    },
+    {
+      "id": "gainward-rtx-5070-ti-phoenix",
+      "nome": "gainward rtx 5070 ti phoenix",
+      "lojas_conhecidas": [],
+      "buscape": {
+        "q": [
+          "placa de video gainward rtx 5070 ti phoenix"
+        ],
+        "casar": "5070 ?ti.*phoenix|phoenix.*5070 ?ti",
+        "fora": "usad",
+        "min": 5000
+      }
+    },
+    {
+      "id": "gainward-rtx-5070-ti-phoenix-s",
+      "nome": "gainward rtx 5070 ti phoenix-s",
+      "lojas_conhecidas": [
+        {
+          "loja": "pichau",
+          "url": "https://www.pichau.com.br/placa-de-video-gainward-geforce-rtx-5070-ti-phoenix-s-16gb-gddr7-256-bit-ne7507t019t2-gb2031k-nac"
+        }
+      ]
+    },
+    {
+      "id": "ryzen-9-5900xt",
+      "nome": "ryzen 9 5900xt",
+      "lojas_conhecidas": [
+        {
+          "loja": "pichau",
+          "url": "https://www.pichau.com.br/processador-amd-ryzen-9-5900xt-16-core-32-threads-3-3ghz-4-8ghz-turbo-cache-72mb-am4-100-100001581wof"
+        }
+      ]
+    },
+    {
+      "id": "fury-beast-32gb-ddr4",
+      "nome": "fury beast 32gb ddr4",
+      "lojas_conhecidas": [
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/313833/memoria-kingston-fury-beast-8gb-3200mhz-ddr4-cl16-preto-kf432c16bb-8"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "memoria kingston fury beast 8gb ddr4 3200 kf432c16bb"
+        ],
+        "casar": "kf432c16bb/?8\\b|fury beast.*8 ?gb.*3200",
+        "fora": "16 ?gb|32 ?gb|rgb|ddr5|notebook|sodimm|kit|2x|usad",
+        "min": 150,
+        "pular": "card é 32gb (4x8), robô acha pente de 8gb"
+      }
+    },
+    {
+      "id": "rog-strix-b550-f-gaming-wifi-ii",
+      "nome": "rog strix b550-f gaming wifi ii",
+      "lojas_conhecidas": [
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/264899/placa-mae-asus-rog-strix-b550-f-gaming-ii-amd-am4-aura-sync-rgb-atx-ddr4-wi-fi-preto-90mb19v0-m0eay0"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "placa mae asus rog strix b550-f gaming wifi ii"
+        ],
+        "casar": "b550-?f.*(wi-?fi ?ii|wifi ii)",
+        "fora": "usad",
+        "min": 800
+      }
+    },
+    {
+      "id": "aura-frost-pro-240",
+      "nome": "aura frost pro 240",
+      "lojas_conhecidas": [
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/519577/water-cooler-rise-mode-branco-240mm-frost-pro-argb"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/water-cooler-gamer-rise-mode-aura-frost-pro-argb-240mm-amd-intel-branco-rmwcz06argb/p/fh71hd7b8j/in/waco/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "water cooler rise mode aura frost pro 240"
+        ],
+        "casar": "frost pro.*240|240.*frost pro",
+        "fora": "kit 3|fan|cooler 120|usad|preto",
+        "min": 200
+      }
+    },
+    {
+      "id": "asus-tuf-850w-gold-evo",
+      "nome": "asus tuf 850w gold evo",
+      "lojas_conhecidas": [
+        {
+          "loja": "terabyte",
+          "url": "https://www.terabyteshop.com.br/produto/43851/fonte-asus-tuf-gaming-850w-gold-evo-850w-80-plus-gold-full-modular-atx-30-tuf-gaming-850g-evo?p=96267"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "fonte asus tuf gaming 850w gold"
+        ],
+        "casar": "tuf.*850 ?w|850 ?w.*tuf",
+        "fora": "usad|placa|monitor",
+        "min": 500
+      }
+    },
+    {
+      "id": "tela-redonda-do-cooler",
+      "nome": "tela redonda do cooler",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c4rxIUFP"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "tela redonda turzx 2.1",
+          "tela lcd redonda 2.1 480x480"
+        ],
+        "casar": "turzx|redond.*2[.,]1",
+        "fora": "usad",
+        "min": 120
+      },
+      "aliexpress": "1005007476722534"
+    },
+    {
+      "id": "extensao-de-cabos-teucer",
+      "nome": "extensão de cabos teucer",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c3mhDZFb"
+        }
+      ],
+      "aliexpress": "1005004877083993"
+    },
+    {
+      "id": "fans-teucer-120mm",
+      "nome": "fans teucer 120mm",
+      "lojas_conhecidas": [
+        {
+          "loja": "aliexpress",
+          "url": "https://s.click.aliexpress.com/e/_c4B0984v"
+        }
+      ],
+      "aliexpress": "1005004815438050"
+    },
+    {
+      "id": "t-dagger-cube-white",
+      "nome": "t-dagger cube white",
+      "lojas_conhecidas": [
+        {
+          "loja": "kabum",
+          "url": "https://www.kabum.com.br/produto/108089/gabinete-gamer-t-dagger-cube-white-mid-tower-lateral-em-vidro-sem-fans-branco-t-tgc305w"
+        },
+        {
+          "loja": "magalu",
+          "url": "https://www.magazineluiza.com.br/gabinete-gamer-t-dagger-cube-white-mid-tower-lateral-em-vidro-sem-fans-branco-t-tgc305w/p/ed1f4k7fe9/in/gbgm/"
+        }
+      ],
+      "buscape": {
+        "q": [
+          "gabinete t-dagger cube white"
+        ],
+        "casar": "t-?dagger cube.*(white|branc)|t-tgc305w",
+        "fora": "usad|preto|black",
+        "min": 150,
+        "urls": [
+          "/gabinete-ou-cpu/gabinete-gamer-t-dagger-cube-atx-e-micro-atx-lateral-de-vidro-temperado-t-tgc305w"
+        ]
+      }
+    }
+  ]
+}

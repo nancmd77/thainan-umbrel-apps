@@ -1,0 +1,473 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-precos-setup_pagina_1
+      APP_PORT: 8080
+
+  pagina:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: unless-stopped
+    mem_limit: 32m
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/data/www:ro
+    command: ["httpd", "-f", "-p", "8080", "-h", "/data/www"]
+
+  robo:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      # A tela funciona antes da primeira rodada, mesmo sem token ou internet.
+      - ${APP_DATA_DIR}/robo/precos_setup/pagina.py:/app/precos_setup/pagina.py:ro
+    environment:
+      CLUBE_URL: http://thainan-clube-teste_backend_1:3001
+      TOKEN_FILE: /data/segredos/setup-precos-token
+      ALI_APPKEY_FILE: /data/segredos/ali-appkey
+      ALI_SECRET_FILE: /data/segredos/ali-secret
+      REF: 44c3f8a3936015d4b8e6c60907a96b9aee1bfdc8
+      HORAS: "0,6,12,18"
+      MINUTO: "17"
+      TZ: America/Sao_Paulo
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        mkdir -p /app
+        cat > /app/laco.py <<'PY'
+        import argparse
+        import ctypes
+        import errno
+        import fcntl
+        import json
+        import logging
+        import os
+        import py_compile
+        import re
+        import shutil
+        import subprocess
+        import sys
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import datetime, timedelta
+        from http.client import HTTPException
+        from logging.handlers import RotatingFileHandler
+        from multiprocessing import get_context
+        from pathlib import Path
+        from tempfile import NamedTemporaryFile, TemporaryDirectory
+        from urllib.error import HTTPError
+        from urllib.parse import quote, quote_plus, urlsplit
+        from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+        from uuid import uuid4
+
+        from precos_setup.pagina import BRT, data_iso, renderizar
+
+        DATA = Path(os.environ.get("DATA_DIR", "/data"))
+        API = "https://api.github.com/repos/nancmd77/thainan-umbrel-apps/commits/"
+        LOJA = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/"
+        SHA = re.compile(r"[a-fA-F0-9]{40}")
+        ARQUIVOS = ["itens.json"] + [f"precos_setup/{nome}.py" for nome in (
+            "__init__", "rede", "buscape", "lead", "links", "amazon", "aliexpress",
+            "validade", "coleta", "envio", "estado", "rodar", "pagina",
+        )]
+        LIMITE = 40 * 60
+        RESERVA_REPORTE = 60
+        ESGOTADO = "rodada excedeu 40 minutos"
+        FIXADO_INDISPONIVEL = "código fixado indisponível"
+        LOG = logging.getLogger("robo")
+
+        class PrazoExcedido(Exception):
+            pass
+
+        class SemRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        urlopen = build_opener(ProxyHandler({}), SemRedirect()).open
+
+        def agora():
+            return datetime.now(BRT)
+
+        def ler(caminho):
+            try:
+                with caminho.open(encoding="utf-8") as f:
+                    valor = f.read(8193)
+                valor = valor.strip() if len(valor) <= 8192 else ""
+                return valor if not any(c in valor for c in "\n\r\0") else ""
+            except (OSError, UnicodeError):
+                return ""
+
+        def token():
+            valor = ler(Path(os.environ.get("TOKEN_FILE", DATA / "segredos/setup-precos-token")))
+            return valor if len(valor) >= 32 and valor.isascii() and valor.isprintable() else ""
+
+        def ler_json(caminho):
+            try:
+                d = json.loads(caminho.read_text(encoding="utf-8"))
+                return d if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+        def escrever(caminho, texto, modo=0o600):
+            with NamedTemporaryFile("w", encoding="utf-8", dir=caminho.parent, delete=False) as f:
+                tmp = Path(f.name)
+                try:
+                    f.write(texto)
+                    f.flush()
+                    tmp.chmod(modo)
+                    tmp.replace(caminho)
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+        def baixar_bytes(pedido, limite, timeout):
+            with urlopen(pedido, timeout=timeout) as r:
+                if r.getcode() != 200:
+                    raise ValueError
+                tamanho = r.headers.get("Content-Length")
+                dados = r.read(limite + 1)
+            if len(dados) > limite or (tamanho is not None and len(dados) != int(tamanho)):
+                raise ValueError
+            return dados
+
+        def resolver_sha(ref):
+            if SHA.fullmatch(ref):
+                return ref.lower()
+            if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref) or set(ref.split("/")) & {"", ".", ".."}:
+                raise ValueError
+            req = Request(API + quote(ref, safe=""), headers={"Accept": "application/vnd.github.sha"})
+            sha = baixar_bytes(req, 80, 20).decode("ascii").strip()
+            if not SHA.fullmatch(sha):
+                raise ValueError
+            return sha.lower()
+
+        def versao_cache():
+            cache = DATA / "cache"
+            sha = ler(cache / "VERSAO") if not cache.is_symlink() else ""
+            return sha.lower() if SHA.fullmatch(sha) else ""
+
+        def validar(pasta):
+            cadastro = json.loads((pasta / "itens.json").read_text(encoding="utf-8"))
+            if (not isinstance(cadastro, dict) or not isinstance(cadastro.get("itens"), list)
+                    or not cadastro["itens"] or not isinstance(cadastro.get("afiliadas"), list)):
+                raise ValueError
+            pyc = pasta / ".sintaxe.pyc"
+            try:
+                for nome in ARQUIVOS:
+                    if nome.endswith(".py"):
+                        py_compile.compile(str(pasta / nome), cfile=str(pyc), doraise=True)
+            finally:
+                pyc.unlink(missing_ok=True)
+
+        def trocar_cache(novo, cache):
+            try:
+                novo.replace(cache)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+                # Linux: substitui um diretório não vazio sem intervalo sem cache.
+                at_fdcwd, rename_exchange = -100, 2
+                try:
+                    renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+                except AttributeError:
+                    raise OSError("troca atômica de diretório indisponível") from None
+                if renameat2(at_fdcwd, os.fsencode(novo), at_fdcwd, os.fsencode(cache), rename_exchange):
+                    erro = ctypes.get_errno()
+                    raise OSError(erro, os.strerror(erro)) from None
+
+        ERROS_PACOTE = (OSError, HTTPException, ValueError, py_compile.PyCompileError)
+
+        def baixar(pasta, ref):
+            cache = DATA / "cache"
+            # A cópia privada permite outra atualização sem alterar uma rodada em execução.
+            with (DATA / ".pacote.lock").open("a") as trava:
+                fcntl.flock(trava, fcntl.LOCK_EX)
+                reusar = False
+                with TemporaryDirectory(dir=pasta, prefix="pacote-") as dir_:
+                    novo = Path(dir_)
+                    try:
+                        sha = resolver_sha(ref)
+                        base = LOJA + sha + "/thainan-precos-setup/robo/"
+                        for nome in ARQUIVOS:
+                            alvo = novo / nome
+                            alvo.parent.mkdir(parents=True, exist_ok=True)
+                            alvo.write_bytes(baixar_bytes(base + nome, 256 * 1024, 30))
+                        validar(novo)
+                        (novo / "VERSAO").write_text(sha + "\n", encoding="ascii")
+                        trocar_cache(novo, cache)
+                    except ERROS_PACOTE as exc:
+                        if isinstance(exc, HTTPError):
+                            exc.close()
+                        versao = versao_cache()
+                        if SHA.fullmatch(ref) and versao != ref.lower():
+                            raise ValueError(FIXADO_INDISPONIVEL) from None
+                        if not versao:
+                            raise ValueError("sem pacote completo no cache") from None
+                        reusar = True
+                for nome in ARQUIVOS:
+                    alvo = pasta / nome
+                    alvo.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(cache / nome, alvo)
+                if reusar:
+                    validar(pasta)
+                    LOG.warning("falha ao atualizar o código; usando o último cache completo")
+
+        def proxima(instante, horas, minuto):
+            for hora in horas:
+                alvo = instante.replace(hour=hora, minute=minuto, second=0, microsecond=0)
+                if alvo > instante:
+                    return alvo
+            return (instante + timedelta(days=1)).replace(hour=horas[0], minute=minuto, second=0, microsecond=0)
+
+        def primeira(instante, ultima, horas, minuto):
+            if ultima and instante - ultima > timedelta(hours=6):
+                return instante
+            return proxima(instante, horas, minuto)
+
+        def pagina(alvo, rodando=False):
+            est = ler_json(DATA / "estado.json")
+            faltam = [] if token() else ["setup-precos-token"]
+            for k, nome in (("ALI_APPKEY_FILE", "ali-appkey"), ("ALI_SECRET_FILE", "ali-secret")):
+                if not ler(Path(os.environ.get(k, DATA / "segredos" / nome))):
+                    faltam.append(nome)
+            if not ler(DATA / "segredos/aviso-url"):
+                faltam.append("aviso-url")
+            confirmacoes = []
+            for item, lojas in ler_json(DATA / "confirmar.json").items():
+                if isinstance(lojas, dict):
+                    confirmacoes.extend(f"{item} / {loja}: {valor} centavos" for loja, valor in lojas.items()
+                                        if type(valor) is int and valor > 0)
+                elif isinstance(lojas, list):
+                    confirmacoes.extend(f"{item} / {loja}: falta informar o valor em centavos"
+                                        for loja in lojas if isinstance(loja, str) and loja)
+            est["resumo"] = texto_seguro(str(est.get("resumo") or ""))
+            html = renderizar(est, faltam, proxima=alvo, instante=agora(), rodando=rodando,
+                              sha=versao_cache(), confirmacoes=texto_seguro("; ".join(confirmacoes)))
+            escrever(DATA / "www/index.html", html, modo=0o644)
+
+        def texto_seguro(texto):
+            segredos = [token(), ler(DATA / "segredos/aviso-url")]
+            for k, nome in (("ALI_APPKEY_FILE", "ali-appkey"), ("ALI_SECRET_FILE", "ali-secret")):
+                segredos.append(ler(Path(os.environ.get(k, DATA / "segredos" / nome))))
+            for s in sorted(filter(None, segredos), key=len, reverse=True):
+                for variante in (s, quote(s, safe=""), quote_plus(s)):
+                    texto = texto.replace(variante, "[oculto]")
+            return texto
+
+        def post_seguro(url, corpo, headers, *, clube=False):
+            # Só destinos configurados pelo operador, nunca pelo HTML das lojas.
+            try:
+                u = urlsplit(url)
+                esquemas = {"http", "https"} if clube else {"https"}
+                if (u.scheme not in esquemas or not u.hostname or u.username is not None or u.fragment
+                        or "\\" in url or not url.isprintable() or any(c.isspace() for c in url)):
+                    raise ValueError
+                if clube:
+                    if u.path not in {"", "/"} or "?" in url or "#" in url:
+                        raise ValueError
+                    url = url.rstrip("/") + "/api/admin/setup-precos"
+                with urlopen(Request(url, data=corpo, headers=headers), timeout=30) as r:
+                    status = r.getcode()
+                    ok = status == 200 if clube else 200 <= status < 300
+                    if not ok:
+                        LOG.warning("falha ao reportar: HTTP %d", status)
+                    return ok
+            except HTTPError as exc:
+                with exc:
+                    detalhe = ""
+                    if clube:
+                        try:
+                            d = json.loads(exc.read(8192))
+                            erro = d.get("erro") if isinstance(d, dict) else None
+                            if isinstance(erro, str):
+                                texto = " ".join(texto_seguro(erro).split())
+                                detalhe = ": " + "".join(c for c in texto if c.isprintable())[:180] if texto else ""
+                        except (OSError, HTTPException, ValueError):
+                            pass
+                    LOG.warning("falha ao reportar: HTTP %d%s", exc.code, detalhe)
+            except (OSError, HTTPException, ValueError):
+                LOG.warning("não foi possível reportar a falha")
+            return False
+
+        def registrar_falha(inicio, motivo, contagem_inicial):
+            with (DATA / ".rodada.lock").open("a") as trava:
+                fcntl.flock(trava, fcntl.LOCK_EX)
+                arq = DATA / "estado.json"
+                est = ler_json(arq)
+                fim = agora()
+                # O coletor interrompido pode já ter atualizado o estado desta mesma rodada.
+                anterior = contagem_inicial if motivo == ESGOTADO else est.get("falhas_seguidas")
+                falhas = anterior + 1 if type(anterior) is int and anterior >= 0 else 1
+                resumo = (f"itens lidos 0/?; preços enviados não confirmados pelo agendador; "
+                          f"tempo {max(0, int((fim - inicio).total_seconds()))} s; {motivo}")
+                est.update(ultima_rodada=fim.isoformat(timespec="seconds"), ultimo_codigo=1,
+                           falhas_seguidas=falhas, resumo=resumo)
+                ultimo = data_iso(est.get("ultimo_aviso"))
+                aviso = ler(DATA / "segredos/aviso-url")
+                avisa = aviso and falhas == 2 and (ultimo is None or fim - ultimo >= timedelta(hours=24))
+                if avisa:
+                    est["ultimo_aviso"] = fim.isoformat(timespec="seconds")
+                # Preserva o contador mesmo se o reporte for interrompido pelo prazo.
+                escrever(arq, json.dumps(est, ensure_ascii=False))
+                LOG.info(resumo)
+
+                def reportar_clube():
+                    if chave := token():
+                        payload = {"rodada": {"id": uuid4().hex, "inicio": inicio.isoformat(timespec="seconds"),
+                                               "fim": est["ultima_rodada"], "codigo": 1,
+                                               "falhas_seguidas": min(1000, falhas), "resumo": resumo}, "precos": []}
+                        post_seguro(os.environ.get("CLUBE_URL", ""), json.dumps(payload).encode(),
+                                    {"Content-Type": "application/json", "x-setup-precos-token": chave}, clube=True)
+
+                # No timeout, um clube travado não pode consumir o minuto do aviso externo.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    clube = pool.submit(reportar_clube) if avisa and motivo == ESGOTADO else None
+                    if clube is None:
+                        reportar_clube()
+                    if avisa and post_seguro(aviso, f"robô do setup: falhou 2 vezes seguidas, código 1, {resumo}".encode(),
+                                             {"Content-Type": "text/plain; charset=utf-8"}):
+                        est["ultimo_aviso_enviado"] = agora().isoformat(timespec="seconds")
+                        try:
+                            escrever(arq, json.dumps(est, ensure_ascii=False))
+                        except OSError:
+                            LOG.warning("não foi possível registrar o envio do aviso")
+                    if clube is not None:
+                        clube.result()
+
+        def restante(prazo):
+            segundos = prazo - time.monotonic()
+            if segundos <= 0:
+                raise PrazoExcedido
+            return segundos
+
+        def etapa(prazo, alvo, *args):
+            # O timeout do socket é por operação. Um processo separado cobre DNS,
+            # leituras lentas e espera por trava com o prazo absoluto da etapa.
+            restante(prazo)
+            processo = get_context("fork").Process(target=alvo, args=args)
+            try:
+                processo.start()
+                processo.join(restante(prazo))
+                if processo.is_alive():
+                    raise PrazoExcedido
+                restante(prazo)
+                return processo.exitcode
+            finally:
+                if processo.is_alive():
+                    processo.kill()
+                    processo.join()
+                processo.close()
+
+        def preparar(pasta, ref):
+            try:
+                baixar(pasta, ref)
+            except ERROS_PACOTE:
+                LOG.warning("não consegui preparar o código nem usar o cache")
+                raise SystemExit(1) from None
+
+        def subprocesso(pasta, args, limite, inicio):
+            env = dict(os.environ, PYTHONPATH=str(pasta), DATA_DIR=str(DATA))
+            comando = [sys.executable, "-u", "-m", "precos_setup.rodar", *args,
+                       "--inicio-agendador", inicio.isoformat(timespec="seconds")]
+            r = subprocess.run(comando, cwd=pasta, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=limite, text=True, encoding="utf-8", errors="replace")
+            if r.stdout.strip():
+                LOG.info("%s", texto_seguro(r.stdout.rstrip()))
+                if args:
+                    print(texto_seguro(r.stdout.rstrip()), flush=True)
+            return r.returncode
+
+        def estado_gravado():
+            try:
+                info = (DATA / "estado.json").stat()
+                return info.st_ino, info.st_mtime_ns, info.st_size
+            except OSError:
+                return None
+
+        def executar(args):
+            prazo = time.monotonic() + LIMITE
+            prazo_coleta = prazo - RESERVA_REPORTE
+            inicio = agora()
+            simular = "--sem-enviar" in args
+            ref = os.environ.get("REF", "main")
+            anterior = estado_gravado()
+            contagem_inicial = ler_json(DATA / "estado.json").get("falhas_seguidas")
+            LOG.info("início da rodada %s", inicio.isoformat(timespec="seconds"))
+            motivo = "falha ao iniciar a rodada"
+            codigo = None
+            try:
+                with TemporaryDirectory(dir=DATA, prefix=".rodada-") as dir_:
+                    pasta = Path(dir_)
+                    if etapa(prazo_coleta, preparar, pasta, ref):
+                        motivo = FIXADO_INDISPONIVEL if SHA.fullmatch(ref) else "código do robô indisponível"
+                    else:
+                        codigo = subprocesso(pasta, args, restante(prazo_coleta), inicio)
+                restante(prazo_coleta)
+            except (PrazoExcedido, subprocess.TimeoutExpired):
+                motivo = ESGOTADO
+                prazo = min(prazo, time.monotonic() + RESERVA_REPORTE)
+            except OSError:
+                pass
+            else:
+                if codigo in range(7) and (simular or estado_gravado() != anterior):
+                    return codigo
+            LOG.warning("%s", motivo)
+            if not simular:
+                try:
+                    if etapa(prazo, registrar_falha, inicio, motivo, contagem_inicial):
+                        LOG.warning("não foi possível registrar a falha")
+                except PrazoExcedido:
+                    LOG.warning("prazo do reporte esgotado")
+                except OSError:
+                    LOG.warning("não foi possível iniciar o registro da falha")
+            return 1
+
+        def main():
+            p = argparse.ArgumentParser()
+            p.add_argument("--agora", action="store_true", help="uma rodada manual")
+            p.add_argument("--sem-enviar", action="store_true")
+            p.add_argument("--itens")
+            args = p.parse_args()
+            if not args.agora and (args.sem_enviar or args.itens is not None):
+                p.error("use --agora para uma rodada manual")
+            for nome in ("cache", "logs", "www", "segredos"):
+                (DATA / nome).mkdir(parents=True, exist_ok=True)
+            (DATA / "www").chmod(0o755)
+            LOG.setLevel(logging.INFO)
+            handler = RotatingFileHandler(DATA / "logs/robo.log", maxBytes=1_000_000, backupCount=1, encoding="utf-8", delay=True)
+            handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+            LOG.addHandler(handler)
+
+            def roda(opcoes):
+                codigo = executar(opcoes)
+                LOG.info("código de saída %d", codigo)
+                print(f"código de saída {codigo}", flush=True)
+                return codigo
+
+            if args.agora:
+                opcoes = ["--sem-enviar"] if args.sem_enviar else []
+                if args.itens is not None:
+                    opcoes += ["--itens", args.itens]
+                if not token() and not args.sem_enviar:
+                    print("configure setup-precos-token antes da rodada real", flush=True)
+                    return 1
+                return roda(opcoes)
+            horas = sorted(set(map(int, os.environ.get("HORAS", "0,6,12,18").split(","))))
+            minuto = int(os.environ.get("MINUTO", "17"))
+            ultima = data_iso(ler_json(DATA / "estado.json").get("ultima_rodada"))
+            alvo = primeira(agora(), ultima, horas, minuto)
+            while True:
+                if agora() >= alvo and token():
+                    pagina(alvo, rodando=True)
+                    roda([])
+                    alvo = proxima(agora(), horas, minuto)
+                pagina(alvo)
+                time.sleep(max(1, min(30, (alvo - agora()).total_seconds())) if token() else 30)
+
+        if __name__ == "__main__":
+            sys.exit(main())
+        PY
+        exec python -u /app/laco.py
