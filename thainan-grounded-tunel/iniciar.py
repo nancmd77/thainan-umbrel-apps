@@ -13,7 +13,7 @@
 4. Testa o filtro (initialize + tools/list), escreve o perfil, roda `tunnel-client doctor --explain` e
    mantém `tunnel-client run` apontando pro filtro. Se um dos dois cair, o container sai e o Docker sobe de novo.
 """
-import hashlib, http.server, io, json, os, socketserver, subprocess, sys, threading, time
+import hashlib, http.server, io, json, os, re, socketserver, subprocess, sys, threading, time
 import urllib.error, urllib.request, zipfile
 
 D = os.environ.get("DATA_DIR", "/data"); SEC = D + "/secrets"; BIN = D + "/bin"
@@ -27,6 +27,9 @@ K_RUNTIME = SEC + "/runtime.key"; K_GATE = SEC + "/gate.token"
 LIBERADAS = frozenset(os.environ.get(
     "FERRAMENTAS", "search_docs,read_page,list_pages,list_libraries,find_version,list_jobs,get_job_info").split(","))
 MAX_CORPO = 1 << 20
+MAX_LINHA_CHUNK = 1024
+MAX_LINHAS_TRAILERS = 32
+MAX_BYTES_TRAILERS = 8 * 1024
 # Métodos que o túnel repassa (o resto volta -32601 aqui). resources/* e prompts/* ficam de fora.
 METODOS = frozenset(("initialize", "ping", "tools/list", "tools/call"))
 # Cabeçalhos do pedido que seguem pro servidor: estes + todo mcp-* (Mcp-Method, Mcp-Session-Id,
@@ -99,7 +102,8 @@ def esperar_segredos():
 
 
 def bearer():
-    t = open(K_GATE).read().strip()
+    with open(K_GATE) as f:
+        t = f.read().strip()
     if t.lower().startswith("bearer "):
         t = t[7:].strip()
     return "Bearer " + t
@@ -126,6 +130,12 @@ def montar(msgs, formato):
 
 def erro_rpc(id_, msg, codigo=-32601):
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": codigo, "message": msg}}
+
+
+class _ErroFraming(Exception):
+    def __init__(self, status=400):
+        super().__init__(status)
+        self.status = status
 
 
 class Filtro(http.server.BaseHTTPRequestHandler):
@@ -162,42 +172,73 @@ class Filtro(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._resp(405, extra={"Allow": "POST"})
 
+    def _ler_linha(self, limite):
+        linha = self.rfile.readline(limite + 1)
+        if len(linha) > limite or not linha.endswith(b"\r\n"):
+            raise _ErroFraming()
+        return linha
+
+    def _ler_exato(self, tamanho):
+        dados = self.rfile.read(tamanho)
+        if len(dados) != tamanho:
+            raise _ErroFraming()
+        return dados
+
+    def _descartar_trailers(self):
+        linhas = total = 0
+        while (linha := self._ler_linha(MAX_BYTES_TRAILERS)) != b"\r\n":
+            linhas += 1
+            total += len(linha)
+            if linhas > MAX_LINHAS_TRAILERS or total > MAX_BYTES_TRAILERS:
+                raise _ErroFraming()
+
+    def _ler_chunked(self):
+        corpo = bytearray()
+        while True:
+            linha = self._ler_linha(MAX_LINHA_CHUNK)
+            hex_ = linha[:-2].split(b";", 1)[0].strip(b" \t")
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", hex_):
+                raise _ErroFraming()
+            tamanho = int(hex_, 16)
+            if tamanho == 0:
+                self._descartar_trailers()
+                return bytes(corpo)
+            if len(corpo) + tamanho > MAX_CORPO:
+                raise _ErroFraming(413)
+            corpo.extend(self._ler_exato(tamanho))
+            if self._ler_exato(2) != b"\r\n":
+                raise _ErroFraming()
+
+    def _ler_corpo(self):
+        te = self.headers.get_all("Transfer-Encoding", [])
+        cl = self.headers.get_all("Content-Length", [])
+        if te:
+            codificacoes = [parte.strip(" \t").lower() for parte in ",".join(te).split(",")]
+            if cl or codificacoes != ["chunked"]:
+                raise _ErroFraming()
+            return self._ler_chunked()
+        if not cl:
+            return b""
+        valor = cl[0].strip(" \t")
+        if len(cl) != 1 or not re.fullmatch(r"[0-9]{1,10}", valor):
+            raise _ErroFraming()
+        tamanho = int(valor)
+        if tamanho > MAX_CORPO:
+            raise _ErroFraming(413)
+        return self._ler_exato(tamanho)
+
     def do_POST(self):
         self._metodo = "-"
         if self.path.split("?")[0] != "/mcp":
             return self._resp(404)
-        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-            partes, total = [], 0
-            while True:
-                try:
-                    tam = int(self.rfile.readline(1024).split(b";")[0].strip() or b"0", 16)
-                    if tam < 0:
-                        raise ValueError
-                except ValueError:
-                    self.close_connection = True
-                    return self._resp(400)
-                if tam == 0:
-                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
-                        pass
-                    break
-                total += tam
-                if total > MAX_CORPO:
-                    self.close_connection = True
-                    return self._resp(413)
-                partes.append(self.rfile.read(tam)); self.rfile.readline(1024)
-            bruto = b"".join(partes)
-        else:
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                n = -1  # inválido: 400 e fecha a conexão (nada fica no buffer do keep-alive)
-            if n < 0 or n > MAX_CORPO:
-                self.close_connection = True
-                return self._resp(413 if n > MAX_CORPO else 400)
-            bruto = self.rfile.read(n) if n else b""
-            if len(bruto) < n:  # cliente fechou ou estourou o timeout no meio do corpo
-                self.close_connection = True
-                return self._resp(400)
+        try:
+            bruto = self._ler_corpo()
+        except _ErroFraming as e:
+            self.close_connection = True
+            return self._resp(e.status, extra={"Connection": "close"})
+        except OSError:
+            self.close_connection = True
+            return
         try:
             pedido = json.loads(bruto) if bruto else {}
         except ValueError:
@@ -309,7 +350,8 @@ def main():
             log("teste do filtro falhou (Grounded fora?); nova tentativa em 60 s:", type(e).__name__, getattr(e, "code", ""))
             time.sleep(60)
     perfil = D + "/perfil.yaml"
-    open(perfil, "w").write(f"""control_plane:
+    with open(perfil, "w") as f:
+        f.write(f"""control_plane:
   tunnel_id: {TUNNEL}
   api_key: file:{K_RUNTIME}
 log:
