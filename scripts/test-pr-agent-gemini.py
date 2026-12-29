@@ -399,24 +399,52 @@ class GeminiTest(unittest.TestCase):
         self.assertIn('config.json indisponível', r.stderr)
         self.assertFalse(self.config.exists())
 
-    def test_falha_ao_publicar_config_restaura_metadados(self):
-        self.mescla()
-        self.escrever({**self.ler(self.padrao), 'nova': True}, self.padrao)
-        arquivos = (self.config, self.versao, self.registro)
+    def test_mescla_retomavel_apos_interrupcao_em_cada_publicacao(self):
+        class Morte(BaseException):
+            pass
+
+        self.mescla('versao-antiga')
+        atual = {**self.ler(), 'max_concurrent_generations': 5, 'extra_do_usuario': 'preservar'}
+        self.escrever(atual)
+        novo = {**self.ler(self.padrao), 'max_concurrent_generations': 3, 'request_timeout': 300, 'nova': True}
+        self.escrever(novo, self.padrao)
+        self.chave.write_text(self.CHAVE_NOVA, encoding='utf-8')
+        arquivos = (self.config, self.registro, self.versao)
         antes = [arquivo.read_bytes() for arquivo in arquivos]
         spec = importlib.util.spec_from_file_location('mescla_config', self.script)
         mescla = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mescla)
+        args = (self.config, self.padrao, self.chave, b'versao-nova\n')
+        mescla.mesclar(*args)
+        limpo = [arquivo.read_bytes() for arquivo in arquivos]
+        self.assertTrue(self.ler() == {**novo, 'max_concurrent_generations': 5, 'extra_do_usuario': 'preservar',
+                                       'api_keys': [self.CHAVE, self.CHAVE_NOVA]})
         replace = os.replace
 
-        def falhar_config(origem, destino):
-            if destino == self.config:
-                raise PermissionError
-            return replace(origem, destino)
+        for etapa in (1, 2, 3):
+            with self.subTest(publicacao=etapa):
+                for arquivo, conteudo in zip(arquivos, antes):
+                    arquivo.write_bytes(conteudo)
+                destinos = []
 
-        with patch('os.replace', side_effect=falhar_config), self.assertRaises(PermissionError):
-            mescla.mesclar(self.config, self.padrao, self.chave, b'versao-nova\n')
-        self.assertTrue([arquivo.read_bytes() for arquivo in arquivos] == antes)
+                def interromper(origem, destino):
+                    destinos.append(destino)
+                    if len(destinos) == etapa:
+                        raise Morte
+                    return replace(origem, destino)
+
+                with patch('os.replace', side_effect=interromper), self.assertRaises(Morte):
+                    mescla.mesclar(*args)
+                self.assertEqual(destinos, list(arquivos[:etapa]))
+                self.assertEqual(self.versao.read_bytes(), b'versao-antiga\n')
+                self.assertTrue([arquivo.read_bytes() for arquivo in arquivos] == limpo[:etapa - 1] + antes[etapa - 1:])
+                self.assertFalse(list(self.config.parent.glob('.mescla.*.tmp')))
+                resto = self.config.with_name('.mescla.interrompido.tmp')
+                resto.write_bytes(b'{incompleto')  # sobra que um kill real poderia deixar
+                mescla.mesclar(*args)
+                self.assertTrue([arquivo.read_bytes() for arquivo in arquivos] == limpo)
+                self.assertEqual(list(self.config.parent.glob('.mescla.*.tmp')), [resto])
+                resto.unlink()
 
 
 if __name__ == '__main__':

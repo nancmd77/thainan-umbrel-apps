@@ -51,7 +51,6 @@ services:
         JSON
         mv /data/estado/padrao.json.tmp /data/estado/padrao.json
         cat > /data/estado/mescla_config.py <<'PY'
-        from contextlib import ExitStack
         import json
         import os
         from pathlib import Path
@@ -77,38 +76,17 @@ services:
                 return None
 
 
-        def gravar(config, dados, metadados):
-            # Prepara novas escritas e cópias dos metadados antes de alterar qualquer destino.
-            # A config é publicada por último; em caso de erro, desfaz os metadados já publicados.
-            with ExitStack() as limpeza:
-                def preparar(conteudo):
-                    with tempfile.NamedTemporaryFile(dir=config.parent, delete=False) as f:
-                        caminho = Path(f.name)
-                        limpeza.callback(caminho.unlink, missing_ok=True)
-                        f.write(conteudo)
-                        f.flush()
-                        os.fsync(f.fileno())
-                    return caminho  # criado em 0600 pelo tempfile
-
-                nova_config = preparar(dados)
-                pendentes = [(alvo, preparar(novo), preparar(antigo) if antigo is not None else None)
-                             for alvo, novo, antigo in metadados]
-                publicados = []
-                try:
-                    for alvo, novo, backup in pendentes:
-                        novo.replace(alvo)
-                        publicados.append((alvo, backup))
-                    nova_config.replace(config)
-                except OSError:
-                    for alvo, backup in reversed(publicados):
-                        try:
-                            if backup is None:
-                                alvo.unlink(missing_ok=True)
-                            else:
-                                backup.replace(alvo)
-                        except OSError:
-                            print("[config] falhou ao restaurar metadados da versão", file=sys.stderr)
-                    raise
+        def gravar(destino, conteudo):
+            f = tempfile.NamedTemporaryFile(dir=destino.parent, prefix=".mescla.", suffix=".tmp", delete=False)
+            caminho = Path(f.name)  # criado em 0600 pelo tempfile
+            try:
+                with f:
+                    f.write(conteudo)
+                    f.flush()
+                    os.fsync(f.fileno())
+                caminho.replace(destino)
+            finally:
+                caminho.unlink(missing_ok=True)
 
 
         def mesclar(config, arquivo_padrao, arquivo_chave, versao):
@@ -136,12 +114,14 @@ services:
                 return
             atual["api_keys"] = chaves if chave in chaves else [*chaves, chave]
             if mesma_versao:
-                gravar(config, json_bytes(atual), [])
+                gravar(config, json_bytes(atual))
                 return
-            gravar(config, json_bytes(atual), [
-                (registro, json_bytes(padrao), registro_antigo),
-                (marcador, versao, versao_antiga),
-            ])
+
+            # O marcador conclui a mescla. Se morrer antes dele, a próxima partida vê a
+            # versão antiga e reaplica os padrões: valores já mesclados ficam iguais e
+            # a chave do pacote não é duplicada, com ou sem o novo registro de padrões.
+            for destino, conteudo in ((config, json_bytes(atual)), (registro, json_bytes(padrao)), (marcador, versao)):
+                gravar(destino, conteudo)
 
 
         if __name__ == "__main__":
