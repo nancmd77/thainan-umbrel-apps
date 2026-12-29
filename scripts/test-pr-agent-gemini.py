@@ -281,6 +281,7 @@ class ReceptorTest(unittest.TestCase):
 
 class GeminiTest(unittest.TestCase):
     CHAVE = 'chave-ficticia-do-pacote'
+    CHAVE_NOVA = 'chave-ficticia-nova-do-pacote'
     VERSAO = servicos(GEMINI)['web']['environment']['VERSAO_PACOTE']
 
     def setUp(self):
@@ -299,7 +300,8 @@ class GeminiTest(unittest.TestCase):
         r = subprocess.run(['python3', self.script, self.config, self.padrao, self.chave],
                            text=True, capture_output=True, timeout=10,
                            env={**os.environ, 'VERSAO_PACOTE': versao})
-        self.assertTrue(self.CHAVE not in r.stdout + r.stderr, 'saída expõe a chave do pacote')
+        self.assertTrue(all(chave not in r.stdout + r.stderr for chave in (self.CHAVE, self.CHAVE_NOVA)),
+                        'saída expõe a chave do pacote')
         self.assertEqual(r.returncode, codigo)
         return r
 
@@ -313,7 +315,7 @@ class GeminiTest(unittest.TestCase):
         self.mescla()
         padrao = self.ler(self.padrao)
         self.assertNotIn('api_keys', padrao)
-        self.assertEqual(self.ler(), {**padrao, 'api_keys': [self.CHAVE]})
+        self.assertTrue(self.ler() == {**padrao, 'api_keys': [self.CHAVE]})
         self.assertEqual(self.ler(self.registro), padrao)
         self.assertEqual(self.versao.read_text().strip(), self.VERSAO)
         for arquivo in (self.config, self.registro, self.versao):
@@ -327,8 +329,34 @@ class GeminiTest(unittest.TestCase):
         antes = self.config.read_bytes()
         inode = self.config.stat().st_ino
         self.mescla()
-        self.assertEqual(self.config.read_bytes(), antes)
+        self.assertTrue(self.config.read_bytes() == antes)
         self.assertEqual(self.config.stat().st_ino, inode)
+
+    def test_mesma_versao_acrescenta_chave_nova_sem_alterar_metadados(self):
+        self.mescla()
+        chaves = ['chave-ficticia-do-usuario', self.CHAVE]
+        atual = {**self.ler(), 'max_concurrent_generations': 5, 'extra_do_usuario': 'preservar', 'api_keys': chaves}
+        self.escrever(atual)
+        metadados = (self.versao, self.registro)
+        antes = [(arquivo.read_bytes(), arquivo.stat().st_ino) for arquivo in metadados]
+        self.chave.write_text(self.CHAVE_NOVA, encoding='utf-8')
+        self.mescla()
+        self.assertTrue(self.ler() == {**atual, 'api_keys': [*chaves, self.CHAVE_NOVA]})
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertTrue([(arquivo.read_bytes(), arquivo.stat().st_ino) for arquivo in metadados] == antes)
+
+    def test_mesma_versao_mantem_config_corrompida_ou_com_api_keys_invalidas(self):
+        self.mescla()
+        casos = [(f'{{"api_keys": ["{self.CHAVE}"'.encode(), 'JSONDecodeError'),
+                 (b'{}', 'ValueError'), (b'{"api_keys": [123]}', 'ValueError'),
+                 (json.dumps({'api_keys': self.CHAVE}).encode(), 'ValueError')]
+        arquivos = (self.config, self.versao, self.registro)
+        for indice, (conteudo, erro) in enumerate(casos):
+            with self.subTest(caso=indice):
+                self.config.write_bytes(conteudo)
+                antes = [arquivo.read_bytes() for arquivo in arquivos]
+                self.assertIn(erro, self.mescla().stderr)
+                self.assertTrue([arquivo.read_bytes() for arquivo in arquivos] == antes)
 
     def test_nova_versao_atualiza_padroes_preservando_edicoes(self):
         self.mescla()
@@ -338,7 +366,7 @@ class GeminiTest(unittest.TestCase):
         self.mescla('versao-nova')
         esperado = {**novo, 'max_concurrent_generations': 5, 'extra_do_usuario': 'preservar',
                     'api_keys': [self.CHAVE]}
-        self.assertEqual(self.ler(), esperado)
+        self.assertTrue(self.ler() == esperado)
         self.assertEqual(self.ler(self.registro), novo)
 
     def test_instalacao_antiga_sem_registro_so_completa(self):
@@ -346,14 +374,14 @@ class GeminiTest(unittest.TestCase):
                  'api_keys': [self.CHAVE, 'outra-chave-ficticia']}
         self.escrever(atual)
         self.mescla()
-        self.assertEqual(self.ler(), {**self.ler(self.padrao), **atual})
+        self.assertTrue(self.ler() == {**self.ler(self.padrao), **atual})
 
     def test_inclui_chave_do_pacote_sem_remover_as_do_usuario(self):
         self.mescla()
         chaves = ['chave-ficticia-local-1', 'chave-ficticia-local-2']
         self.escrever({**self.ler(), 'api_keys': chaves})
         self.mescla('versao-nova')
-        self.assertEqual(self.ler()['api_keys'], [*chaves, self.CHAVE])
+        self.assertTrue(self.ler()['api_keys'] == [*chaves, self.CHAVE])
 
     def test_config_corrompida_nao_e_sobrescrita(self):
         self.mescla()
@@ -362,7 +390,7 @@ class GeminiTest(unittest.TestCase):
         antes = self.versao.read_bytes(), self.registro.read_bytes()
         r = self.mescla('versao-nova')
         self.assertIn('JSONDecodeError', r.stderr)
-        self.assertEqual(self.config.read_bytes(), corrompida)
+        self.assertTrue(self.config.read_bytes() == corrompida)
         self.assertEqual((self.versao.read_bytes(), self.registro.read_bytes()), antes)
 
     def test_falha_sem_config_impede_partida(self):
@@ -388,7 +416,7 @@ class GeminiTest(unittest.TestCase):
 
         with patch('os.replace', side_effect=falhar_config), self.assertRaises(PermissionError):
             mescla.mesclar(self.config, self.padrao, self.chave, b'versao-nova\n')
-        self.assertEqual([arquivo.read_bytes() for arquivo in arquivos], antes)
+        self.assertTrue([arquivo.read_bytes() for arquivo in arquivos] == antes)
 
 
 if __name__ == '__main__':
