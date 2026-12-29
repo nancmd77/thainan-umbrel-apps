@@ -119,7 +119,7 @@ services:
         cat > /data/app/roda.py <<'FIM_RODA'
         # Supervisor do PR-Agent no Nonve (roda como 10001 dentro da imagem github_app).
         # - espera os segredos (data/segredos/github-app.json do receptor, data/segredos/gemini-api-key do proxy Gemini Web)
-        #   e o modelo (data/config/modelo.txt; vazio = parado)
+        #   e o modelo (data/config/modelo.txt; vazio = parado). Para /setup?t=..., leia data/segredos/setup-token.
         # - modelo principal: proxy Gemini Web (openai/<modelo>); fallback: CLIProxyAPI (hosted_vllm/<fallback>,
         #   data/config/fallback.txt + data/segredos/cliproxy-key; sem chave ou arquivo vazio = sem fallback)
         # - junta padrao.toml + extra.toml + modelos + segredos num .secrets.toml em tmpfs (nunca no disco do app)
@@ -206,7 +206,7 @@ services:
             m = modelo()
             estado["modelo"] = m
             if not os.path.exists(APPJ):
-                return False, "esperando o GitHub App (abrir /setup?t=... do log do receptor)"
+                return False, "esperando o GitHub App (abrir /setup?t=... com o token de data/segredos/setup-token)"
             if not (ler(GKEYF) or "").strip():
                 return False, "esperando a chave do proxy Gemini Web em data/segredos/gemini-api-key"
             if not m:
@@ -223,7 +223,7 @@ services:
             try:
                 extra = tomllib.loads(ler(EXTRA) or "")
             except Exception as e:
-                return False, "extra.toml inválido (" + str(e)[:200] + ")"
+                return False, "extra.toml inválido (" + type(e).__name__ + ")"
             junta(cfg, extra)
             cfg.setdefault("config", {})["model"] = m if "/" in m else "openai/" + m
             f = modelo(FALF)
@@ -264,13 +264,9 @@ services:
 
         def doctor():
             try:
-                r = subprocess.run(["python", "-m", "pr_agent.cli", "doctor"], cwd="/app", capture_output=True,
-                                   text=True, timeout=240)
-                saida = (r.stdout + r.stderr).strip().splitlines()
-                # o doctor não imprime segredo; ainda assim só as linhas de resultado vão pro log
-                resumo = [l for l in saida if any(x in l.lower() for x in ("pass", "fail", "ok", "error", "check"))][-6:]
-                for l in resumo:
-                    log("doctor:", l[:300])
+                # Registra só o status: a saída do subprocesso pode conter segredos.
+                r = subprocess.run(["python", "-m", "pr_agent.cli", "doctor"], cwd="/app",
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
                 return ("ok" if r.returncode == 0 else "falhou (código " + str(r.returncode) + ")")
             except subprocess.TimeoutExpired:
                 return "falhou (tempo esgotado)"
@@ -369,13 +365,15 @@ services:
         # GET /setup?t=<token>      -> página que envia o manifesto ao GitHub (cria o App na conta de quem está logado)
         # GET /setup/callback?code= -> troca o código (POST /app-manifests/{code}/conversions, sem auth) e grava
         #                              data/segredos/github-app.json (0600): id, slug, pem, webhook_secret, client_id/secret.
-        # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai na página nem no log.
+        # Leia o token diretamente em data/segredos/setup-token (0600, acesso autorizado ao disco) para abrir /setup.
+        # Para rotacionar, apague data/segredos/setup-token e reinicie o app: o receptor gera outro.
+        # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai no log.
         import hmac, html, json, os, secrets, threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.parse import parse_qs, urlparse
         from urllib.request import Request, urlopen
 
-        SEG = "/data/segredos"
+        SEG = os.environ.get("RECEPTOR_SEG", "/data/segredos")
         APPJ = SEG + "/github-app.json"
         TOKF = SEG + "/setup-token"
         HOST = os.environ.get("PUBLIC_HOST", "pr-agent.thainancaldeira.com.br")
@@ -386,7 +384,8 @@ services:
             fd = os.open(TOKF, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write(secrets.token_urlsafe(24))
-        TOKEN = open(TOKF).read().strip()
+        with open(TOKF, encoding="utf-8") as f:
+            TOKEN = f.read().strip()
         estados = set()
         trava = threading.Lock()
 
@@ -444,7 +443,7 @@ services:
                         return self.manda(200, pagina("GitHub App já criado", '<p><a href="' + html.escape(ja.get("html_url") or "") +
                                                       '">' + html.escape(ja.get("name") or "") + '</a></p>'))
                     if not hmac.compare_digest(q.get("t", "").encode(), TOKEN.encode()):
-                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado (veja o log do receptor).</p>"))
+                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado. Leia data/segredos/setup-token (0600).</p>"))
                     st = secrets.token_urlsafe(16)
                     with trava:
                         estados.add(st)
@@ -491,14 +490,20 @@ services:
                 self.manda(404, pagina("404", ""))
 
             def log_message(self, *a):
-                pass  # a URL tem code/state: não vai pro log
+                pass  # a URL pode conter token, code ou state: não vai pro log
 
 
-        if app_publico():
-            print("[receptor] GitHub App já existe:", app_publico().get("slug"), flush=True)
-        else:
-            print("[receptor] setup: https://" + HOST + "/setup?t=" + TOKEN, flush=True)
-        ThreadingHTTPServer(("0.0.0.0", PORTA), H).serve_forever()
+        def log_partida():
+            app = app_publico()
+            if app:
+                print("[receptor] GitHub App já existe:", app.get("slug"), flush=True)
+            else:
+                print("[receptor] setup pendente: token em data/segredos/setup-token (0600)", flush=True)
+
+
+        if __name__ == "__main__":
+            log_partida()
+            ThreadingHTTPServer(("0.0.0.0", PORTA), H).serve_forever()
         FIM_RECEPTOR
         [ -f /data/www/index.html ] || echo '<!doctype html><meta charset="utf-8"><p>PR-Agent iniciando...</p>' > /data/www/index.html
         chown -R 10001:10001 /data/segredos /data/www /data/lancedb /data/app
