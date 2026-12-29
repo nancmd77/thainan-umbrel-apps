@@ -3,9 +3,15 @@
 //    (1440x900), as larguras da checklist do clube, usados na exploração e nos testes compilados;
 // 2) personas pt-BR do clube no lugar das do plugin; 3) proveniência do trace diz Pi.
 // Uso: node wat-patch.mjs <pasta do wat> <personas.json>. Falha alto se o código de cima mudou.
-import { readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { readFileSync, writeFileSync, copyFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 const [wat, personas] = process.argv.slice(2);
+if (process.argv.length !== 4 || !wat || !personas ||
+    !statSync(wat, { throwIfNoEntry: false })?.isDirectory() ||
+    !statSync(personas, { throwIfNoEntry: false })?.isFile()) {
+  console.error("Uso: node wat-patch.mjs <pasta do wat> <personas.json>");
+  process.exit(1);
+}
 const S = join(wat, "plugins/web-agent-testers/scripts");
 const UA_ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36";
 const UA_DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
@@ -21,7 +27,10 @@ function troca(file, de, para, importLine) {
   let s = readFileSync(p, "utf8");
   if (!s.includes(de)) throw new Error(`wat-patch: não achei em ${file}: ${de}`);
   s = s.replace(de, para);
-  if (importLine && !s.includes(importLine)) s = s.replace(/^(import [^\n]*\n)/m, `$1${importLine}\n`);
+  if (importLine && !s.includes(importLine)) {
+    s = s.replace(/^(import [^\n]*\n)/m, `$1${importLine}\n`);
+    if (!s.includes(importLine)) throw new Error(`wat-patch: não consegui inserir o import em ${file}`);
+  }
   writeFileSync(p, s);
 }
 const IMP = 'import { CUSTOM_DEVICES } from "./clube-devices.ts";';
