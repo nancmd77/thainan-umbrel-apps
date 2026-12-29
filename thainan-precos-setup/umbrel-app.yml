@@ -4,7 +4,7 @@ name: Preços do setup
 tagline: Consulta de preços do setup do clube a cada seis horas
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
 category: developer
-version: "0.1.1"
+version: "0.1.2"
 port: 8699
 description: >-
   Consulta os itens do setup do clube no Buscapé, na Amazon Brasil e no AliExpress

@@ -46,8 +46,13 @@ class Elemento:
 
 
 def texto_de(elemento, *marcas):
-    no = elemento.unico(*marcas)
-    return no.texto() if no else ""
+    textos = [no.texto() for no in elemento.achar(*marcas)]
+    if not textos:
+        return ""
+    if len(textos) == 1:
+        return textos[0]
+    normalizado = " ".join(textos[0].split())
+    return normalizado if all(" ".join(t.split()) == normalizado for t in textos[1:]) else ""
 
 
 def preco_a_pagar(bloco):
