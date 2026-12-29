@@ -1,27 +1,95 @@
-name: Build and Publish thainan-nod Images
+name: thainan-nod (robô diário de release do Nod)
 
-# Compila as três imagens do Nod (n8n-io/nod) no commit fixado em thainan-nod/image/UPSTREAM_COMMIT.
-# Tags: ghcr.io/nancmd77/thainan-nod:{server,browser,workspace}-<commit curto>.
-# Fixar os digests no thainan-nod/docker-compose.yml continua sendo passo manual.
+# Detecta release estável nova do n8n-io/nod (tag nod-vX.Y.Z, sem draft/prerelease; nunca cada commit da main),
+# builda as 4 imagens nesse commit e publica a versão nova do app na loja. O umbreld vê a versão nova; quem aplica
+# no Nonve é a tarefa diária do Hark "Nod: aplicar atualização no Umbrel".
+# Ordem (nada vai para main antes de tudo passar):
+#   1. detect: release nova? (sem release nova o run termina aqui, sem build e sem commit);
+#   2. trava: deployment/self-host/compose.yaml e .env.example do upstream iguais a thainan-nod/image/upstream-pins.sha256
+#      (se mudaram, o modelo do compose precisa de revisão humana: abre issue e não publica);
+#   3. build: server, browser, workspace (Dockerfiles do upstream) e runtime (node do compose upstream + docker-proxy.mjs),
+#      tags <nome>-<commit curto> e <nome>-<versão>;
+#   4. publish: compose gerado do modelo com digests, compose-check, commit, rebase, gitleaks, tag anotada
+#      thainan-nod-v<versão> e push atômico de main + tag.
+# Falha: issue com label nod-robo (dedup por título); run seguinte que passa fecha as abertas.
+# O commit usa GITHUB_TOKEN, que não dispara outros workflows (sem laço).
+# Disparo manual: force=true refaz a release atual como <versão>-rN (ex.: mudou o modelo do compose); tag escolhe release.
 
 on:
+  schedule:
+    - cron: "7 8 * * *" # 08:07 UTC = 05:07 em São Paulo
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "thainan-nod/image/**"
-      - ".github/workflows/thainan-nod.yml"
+    inputs:
+      force:
+        description: "Refazer a release atual como <versão>-rN"
+        type: boolean
+        default: false
+      tag:
+        description: "Release específica (nod-vX.Y.Z); vazio = mais nova"
+        type: string
+        default: ""
 
-permissions:
-  contents: read
-  packages: write
+permissions: {} # cada job pede só o que usa
+
+concurrency:
+  group: thainan-nod
+  cancel-in-progress: false
 
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      store_sha: ${{ steps.detect.outputs.store_sha }}
+      changed: ${{ steps.detect.outputs.changed }}
+      tag: ${{ steps.detect.outputs.tag }}
+      commit: ${{ steps.detect.outputs.commit }}
+      short: ${{ steps.detect.outputs.short }}
+      version: ${{ steps.detect.outputs.version }}
+      release_url: ${{ steps.detect.outputs.release_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: detect
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          echo "store_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/thainan_nod.py detect
+      - name: Trava - compose e .env do self-host upstream não mudaram
+        if: steps.detect.outputs.changed == 'true'
+        env:
+          CURRENT: ${{ steps.detect.outputs.current }}
+          LATEST: ${{ steps.detect.outputs.commit }} # mesmo SHA que o build usa (tag pode mudar)
+        run: |
+          if ! bash .github/scripts/check-upstream-pins.sh n8n-io/nod "$CURRENT" "$LATEST" \
+              thainan-nod/image/upstream-pins.sha256 "$RUNNER_TEMP/pins-issue.md"; then
+            sed -i 's/thainan-openbot/thainan-nod/g; s/os patches do/o modelo do compose do/g' "$RUNNER_TEMP/pins-issue.md" 2>/dev/null || true
+            exit 1
+          fi
+      - name: Guardar corpo da trava para a issue
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pins-issue
+          path: ${{ runner.temp }}/pins-issue.md
+          if-no-files-found: ignore
+
   build:
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - name: server
@@ -30,19 +98,23 @@ jobs:
             file: Dockerfile.browser
           - name: workspace
             file: Dockerfile.workspace
+          - name: runtime
+            file: Dockerfile.thainan-runtime
     steps:
-      - uses: actions/checkout@v4
-      - name: Read upstream commit
-        id: rev
-        run: |
-          c=$(tr -d '[:space:]' < thainan-nod/image/UPSTREAM_COMMIT)
-          echo "commit=$c" >> "$GITHUB_OUTPUT"
-          echo "short=${c:0:7}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: n8n-io/nod
-          ref: ${{ steps.rev.outputs.commit }}
+          ref: ${{ needs.detect.outputs.commit }}
           path: nod
+          persist-credentials: false
+      - name: Dockerfile do runtime (node do compose upstream + docker-proxy.mjs)
+        if: matrix.name == 'runtime'
+        working-directory: nod
+        run: |
+          img=$(awk '/^  runtime:/{r=1;next} r&&/^    image:/{print $2; exit}' deployment/self-host/compose.yaml)
+          [[ "$img" =~ ^node:[^@]+@sha256:[0-9a-f]{64}$ ]] || { echo "imagem do runtime inesperada: $img"; exit 1; }
+          printf 'FROM %s\nCOPY deployment/self-host/docker-proxy.mjs /app/docker-proxy.mjs\nCMD ["node", "/app/docker-proxy.mjs"]\n' "$img" > Dockerfile.thainan-runtime
+          cat Dockerfile.thainan-runtime
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -57,5 +129,132 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
-          tags: ghcr.io/nancmd77/thainan-nod:${{ matrix.name }}-${{ steps.rev.outputs.short }}
-      - run: echo "${{ matrix.name }} ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          tags: |
+            ghcr.io/nancmd77/thainan-nod:${{ matrix.name }}-${{ needs.detect.outputs.short }}
+            ghcr.io/nancmd77/thainan-nod:${{ matrix.name }}-${{ needs.detect.outputs.version }}
+      - name: Guardar digest
+        run: |
+          mkdir -p digests
+          echo "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.name }}"
+          echo "${{ matrix.name }} ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.name }}
+          path: digests/${{ matrix.name }}
+
+  publish:
+    needs: [detect, build]
+    if: needs.detect.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Modelo, pins e script iguais aos que a trava validou
+        env:
+          STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+        run: |
+          git diff --quiet "$STORE_SHA" HEAD -- thainan-nod/image/docker-compose.template.yml thainan-nod/image/upstream-pins.sha256 .github/scripts/thainan_nod.py \
+            || { echo "modelo, pins ou o script mudaram na main depois do detect ($STORE_SHA); rode de novo."; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - name: Aplicar versão nova (sem commit)
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+          COMMIT: ${{ needs.detect.outputs.commit }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          RELEASE_URL: ${{ needs.detect.outputs.release_url }}
+        run: |
+          export DIGEST_SERVER=$(cat digests/server) DIGEST_BROWSER=$(cat digests/browser) \
+                 DIGEST_WORKSPACE=$(cat digests/workspace) DIGEST_RUNTIME=$(cat digests/runtime)
+          python3 .github/scripts/thainan_nod.py apply
+          git --no-pager diff --stat
+      - name: Validar o compose (app_proxy com imagem só para o teste)
+        run: |
+          tmp=$(mktemp -d)
+          printf 'services:\n  app_proxy:\n    image: alpine:3.21\n' > "$tmp/override.yml"
+          printf 'APP_DATA_DIR=%s\nAPP_PASSWORD=x\nAPP_THAINAN_NOD_VAULT_KEY=x\nAPP_THAINAN_NOD_POSTGRES_PASSWORD=x\n' "$tmp/app" > "$tmp/env"
+          docker compose --env-file "$tmp/env" -p compose-check -f thainan-nod/docker-compose.yml -f "$tmp/override.yml" config -q
+          grep -q 'NOD_PUBLIC_URL: https://nod.thainancaldeira.com.br' thainan-nod/docker-compose.yml
+          grep -q '"4310:4310"' thainan-nod/docker-compose.yml
+          echo "compose OK"
+      - name: Commit, rebase, gitleaks, tag e push atômico
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+        run: |
+          git config user.name "appstore-bot"
+          git config user.email "appstore-bot@users.noreply.github.com"
+          git add -A thainan-nod
+          git commit -m "auto-update: thainan-nod -> $VERSION (Nod $TAG)"
+          git pull --rebase origin main
+          git diff --quiet "$STORE_SHA" origin/main -- thainan-nod/image/docker-compose.template.yml thainan-nod/image/upstream-pins.sha256 .github/scripts/thainan_nod.py \
+            || { echo "modelo/pins mudaram na main durante o run; nada publicado."; exit 1; }
+          curl -sSfL -o /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
+          tar xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --no-banner --redact --log-opts="-1" . || { echo "Segredo detectado no commit; nada publicado."; exit 1; }
+          git tag -a "thainan-nod-v$VERSION" -m "thainan-nod $VERSION (Nod $TAG)"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/thainan-nod-v$VERSION"
+          echo "publicado thainan-nod $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  aviso:
+    needs: [detect, build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      LABEL: nod-robo
+    steps:
+      - uses: actions/download-artifact@v4
+        if: contains(needs.*.result, 'failure')
+        continue-on-error: true
+        with:
+          name: pins-issue
+          path: pins
+      - name: Issue de falha (comenta na aberta de mesmo título, senão abre)
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          gh label create "$LABEL" --color B60205 --description "Falha do robô diário do thainan-nod" --force >/dev/null || true
+          body=$RUNNER_TEMP/body.md
+          titulo="Nod ${TAG:-upstream}: atualização automática falhou"
+          {
+            echo "O robô do thainan-nod falhou; a versão do app na loja não mudou (o push de main + tag é o último passo e é atômico)."
+            echo
+            echo "Log: $RUN_URL"
+            if [ -s pins/pins-issue.md ]; then
+              titulo="Nod ${TAG:-upstream}: compose/.env do self-host upstream mudaram"
+              echo
+              echo "Revise thainan-nod/image/docker-compose.template.yml contra o compose novo e só depois atualize thainan-nod/image/upstream-pins.sha256."
+              echo
+              cat pins/pins-issue.md
+            fi
+          } > "$body"
+          num=$(gh issue list --state open --label "$LABEL" --limit 100 --json number,title \
+            | jq -r --arg t "$titulo" 'map(select(.title == $t)) | .[0].number // empty')
+          if [ -n "$num" ]; then gh issue comment "$num" --body-file "$body"; else gh issue create --title "$titulo" --label "$LABEL" --body-file "$body"; fi
+      - name: Fechar issues da release publicada (só quando publicou)
+        if: needs.publish.result == 'success'
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          for n in $(gh issue list --state open --label "$LABEL" --limit 100 --json number,title \
+              | jq -r --arg p "Nod $TAG:" '.[] | select(.title | startswith($p)) | .number'); do
+            gh issue close "$n" --comment "Publicado por: $RUN_URL"
+          done
