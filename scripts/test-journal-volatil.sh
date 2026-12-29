@@ -15,6 +15,8 @@ assert 'nsenter -t 1 -m -- "$@"' in c, 'nsenter deve entrar só no mount namespa
 c = c.replace('timeout "$t" nsenter -t 1 -m -- "$@"', 'timeout "$t" "$@"').replace('sleep 3600', 'sleep 1')
 c = c.replace('TC=3', 'TC=2').replace('TL=20', 'TL=3').replace('sleep 3\n', 'sleep 0.2\n')
 c = c.replace('trap parar TERM INT\n', 'trap parar TERM INT\n[ -n "${PAUSA_INICIO:-}" ] && sleep 1\n', 1)
+assert c.count('g=$(geracao)\nif [ "$mudou" = 1 ]') == 1
+c = c.replace('g=$(geracao)\nif [ "$mudou" = 1 ]', '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\ng=$(geracao)\nif [ "$mudou" = 1 ]', 1)
 open(sys.argv[2], 'w').write(c)
 PY
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
@@ -23,16 +25,17 @@ cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$T/calls"
 case "$1" in
-  show) cat /run/fakej.pid 2>/dev/null || echo 0 ;;
+  show) case "$3" in InvocationID) cat /run/fakej.inv 2>/dev/null ;; *) cat /run/fakej.pid 2>/dev/null || echo 0 ;; esac ;;
   restart)
     [ -e "$T/falha-restart" ] && exit 1
     [ -e "$T/falha-restart-1" ] && { rm -f "$T/falha-restart-1"; exit 1; }
     [ -e "$T/lento" ] && sleep "$(cat "$T/lento")"
     [ -e "$T/lento-1" ] && { rm -f "$T/lento-1"; sleep 2; }
     [ -s /run/fakej.pid ] && kill "$(cat /run/fakej.pid)" 2>/dev/null
-    st=auto
+    st=auto; mx=padrao
     for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
       v=$(sed -n "s/^Storage=//p" "$f" | tail -n 1); [ -n "$v" ] && st=$v
+      v=$(sed -n "s/^RuntimeMaxUse=//p" "$f" | tail -n 1); [ -n "$v" ] && mx=$v
     done
     if [ "$st" = none ]; then
       setsid sleep 100000 </dev/null >/dev/null 2>&1 &
@@ -41,8 +44,13 @@ case "$1" in
       mkdir -p "$j"
       setsid bash -c 'exec 3>>"$1"; exec sleep 100000' _ "$j/system.journal" </dev/null >/dev/null 2>&1 &
     fi
-    echo $! > /run/fakej.pid ;;
+    echo $! > /run/fakej.pid; echo "$mx" > /run/fakej.max; od -An -N8 -tx8 /dev/urandom | tr -d " " > /run/fakej.inv ;;
 esac
+EOF
+cat > "$T/bin/rm" <<'EOF'
+#!/bin/bash
+if [ -e "$T/falha-rm" ]; then for a in "$@"; do [ "$a" = /run/systemd/journald.conf.d/90-hark-journal-volatil.conf ] && exit 1; done; fi
+exec /bin/rm "$@"
 EOF
 cat > "$T/bin/systemd-analyze" <<'EOF'
 #!/bin/bash
@@ -80,7 +88,7 @@ R=/run/hark-journal-volatil.responsavel; P=/run/hark-journal-volatil.pendente
 n=0
 falha() { kill "$(cat /run/fakej.pid)" 2>/dev/null; echo "FALHOU ($cen): $*"; echo "--- saída"; cat "$T/o" 2>/dev/null; echo "--- chamadas"; cat "$T/calls" 2>/dev/null; exit 1; }
 estado() { p=$(cat /run/fakej.pid); l=$(for f in /proc/$p/fd/*; do readlink "$f"; done 2>/dev/null); case "$l" in *"/run/log/journal/"*) echo volatil ;; *) echo persistente ;; esac; }
-reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED" /run/systemd/journal/flushed; systemctl restart systemd-journald; : > "$T/calls"; }
+reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED" /run/systemd/journal/flushed /run/hark-journal-volatil.aplicado; systemctl restart systemd-journald; : > "$T/calls"; }
 partir() { sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; for _ in $(seq 50); do grep -q "volátil ativo\|ERRO" "$T/o" 2>/dev/null && break; sleep 0.1; done; }
 parar() { kill -TERM "$pid"; wait "$pid"; rc=$?; }
 forcar() { kill -9 "$pid"; wait "$pid" 2>/dev/null; }
@@ -158,6 +166,21 @@ reset "falha ao tirar a marca flushed na parada vira erro e pendente"
 partir; mkdir -p /run/systemd/journal/flushed/x; parar
 [ $rc != 0 ] && [ -e "$P" ] && grep -q "marca flushed" "$T/o" || falha "rc=$rc"
 rm -rf /run/systemd/journal/flushed
+
+reset "interrompido entre gravar e reiniciar num host já volátil (1G): a próxima partida reinicia e aplica 64M"
+mkdir -p "$ED"; printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=1G\n" > "$ED/50-admin.conf"; systemctl restart systemd-journald; : > "$T/calls"
+[ "$(cat /run/fakej.max)" = 1G ] || falha "pré"
+MATAR_ANTES_RESTART=1 sh "$T/run.sh" > "$T/o" 2>&1
+[ -e "$F" ] && [ -e "$R" ] && sem_restart && [ ! -e /run/hark-journal-volatil.aplicado ] && [ "$(cat /run/fakej.max)" = 1G ] || falha "simulação da interrupção"
+partir
+grep -q "systemctl restart" "$T/calls" && [ "$(cat /run/fakej.max)" = 64M ] && [ "$(cat /run/hark-journal-volatil.aplicado)" = "$(cat /run/fakej.inv)" ] || falha "não reiniciou para aplicar 64M"
+parar; [ $rc = 0 ] && [ "$(estado)" = volatil ] && [ "$(cat /run/fakej.max)" = 1G ] && [ ! -e /run/hark-journal-volatil.aplicado ] || falha "parada rc=$rc"
+
+reset "recusa sem restart com rm do drop-in falhando: mantém registro e marca pendente"
+mkdir -p "$ED"; printf "[Journal]\nRuntimeMaxUse=1G\n" > "$ED/99-admin.conf"; touch "$T/falha-rm"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+rm -f "$T/falha-rm"
+[ $rc != 0 ] && [ -e "$F" ] && [ -e "$R" ] && [ -e "$P" ] && grep -q "não consegui remover" "$T/o" && ! grep -q "desfeito sem reiniciar" "$T/o" && sem_restart || falha "rc=$rc"
 
 reset "falha de restart na parada"
 partir; touch "$T/falha-restart"; parar

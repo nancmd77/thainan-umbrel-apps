@@ -118,6 +118,31 @@ respira; rm -f "$ED/50-hjv-e2e-admin.conf"; rm -f /run/systemd/journal/flushed; 
 [ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
 
 respira
+cen="interrompido entre gravar e reiniciar num host já volátil (1G): a partida seguinte reinicia e aplica 64M"
+anuncios() { grep -c "Runtime Journal .* max $1" <<<"$(journalctl -u systemd-journald --no-pager 2>/dev/null)" || true; }
+mkdir -p "$ED"; printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=1G\n' > "$ED/50-hjv-e2e-admin1g.conf"
+a1g=$(anuncios 1.0G); systemctl restart systemd-journald; sleep 1
+[ "$(estado)" = volatil ] && [ "$(anuncios 1.0G)" -gt "$a1g" ] || falha "pré: journald volátil com 1G"
+respira
+# o que o app deixa se morrer depois de gravar e antes do restart: drop-in próprio + responsabilidade, sem 'aplicado'
+mkdir -p "$D"
+printf '%s\n' "# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para." "[Journal]" "Storage=volatile" "RuntimeMaxUse=64M" > "$F"; chmod 644 "$F"
+printf 'anterior=volatil\n' > "$R"; rm -f /run/hark-journal-volatil.aplicado
+j0=$(jpid); a64=$(anuncios 64.0M)
+dc up -d; espera_desde "volátil ativo" 1 || falha "não ativou"
+grep -q "drop-in já igual" <<<"$(logs)" || falha "devia achar o drop-in igual"
+! grep -q "sem restart" <<<"$(logs)" || falha "pulou o restart sem a geração aplicada"
+[ "$(jpid)" != "$j0" ] && [ "$(anuncios 64.0M)" -gt "$a64" ] || falha "journald não recarregou com max 64.0M"
+[ "$(cat /run/hark-journal-volatil.aplicado)" = "$(systemctl show -p InvocationID --value systemd-journald)" ] || falha "geração aplicada não registrada"
+respira
+a1g=$(anuncios 1.0G); dc stop -t 120
+grep -q "parada ok" <<<"$(logs)" && [ "$(estado)" = volatil ] && [ ! -e "$F" ] && [ ! -e "$R" ] || falha "parada"
+sleep 1; [ "$(anuncios 1.0G)" -gt "$a1g" ] || falha "não voltou ao 1G do admin"
+dc down -t 5
+respira; rm -f "$ED/50-hjv-e2e-admin1g.conf"; rm -f /run/systemd/journal/flushed; systemctl restart systemd-journald; journalctl --flush
+[ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
+
+respira
 cen="drop-in do admin com prioridade mudando só RuntimeMaxUse: desiste sem reiniciar"
 mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-hjv-e2e-admin.conf"; j0=$(jpid)
 dc up -d

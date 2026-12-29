@@ -16,6 +16,8 @@ services:
         F=$$D/90-hark-journal-volatil.conf
         R=/run/hark-journal-volatil.responsavel
         P=/run/hark-journal-volatil.pendente
+        # geração (InvocationID) do journald em que o drop-in do app foi carregado de fato, gravada só depois do restart
+        A=/run/hark-journal-volatil.aplicado
         MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
         CONTEUDO="$$MARCA
         [Journal]
@@ -32,6 +34,7 @@ services:
         existe() { H "$$TC" sh -c '[ -e "$$1" ] || [ -L "$$1" ]' _ "$$F"; }
         nosso() { H "$$TC" sh -c '[ -f "$$1" ] && [ ! -L "$$1" ] && [ "$$(stat -c %u "$$1")" = 0 ] && [ "$$(head -n 1 "$$1")" = "$$2" ]' _ "$$F" "$$MARCA"; }
         responsavel() { H "$$TC" test -f "$$R"; }
+        geracao() { H "$$TC" systemctl show -p InvocationID --value systemd-journald 2>/dev/null; }
         estado() {
           H 10 sh -c 'p=$$(systemctl show -p MainPID --value systemd-journald) && [ "$${p:-0}" -gt 0 ] || { echo desconhecido; exit 0; }
             fds=$$(for f in /proc/"$$p"/fd/*; do readlink "$$f"; done 2>/dev/null)
@@ -64,6 +67,7 @@ services:
           alheio=0
           if nosso; then H "$$TC" rm -f "$$F" || { log "ERRO: rm de $$F falhou"; ok=1; }
           elif existe; then log "aviso: $$F não é do app; não apago"; alheio=1; fi
+          H "$$TC" rm -f "$$A" || true
           H "$$TC" rmdir "$$D" 2>/dev/null || true
           # Sem a marca "flushed", o journald reinicia no journal de /run e o --flush copia para /var e volta ao disco
           # (o mesmo caminho do boot, systemd-journal-flush.service). Com a marca, o --flush não copia o que ficou na RAM
@@ -81,7 +85,7 @@ services:
             *) [ "$$e" = persistente ] || { log "ERRO: journald '$$e', antes do app era '$${anterior:-?}'"; ok=1; } ;;
           esac; fi
           if [ "$$ok" = 0 ]; then
-            H "$$TC" rm -f "$$R" "$$P" || log "aviso: não consegui apagar $$R/$$P"
+            H "$$TC" rm -f "$$R" "$$P" "$$A" || log "aviso: não consegui apagar $$R/$$P/$$A"
             log "parada ok: journald $$e (antes do app: $${anterior:-?}); /var/log/journal intacto"
             return 0
           fi
@@ -140,17 +144,36 @@ services:
         if [ "$$ef" != "volatile 64M" ]; then
           log "ERRO: configuração efetiva do journald é '$$ef' (esperado 'volatile 64M'); outro drop-in prevalece; desfazendo"
           if [ "$$criou_r" = 1 ] && [ "$$(estado)" = "$$(H "$$TC" sed -n 's/^anterior=//p' "$$R")" ]; then
-            H "$$TC" rm -f "$$F" "$$R"; H "$$TC" rmdir "$$D" 2>/dev/null || true
-            log "desfeito sem reiniciar o journald (ele não tinha mudado)"
+            # o journald não chegou a mudar: tira o próprio arquivo, confere que saiu, e só então o registro
+            H "$$TC" rm -f "$$F"
+            if existe; then
+              log "ERRO: não consegui remover $$F; registro mantido"
+              if printf '%s drop-in não removido na recusa\n' "$$(date -u '+%F %T UTC')" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P"; then
+                log "ERRO: recuperação pendente registrada em $$P"
+              else
+                log "ERRO: e NÃO consegui registrar $$P"
+              fi
+            else
+              H "$$TC" rm -f "$$R"; H "$$TC" rmdir "$$D" 2>/dev/null || true
+              log "desfeito sem reiniciar o journald (ele não tinha mudado)"
+            fi
           else
             limpar
           fi
           exit 1
         fi
-        if [ "$$mudou" = 1 ] || [ "$$(estado)" != volatil ]; then
+        # só pula o restart se o journald em execução é a mesma geração em que o drop-in já foi carregado (registro em $$A);
+        # arquivo igual sem esse registro (app morto entre gravar e reiniciar) = reinicia, porque cat-config prova o arquivo,
+        # não o que o processo carregou
+        g=$$(geracao)
+        if [ "$$mudou" = 1 ] || [ "$$(estado)" != volatil ] || [ -z "$$g" ] || [ "$$(H "$$TC" cat "$$A" 2>/dev/null)" != "$$g" ]; then
           reiniciar || { log "ERRO: restart do journald falhou; desfazendo"; limpar; exit 1; }
+        else
+          log "journald já está na geração em que o drop-in foi carregado ($$g); sem restart"
         fi
         e=$$(estado)
         if [ "$$e" != volatil ]; then log "ERRO: journald '$$e' depois do restart (esperado volatil; outro drop-in com prioridade?); desfazendo"; limpar; exit 1; fi
+        g=$$(geracao)
+        if [ -n "$$g" ] && printf '%s\n' "$$g" | H "$$TC" sh -c 'cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$A"; then :; else log "aviso: não consegui registrar a geração aplicada; a próxima partida reinicia o journald"; fi
         log "journal volátil ativo em /run/log/journal (RuntimeMaxUse=64M efetivo; pode passar um pouco na rotação); /var/log/journal não é apagado"
         while :; do sleep 3600 & wait $$!; done

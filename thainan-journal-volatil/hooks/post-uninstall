@@ -9,6 +9,7 @@ D=/run/systemd/journald.conf.d
 F=$D/90-hark-journal-volatil.conf
 R=/run/hark-journal-volatil.responsavel
 P=/run/hark-journal-volatil.pendente
+A=/run/hark-journal-volatil.aplicado
 MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
 log() { echo "thainan-journal-volatil post-uninstall: $*"; }
 nosso() { [ -f "$F" ] && [ ! -L "$F" ] && [ "$(stat -c %u "$F")" = 0 ] && [ "$(head -n 1 "$F")" = "$MARCA" ]; }
@@ -45,7 +46,7 @@ else case "${anterior:-}" in
   *) [ "$e" = persistente ] || { log "ERRO: journald '$e', antes do app era '${anterior:-?}'"; ok=1; } ;;
 esac; fi
 if [ "$ok" = 0 ]; then
-  rm -f "$R" "$P"; log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
+  rm -f "$R" "$P" "$A"; log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
 fi
 if date -u '+%F %T UTC hook: limpeza incompleta' > "$P" 2>/dev/null; then log "ERRO: pendente registrada em $P (reboot desfaz)"
 else log "ERRO: limpeza incompleta e não consegui registrar $P (reboot desfaz)"; fi
