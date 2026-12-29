@@ -30,6 +30,14 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 - O que mudou: app novo. Runner self-hosted do GitHub Actions (imagem oficial `ghcr.io/actions/actions-runner:2.339.1`, digest fixo) registrado em `nancmd77/pagina-bio` como `nonve`, labels `self-hosted, Linux, X64, nan-ci, nonve`. Persistente, um job por vez, 2 CPUs, 3 GB de RAM, shm 1 GB; registro, checkouts, tool cache, cache do npm e navegadores do Playwright em `data/`. Sem `docker.sock`. Token de registro lido uma vez de `data/secrets/registration-token` e apagado.
 - Como desfazer: parar ou desinstalar o app (apaga `data/` e o registro local) e remover o runner `nonve` em Settings > Actions > Runners do repo.
 
+## thainan-grounded-tunel
+
+### 1.0.0 - 2026-12-28
+
+- Tag: `thainan-grounded-tunel-v1.0.0`.
+- O que mudou: app novo. Roda o tunnel-client oficial da OpenAI (v0.0.23, zip conferido por SHA256) ligado ao tunnel `grounded-nonve` (tunnel_6b3310380a5c8191945950ca9d321928) e repassa os pedidos MCP do ChatGPT (neo, conta pessoal) a um filtro local que libera só as 7 ferramentas de leitura do Grounded Docs (search_docs, read_page, list_pages, list_libraries, find_version, list_jobs, get_job_info) e fala com a portaria interna `thainan-grounded-docs_gate_1:8080` com o Bearer de `data/secrets/gate.token`. Chave de runtime em `data/secrets/runtime.key`. Segredos fora do repo, copiados dentro do Nonve.
+- Como desfazer: desinstalar o app (apaga `data/`, inclusive os segredos) e apagar o tunnel `grounded-nonve` na Platform. Se o token da portaria do Grounded mudar, copiar de novo `gate.token` (o filtro lê o arquivo a cada pedido).
+
 ## thainan-supermemory-tunel
 
 ### 1.0.0 - 2026-12-26

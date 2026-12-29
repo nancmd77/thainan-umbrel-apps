@@ -1,0 +1,24 @@
+manifestVersion: 1
+id: thainan-grounded-tunel
+name: Grounded Docs no ChatGPT
+tagline: Túnel seguro (Secure MCP Tunnel da OpenAI) do Grounded Docs para o neo do ChatGPT, só leitura
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-grounded-tunel/icon.png
+category: AI
+version: "1.0.0"
+port: 8701
+description: >-
+  Roda o tunnel-client oficial da OpenAI (openai/tunnel-client) no Nonve, ligado ao tunnel grounded-nonve da Platform. O ChatGPT (neo, conta pessoal) chama o MCP do Grounded Docs por esse túnel, sem abrir porta nenhuma: o cliente só faz saída para api.openai.com.
+
+  Um filtro local deixa passar só as ferramentas de leitura (search_docs, read_page, list_pages, list_libraries, find_version, list_jobs, get_job_info); raspar, atualizar, cancelar, apagar e fetch_url ficam de fora. O filtro fala com a portaria do Grounded Docs pela rede interna do Umbrel, com o token Bearer lido de data/secrets. A chave de runtime do tunnel e o token ficam em data/secrets, fora do repo. A página do app mostra o /readyz do cliente.
+developer: OpenAI
+website: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/openai/tunnel-client
+support: https://github.com/openai/tunnel-client/issues
+gallery: []
+releaseNotes: "1.0.0: app novo. tunnel-client v0.0.23 (zip oficial com SHA256 conferido) apontando pra um filtro MCP local que libera só as 7 ferramentas de leitura do Grounded Docs e repassa à portaria interna com o Bearer de arquivo; OAuth discovery desligado; health na porta 8080 da rede do Umbrel. (2026-12-28)"
+dependencies:
+  - thainan-grounded-docs
+path: "/readyz"
+deterministicPassword: false
