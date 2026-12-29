@@ -308,6 +308,9 @@ def _gh_resposta(req, token):
 
 
 def receber():
+    # A checagem só vale para novos envios; o token já gravado não é revalidado.
+    # A sonda cobre uma operação em um repositório. É complemento à emissão de um
+    # PAT fine-grained só leitura, não um atestado de todas as permissões do token.
     if os.path.exists(K_GH) and os.path.getsize(K_GH) > 0:
         log("token do GitHub já gravado (data/segredos-web/github.token); pra trocar apague ele e github.recebido e reinicie o app")
         return
