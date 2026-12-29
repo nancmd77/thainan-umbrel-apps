@@ -17,7 +17,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/openai/tunnel-client
 support: https://github.com/openai/tunnel-client/issues
 gallery: []
-releaseNotes: "1.0.1: filtro registra no log cada resposta 4xx/5xx (método JSON-RPC, nomes dos cabeçalhos sem valores, início da resposta), pra diagnosticar o 400 no setup do plugin. 1.0.0: app novo. tunnel-client v0.0.23 (zip oficial com SHA256 conferido) apontando pra um filtro MCP local que libera só as 7 ferramentas de leitura do Grounded Docs e repassa à portaria interna com o Bearer de arquivo; OAuth discovery desligado; health na porta 8080 da rede do Umbrel. (2026-12-28)"
+releaseNotes: "1.0.1: conserto do setup do plugin: o filtro passa adiante todo cabeçalho mcp-* (o Grounded 3.7.1 exige Mcp-Method no protocolo novo e respondia 400 sem ele) e aceita POST vazio; também registra no log cada resposta 4xx/5xx (método JSON-RPC, nomes dos cabeçalhos sem valores, início da resposta). 1.0.0: app novo. tunnel-client v0.0.23 (zip oficial com SHA256 conferido) apontando pra um filtro MCP local que libera só as 7 ferramentas de leitura do Grounded Docs e repassa à portaria interna com o Bearer de arquivo; OAuth discovery desligado; health na porta 8080 da rede do Umbrel. (2026-12-28)"
 dependencies:
   - thainan-grounded-docs
 path: "/readyz"

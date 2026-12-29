@@ -35,7 +35,7 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 ### 1.0.1 - 2026-12-28
 
 - Tag: `thainan-grounded-tunel-v1.0.1`.
-- O que mudou: o filtro passa a registrar no log cada resposta 4xx/5xx (método JSON-RPC, nomes dos cabeçalhos sem valores, início da resposta), pra diagnosticar o 400 que o ChatGPT recebeu ao criar o plugin. Sem mudança de comportamento.
+- O que mudou: conserto do setup do plugin no ChatGPT. O filtro passa adiante todo cabeçalho `mcp-*` (o Grounded Docs 3.7.1, no protocolo MCP 2026-07-28 que o tunnel-client negocia, exige `Mcp-Method` e respondia 400 sem ele) e aceita POST vazio (sonda de conectividade). Também registra no log cada resposta 4xx/5xx (método JSON-RPC, nomes dos cabeçalhos sem valores, início da resposta). Lista de ferramentas liberadas sem mudança.
 - Como desfazer: voltar à tag `thainan-grounded-tunel-v1.0.0`.
 
 ### 1.0.0 - 2026-12-28

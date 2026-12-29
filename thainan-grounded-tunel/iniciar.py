@@ -27,9 +27,16 @@ K_RUNTIME = SEC + "/runtime.key"; K_GATE = SEC + "/gate.token"
 LIBERADAS = frozenset(os.environ.get(
     "FERRAMENTAS", "search_docs,read_page,list_pages,list_libraries,find_version,list_jobs,get_job_info").split(","))
 MAX_CORPO = 1 << 20
-# Cabeçalhos do pedido que seguem pro servidor (o resto, inclusive Authorization vindo de fora, fica).
-CAB_IDA = ("content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id")
-CAB_VOLTA = ("content-type", "mcp-session-id", "cache-control")
+# Cabeçalhos do pedido que seguem pro servidor: estes + todo mcp-* (Mcp-Method, Mcp-Session-Id,
+# MCP-Protocol-Version...; o servidor confere Mcp-Method contra o corpo). O resto, inclusive Authorization
+# vindo de fora, fica.
+CAB_IDA = ("content-type", "accept", "last-event-id")
+CAB_VOLTA = ("cache-control",)
+
+
+def _passa(nome, fixos):
+    n = nome.lower()
+    return n in fixos or (n.startswith("mcp-") and n != "mcp-authorization")
 
 
 class _SemRedirect(urllib.request.HTTPRedirectHandler):
@@ -173,14 +180,12 @@ class Filtro(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = 0
-            if n <= 0 or n > MAX_CORPO:
+            if n < 0 or n > MAX_CORPO:
                 self.close_connection = True
                 return self._resp(413 if n > MAX_CORPO else 400)
-            bruto = self.rfile.read(n)
-        if not bruto:
-            return self._resp(400, json.dumps(erro_rpc(None, "corpo vazio", -32600)).encode())
+            bruto = self.rfile.read(n) if n else b""
         try:
-            pedido = json.loads(bruto)
+            pedido = json.loads(bruto) if bruto else {}
         except ValueError:
             self._metodo = "json-inválido:" + bruto[:80].decode("utf-8", "replace")
             return self._resp(400, json.dumps(erro_rpc(None, "JSON inválido", -32700)).encode())
@@ -194,7 +199,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
             if nome not in LIBERADAS:
                 log(f"tools/call recusado: {str(nome)[:60]}")
                 return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"ferramenta não liberada neste túnel: {nome}")).encode())
-        cab = {k: self.headers[k] for k in CAB_IDA if self.headers.get(k)}
+        cab = {k: v for k, v in self.headers.items() if _passa(k, CAB_IDA)}
         cab["Authorization"] = bearer()
         cab["User-Agent"] = "thainan-grounded-tunel/1"
         if UP_HOST:
@@ -203,7 +208,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         try:
             with _ABRIR(req, timeout=170) as r:
                 st, tipo, corpo = r.status, r.headers.get("Content-Type", ""), r.read()
-                volta = {k: r.headers[k] for k in CAB_VOLTA if r.headers.get(k) and k != "content-type"}
+                volta = {k: v for k, v in r.headers.items() if _passa(k, CAB_VOLTA)}
         except urllib.error.HTTPError as e:
             st, tipo, corpo, volta = e.code, e.headers.get("Content-Type", ""), e.read(), {}
             if st == 401:
