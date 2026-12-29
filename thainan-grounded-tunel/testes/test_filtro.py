@@ -33,6 +33,8 @@ class Upstream(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         bruto = self.rfile.read(int(self.headers["Content-Length"]))
+        if "X-Teste" in self.headers:
+            self.server.trailers_vistos.append("X-Teste")
         self.server.vistos.append(bruto)
         pedido = json.loads(bruto)
         status, tipo, corpo = 202, "application/json", b""
@@ -65,6 +67,7 @@ class BaseFiltro(unittest.TestCase):
     def setUpClass(cls):
         upstream = cls.subir(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
         cls.vistos = upstream.vistos = []
+        cls.trailers_vistos = upstream.trailers_vistos = []
         dados = tempfile.TemporaryDirectory()
         cls.addClassCleanup(dados.cleanup)
         segredos = Path(dados.name, "secrets")
@@ -83,6 +86,7 @@ class BaseFiltro(unittest.TestCase):
 
     def setUp(self):
         self.vistos.clear()
+        self.trailers_vistos.clear()
 
     def conectar(self):
         return socket.create_connection(("127.0.0.1", self.filtro.server_port), timeout=3)
@@ -226,18 +230,20 @@ class TestFiltro(BaseFiltro):
 
 
 class TestFramingChunked(BaseFiltro):
-    """Framing chunked: remova os expectedFailure ao corrigir o parser."""
+    """Valida o framing HTTP antes de qualquer encaminhamento."""
 
     pedido = rpc("ping", id=1)
     corpo = json.dumps(pedido).encode()
     chunk = b"%x\r\n%s\r\n" % (len(corpo), corpo)
+    te_chunked = b"Transfer-Encoding: chunked\r\n"
 
-    def enviar_chunked(self, dados, cabecalhos=b"Transfer-Encoding: chunked\r\n"):
-        return self.enviar(dados, cabecalhos)
+    def enviar_chunked(self, dados):
+        return self.enviar(dados, self.te_chunked)
 
-    def assertRecusado(self, dados, *cabecalhos):
-        status, _, _ = self.enviar_chunked(dados, *cabecalhos)
-        self.assertEqual((status, self.vistos), (400, []))
+    def assertRecusado(self, dados, cabecalhos=te_chunked, esperado=400):
+        status, cabecalhos_resposta, _ = self.enviar(dados, cabecalhos)
+        self.assertEqual((status, self.vistos), (esperado, []))
+        self.assertEqual(cabecalhos_resposta["Connection"], "close")
 
     def test_tamanho_negativo(self):
         self.assertRecusado(b"-1\r\n{}\r\n0\r\n\r\n")
@@ -245,46 +251,109 @@ class TestFramingChunked(BaseFiltro):
     def test_hex_invalido(self):
         self.assertRecusado(b"zz\r\n" + self.chunk + b"0\r\n\r\n")
 
-    @unittest.expectedFailure
     def test_linha_de_tamanho_so_com_lf(self):
         self.assertRecusado(b"%x\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo))
 
-    @unittest.expectedFailure
     def test_linha_de_tamanho_sem_fim(self):
         self.assertRecusado(self.chunk + b"0")
 
-    @unittest.expectedFailure
+    def test_linha_de_tamanho_com_mais_de_1024_bytes(self):
+        self.assertRecusado(self.chunk + b"0;" + b"a" * 1021 + b"\r\n\r\n")
+
     def test_tamanho_vazio(self):
         self.assertRecusado(self.chunk + b"\r\n\r\n")
 
-    @unittest.expectedFailure
     def test_menos_bytes_que_o_tamanho_e_eof(self):
         self.assertRecusado(b"%x\r\n%s" % (len(self.corpo) + 1, self.corpo))
 
-    @unittest.expectedFailure
     def test_sem_crlf_apos_dados(self):
-        self.assertRecusado(self.chunk[:-2] + b"0\r\n\r\n")
+        for separador in (b"", b"XX"):
+            with self.subTest(separador=separador):
+                self.assertRecusado(self.chunk[:-2] + separador + b"0\r\n\r\n")
 
-    @unittest.expectedFailure
     def test_eof_sem_chunk_final(self):
         self.assertRecusado(self.chunk)
 
-    @unittest.expectedFailure
-    def test_trailer_com_mais_de_8_kib(self):
-        self.assertRecusado(self.chunk + b"0\r\nX-Teste: " + b"a" * 8192 + b"\r\n\r\n")
+    def test_hex_com_mais_de_oito_digitos(self):
+        self.assertRecusado(b"f" * 20 + b"\r\n")
 
-    @unittest.expectedFailure
+    def test_hex_acima_do_limite_do_corpo(self):
+        self.assertRecusado(b"200000\r\n", esperado=413)
+
+    def test_trailer_com_mais_de_8_kib(self):
+        linha = b"X-Teste: " + b"a" * 4096 + b"\r\n"
+        self.assertRecusado(self.chunk + b"0\r\n" + linha * 2 + b"\r\n")
+
     def test_trailer_com_mais_de_32_linhas(self):
         self.assertRecusado(self.chunk + b"0\r\n" + b"X-Teste: x\r\n" * 33 + b"\r\n")
 
-    @unittest.expectedFailure
-    def test_transfer_encoding_nao_suportado(self):
-        self.assertRecusado(self.chunk + b"0\r\n\r\n", b"Transfer-Encoding: gzip, chunked\r\n")
+    def test_trailer_sem_terminacao(self):
+        for fim in (b"X-Teste: 1\n\r\n", b"X-Teste: 1\r\n", b""):
+            with self.subTest(fim=fim):
+                self.assertRecusado(self.chunk + b"0\r\n" + fim)
 
-    @unittest.expectedFailure
+    def test_transfer_encoding_nao_suportado(self):
+        for cabecalhos in (b"Transfer-Encoding: gzip, chunked\r\n",
+                           b"Transfer-Encoding: chunked, chunked\r\n",
+                           b"Transfer-Encoding: identity\r\n",
+                           b"Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n",
+                           b"Transfer-Encoding:\r\n"):
+            with self.subTest(cabecalhos=cabecalhos):
+                self.assertRecusado(self.chunk + b"0\r\n\r\n", cabecalhos)
+
     def test_transfer_encoding_e_content_length_juntos(self):
         dados = self.chunk + b"0\r\n\r\n"
-        self.assertRecusado(dados, b"Transfer-Encoding: chunked\r\nContent-Length: %d\r\n" % len(dados))
+        self.assertRecusado(dados, self.te_chunked + b"Content-Length: %d\r\n" % len(dados))
+
+    def test_content_length_duplicado(self):
+        for valor in (b"5\r\nContent-Length: 5", b"5, 5"):
+            with self.subTest(valor=valor):
+                self.assertRecusado(b"12345", b"Content-Length: " + valor + b"\r\n")
+
+    def test_content_length_invalido(self):
+        for valor in (b"+5", b"5_0", b"abc", b"-1", b"", b"00000000005"):
+            with self.subTest(valor=valor):
+                self.assertRecusado(b"12345", b"Content-Length: " + valor + b"\r\n")
+
+    def test_content_length_acima_do_limite(self):
+        self.assertRecusado(b"", b"Content-Length: 1048577\r\n", esperado=413)
+
+    def test_content_length_com_espaco_nas_pontas(self):
+        status, _, _ = self.enviar(self.corpo, b"Content-Length: \t%d\t \r\n" % len(self.corpo))
+        self.assertEqual((status, self.vistos), (200, [self.corpo]))
+
+    def test_chunked_invalido_sem_corpo_no_log(self):
+        corpo = json.dumps(rpc("ping", id=1, params={"dado": MARCADOR})).encode()
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            self.assertRecusado(b"%x\r\n%sXX0\r\n\r\n" % (len(corpo), corpo))
+        self.assertNotIn(MARCADOR, log.getvalue())
+        self.assertIn("POST /mcp -> 400", log.getvalue())
+
+    def test_conexao_fechada_apos_erro_de_framing(self):
+        with self.conectar() as conexao:
+            conexao.sendall(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n"
+                            + self.te_chunked + b"\r\nzz\r\n")
+            status, cabecalhos, _ = self.ler_resposta(conexao)
+            self.assertEqual((status, self.vistos), (400, []))
+            self.assertEqual(cabecalhos["Connection"], "close")
+            self.assertEqual(conexao.recv(1), b"")
+
+    def test_hex_maiusculo(self):
+        corpo = self.corpo.ljust(0x4A, b" ")
+        dados = b"%X\r\n%s\r\n0\r\n\r\n" % (len(corpo), corpo)
+        status, _, _ = self.enviar(dados, b"Transfer-Encoding: \tChunked \t\r\n")
+        self.assertEqual((status, self.vistos), (200, [corpo]))
+
+    def test_extensao_de_chunk(self):
+        dados = b"%x;ext=1\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
+        status, _, _ = self.enviar_chunked(dados)
+        self.assertEqual((status, self.vistos), (200, [self.corpo]))
+
+    def test_trailer_valido_descartado(self):
+        status, _, _ = self.enviar_chunked(self.chunk + b"0\r\nX-Teste: 1\r\n\r\n")
+        self.assertEqual((status, self.vistos), (200, [self.corpo]))
+        self.assertEqual(self.trailers_vistos, [])
 
     def test_dois_chunks_validos(self):
         partes = self.corpo[:10], self.corpo[10:]
