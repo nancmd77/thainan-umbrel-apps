@@ -1,25 +1,39 @@
 name: Testes thainan-journal-volatil
 
-# Roda o script do app num mount namespace próprio (tmpfs em /etc/systemd e /run) com systemctl/journalctl falsos.
 on:
   pull_request:
     paths:
       - thainan-journal-volatil/**
       - scripts/test-journal-volatil.sh
+      - scripts/e2e-journal-volatil.sh
       - .github/workflows/thainan-journal-volatil-testes.yml
 
 permissions:
   contents: read
 
 jobs:
-  testes:
+  mocks:
+    # script do compose sem nsenter, num namespace com tmpfs e journald falso: falhas, timeout, SIGTERM e hook
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: shellcheck do hook
-        run: shellcheck thainan-journal-volatil/hooks/post-uninstall scripts/test-journal-volatil.sh
-      - name: Cenários do script (sem host real)
+      - name: shellcheck
+        run: shellcheck thainan-journal-volatil/hooks/post-uninstall scripts/test-journal-volatil.sh scripts/e2e-journal-volatil.sh
+      - name: Cenários com journald falso
         run: sudo bash scripts/test-journal-volatil.sh
+
+  e2e-vm:
+    # VM descartável do GitHub (systemd + docker reais): o compose do app como está, nunca o Nonve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Versões
+        run: systemctl --version | head -1; docker compose version; ls -d /var/log/journal
+      - name: e2e (journald real)
+        run: sudo bash scripts/e2e-journal-volatil.sh

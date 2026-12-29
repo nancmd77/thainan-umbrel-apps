@@ -2,47 +2,87 @@ version: "3.7"
 services:
   journal:
     image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
-    restart: on-failure
-    privileged: true # nsenter no PID 1 do host para gravar o drop-in e reiniciar o systemd-journald
+    restart: "on-failure:3" # drop-in alheio ou erro: tenta 3 vezes e para (sem laço infinito)
+    privileged: true # nsenter -m no PID 1 do host para gravar o drop-in e reiniciar o systemd-journald
     pid: host
-    network_mode: none
-    stop_grace_period: 90s # dá tempo do trap remover o drop-in, reiniciar o journald e rodar o flush
+    network_mode: none # o nsenter entra só no mount namespace; a rede continua a do container
+    stop_grace_period: 120s # parada no pior caso: 80 s (timeouts somados no script)
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -u
         D=/etc/systemd/journald.conf.d
-        F=$$D/volatile.conf
-        MARCA="# Gerado pelo app thainan-journal-volatil do Umbrel. Some quando o app para ou é desinstalado."
+        F=$$D/90-hark-journal-volatil.conf
+        P=/run/hark-journal-volatil.pendente
+        MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
         CONTEUDO="$$MARCA
         [Journal]
         Storage=volatile
         RuntimeMaxUse=64M"
-        H() { timeout 60 nsenter -t 1 -m -u -i -n -p -- "$$@"; }
+        # Orçamento de tempo (stop_grace_period 120 s): parada no pior caso = 5+5+5+25+25+10+5 = 80 s.
+        TC=5
+        TL=25
+        # Só o mount namespace do host (o container já está no PID do host por pid: host); sem -n, -u, -i, -p:
+        # a rede continua a do container (network_mode: none).
+        H() { t=$$1; shift; timeout "$$t" nsenter -t 1 -m -- "$$@"; }
         log() { echo "$$(date -u '+%F %T UTC') $$*"; }
-        volatil_ativo() { H sh -c 'ls /run/log/journal/*/system.journal' >/dev/null 2>&1; }
-        parar() {
-          trap - TERM INT
-          log "parando: removendo $$F"
-          if [ "$$(H cat "$$F" 2>/dev/null | head -n 1)" = "$$MARCA" ]; then H rm -f "$$F"; fi
-          H rmdir "$$D" 2>/dev/null || true
-          if H systemctl restart systemd-journald; then log "journald reiniciado (padrão: persistente em /var/log/journal)"; else log "ERRO: systemctl restart systemd-journald falhou"; fi
-          if H journalctl --flush; then log "journalctl --flush: log da RAM copiado para /var/log/journal"; else log "aviso: journalctl --flush falhou"; fi
-          exit 0
+        existe() { H "$$TC" sh -c '[ -e "$$1" ] || [ -L "$$1" ]' _ "$$F"; }
+        nosso() { H "$$TC" sh -c '[ -f "$$1" ] && [ ! -L "$$1" ] && [ "$$(stat -c %u "$$1")" = 0 ] && [ "$$(head -n 1 "$$1")" = "$$2" ]' _ "$$F" "$$MARCA"; }
+        estado() {
+          H 10 sh -c 'p=$$(systemctl show -p MainPID --value systemd-journald) && [ "$${p:-0}" -gt 0 ] || { echo desconhecido; exit 0; }
+            fds=$$(for f in /proc/"$$p"/fd/*; do readlink "$$f"; done 2>/dev/null)
+            if printf "%s\n" "$$fds" | grep -q "^/run/log/journal/.*/system\.journal$$"; then echo volatil
+            elif printf "%s\n" "$$fds" | grep -q "^/var/log/journal/.*/system\.journal$$"; then echo persistente
+            else echo desconhecido; fi' || echo desconhecido
         }
+        limpar() {
+          ok=0
+          if existe; then
+            if nosso; then H "$$TC" rm -f "$$F" || { log "ERRO: rm de $$F falhou"; ok=1; }
+            else log "aviso: $$F não é do app (alheio ou symlink); não apago"; fi
+          fi
+          H "$$TC" rmdir "$$D" 2>/dev/null || true
+          H "$$TL" systemctl restart systemd-journald || { log "ERRO: systemctl restart systemd-journald falhou"; ok=1; }
+          H "$$TL" journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
+          e=$$(estado)
+          if [ "$$e" != persistente ] && ! existe; then log "ERRO: journald ficou '$$e' (esperado persistente)"; ok=1; fi
+          if [ "$$ok" = 0 ]; then
+            H "$$TC" rm -f "$$P" || true
+            log "parada ok: journald $$e; /var/log/journal intacto"
+          else
+            printf '%s %s\n' "$$(date -u '+%F %T UTC')" "limpeza do journald incompleta" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P" || true
+            log "ERRO: recuperação pendente registrada em $$P (o hook post-uninstall e a próxima partida repetem)"
+          fi
+          return "$$ok"
+        }
+        parar() { trap - TERM INT; log "parando"; limpar; exit $$?; }
         trap parar TERM INT
+
+        # isolamento: o que roda no host pelo nsenter tem de ver só a rede do container (só lo)
+        if [ "$$(H "$$TC" cat /proc/self/net/dev | tail -n +3 | grep -vc '^ *lo:')" != 0 ]; then
+          log "ERRO: o nsenter enxerga outra interface além de lo; nada alterado"; exit 1
+        fi
+        log "isolamento: nsenter só enxerga lo"
+        if H "$$TC" test -e "$$P"; then log "aviso: recuperação pendente da última parada ($$P); a partida regrava e a próxima parada repete"; fi
+
         mudou=0
-        if [ "$$(H cat "$$F" 2>/dev/null || true)" != "$$CONTEUDO" ]; then
-          printf '%s\n' "$$CONTEUDO" | H sh -c 'umask 022 && mkdir -p /etc/systemd/journald.conf.d && cat > /etc/systemd/journald.conf.d/.volatile.tmp && mv -f /etc/systemd/journald.conf.d/.volatile.tmp /etc/systemd/journald.conf.d/volatile.conf' \
-            || { log "ERRO: não consegui gravar $$F"; exit 1; }
-          log "drop-in gravado: $$F"
-          mudou=1
+        if existe; then
+          if ! nosso; then log "ERRO: $$F já existe e não é do app (arquivo alheio, de outro dono ou symlink); nada alterado"; exit 1; fi
+          if [ "$$(H "$$TC" cat "$$F")" != "$$CONTEUDO" ]; then
+            printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && mv -f "$$t" "$$1"' _ "$$F" \
+              || { log "ERRO: não consegui regravar $$F"; exit 1; }
+            mudou=1
+          fi
         else
-          log "drop-in já igual: $$F"
+          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && mkdir -p "$$(dirname "$$1")" && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && ln "$$t" "$$1"; r=$$?; rm -f "$$t"; exit $$r' _ "$$F" \
+            || { log "ERRO: não consegui criar $$F (apareceu outro arquivo?); nada alterado"; exit 1; }
+          mudou=1
         fi
-        if [ "$$mudou" = 1 ] || ! volatil_ativo; then
-          H systemctl restart systemd-journald || { log "ERRO: systemctl restart systemd-journald falhou"; exit 1; }
-          log "journald reiniciado"
+        [ "$$mudou" = 1 ] && log "drop-in gravado: $$F" || log "drop-in já igual: $$F"
+        if [ "$$mudou" = 1 ] || [ "$$(estado)" != volatil ]; then
+          H "$$TL" systemctl restart systemd-journald || { log "ERRO: restart do journald falhou; desfazendo"; limpar; exit 1; }
         fi
-        if volatil_ativo; then log "journal volátil ativo em /run/log/journal (máx. 64M); /var/log/journal não é apagado"; else log "AVISO: /run/log/journal/*/system.journal não apareceu"; fi
+        e=$$(estado)
+        if [ "$$e" != volatil ]; then log "ERRO: journald '$$e' depois do restart (esperado volatil); desfazendo"; limpar; exit 1; fi
+        log "journal volátil ativo em /run/log/journal (máx. 64M); /var/log/journal não é apagado"
         while :; do sleep 3600 & wait $$!; done

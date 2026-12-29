@@ -6,8 +6,8 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ### 0.1.0 - (data da tag, no merge)
 
-- O que mudou: app novo. Ao iniciar grava no host `/etc/systemd/journald.conf.d/volatile.conf` (`Storage=volatile`, `RuntimeMaxUse=64M`) só se o conteúdo for diferente e reinicia o `systemd-journald` (nsenter no PID 1; container alpine fixado por digest, privileged + pid: host, `network_mode: none`, sem porta). Ao parar/desinstalar (SIGTERM) remove o drop-in (só se tiver a linha de marca do app), reinicia o journald e roda `journalctl --flush`; `hooks/post-uninstall` faz o mesmo se a parada foi forçada. O journal persistente antigo em `/var/log/journal` não é apagado.
-- Como desfazer: parar ou desinstalar o app (volta ao persistente). Último caso, como root no host: `rm -f /etc/systemd/journald.conf.d/volatile.conf && systemctl restart systemd-journald && journalctl --flush`.
+- O que mudou: app novo. Ao iniciar grava no host `/etc/systemd/journald.conf.d/90-hark-journal-volatil.conf` (linha de marca + `Storage=volatile`, `RuntimeMaxUse=64M`) só se o conteúdo for diferente e reinicia o `systemd-journald` (container alpine fixado por digest, privileged + pid: host, `network_mode: none`, `nsenter -t 1 -m` só no mount namespace, sem porta). Recusa sem alterar nada se o caminho já tiver arquivo ou symlink que não seja do app (root, arquivo comum, marca). Ao parar/desinstalar (SIGTERM) remove só o drop-in do app, reinicia o journald, roda `journalctl --flush`, confere pelo journald em execução que voltou ao persistente e sai com erro se não voltou, registrando `/run/hark-journal-volatil.pendente`; `hooks/post-uninstall` repete a recuperação mesmo sem o drop-in. O journal persistente antigo em `/var/log/journal` não é apagado. Testes: cenários com journald falso e e2e numa VM descartável do GitHub Actions.
+- Como desfazer: parar ou desinstalar o app (volta ao persistente). Último caso, como root no host: `rm -f /etc/systemd/journald.conf.d/90-hark-journal-volatil.conf && systemctl restart systemd-journald && journalctl --flush`.
 
 ## thainan-nod
 
