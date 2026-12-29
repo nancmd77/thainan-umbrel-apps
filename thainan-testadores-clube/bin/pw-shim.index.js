@@ -12,6 +12,7 @@ const test = real.test.extend({
     const nav = (f) => { try { if (f === page.mainFrame()) ultima = f.url(); } catch (_) { /* página fechada */ } };
     page.on("framenavigated", nav);
     await use(page);
+    // No Playwright 1.63, o worker encerra as fixtures de teste antes de enviar status e annotations em testEnd.
     if (testInfo.status !== testInfo.expectedStatus) {
       let url = ultima;
       try { if (!page.isClosed()) url = page.url(); } catch (_) { /* mantém a última navegação */ }
