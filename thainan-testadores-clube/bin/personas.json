@@ -1,0 +1,26 @@
+[
+ {
+  "id": "visitante",
+  "profile": "Bruno, 19 anos, assiste às lives de GTA no PC pelo TikTok e entrou pelo link da bio, no celular, sem conta. Desconfiado, não lê texto longo, toca no primeiro botão que parece útil.",
+  "goal": "Entender em poucos minutos o que o clube tem, ver o setup do streamer e quanto custa, abrir um conteúdo exclusivo pra ver o que acontece e começar a criar a conta com um e-mail inventado.",
+  "locale": "pt-BR",
+  "device": "Clube Celular 390",
+  "theme": "dark"
+ },
+ {
+  "id": "membro",
+  "profile": "Lia, 24 anos, editora iniciante com conta grátis, usa o notebook com monitor grande. Lê com atenção e compara antes de assinar qualquer coisa.",
+  "goal": "Entrar com a conta de teste, achar os tutoriais e as aulas, abrir um conteúdo grátis e um exclusivo, ver as vagas de edição, o radar e os downloads, e participar da comunidade com um post ou comentário curto.",
+  "locale": "pt-BR",
+  "device": "Clube Desktop 1440",
+  "theme": "dark"
+ },
+ {
+  "id": "admin",
+  "profile": "Thainan, dono do clube, administra pelo celular entre uma live e outra. Quer resolver rápido, com o polegar.",
+  "goal": "Entrar com a conta de admin de teste, abrir o painel do admin, ver os membros, conferir as vagas e o conteúdo, e publicar um aviso curto, tudo no celular.",
+  "locale": "pt-BR",
+  "device": "Clube Celular 390",
+  "theme": "dark"
+ }
+]

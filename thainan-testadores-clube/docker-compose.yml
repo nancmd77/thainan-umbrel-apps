@@ -1,0 +1,218 @@
+version: "3.7"
+
+# Testadores do clube: web-agent-testers (wat) dirigido pelo Pi contra uma cópia LOCAL e descartável do clube
+# (banco com dados fictícios, contas de teste por e-mail). Nunca toca a produção (thainan-clube-teste) nem o GitHub.
+#
+# Redes:
+#   tnet (internal: true, sem saída pra internet): clube local (db, auth, rest, backend, gw, mail) + testers + llm.
+#   default (umbrel_main_network): só prep (baixa dependências e monta o clube), llm (fala com o CLIProxy) e a página.
+# Segredos: a chave do CLIProxy fica só no llm (data/segredos/cliproxy-key, 600) e o llm injeta o Authorization;
+#   o contêiner dos testadores não tem chave nenhuma. Senhas do banco/JWT do clube local são geradas no prep
+#   (data/run/env, nunca montado nos testadores). As senhas das contas fictícias ficam em data/run/contas.env.
+# Scripts: pasta bin/ do app (montada só leitura). Teto na rodada: testers 2,25 CPU/2,75 GB + clube 2 CPU/1,5 GB
+#   (soma 4,25 CPU, ~4,3 GB); prep 1,5 CPU/1,75 GB só quando monta um head novo (testadores parados nessa hora).
+#   Soma de todos os mem_limit: ~6,1 GB.
+# Pausa: arquivo data/testers/PAUSA (ou load do Nonve acima de 12) segura a próxima rodada.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-testadores-clube_pagina_1
+      APP_PORT: 8080
+
+  init:
+    image: alpine:3.23
+    restart: "no"
+    mem_limit: 64m
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/incoming /data/run/env /data/run/pub /data/run/build /data/opt /data/cache /data/segredos /data/www \
+                 /data/testers/jobs/feitos /data/testers/out /data/testers/fixtures
+        chown 1000:1000 /data/incoming /data/run /data/run/pub /data/run/build /data/opt /data/cache /data/www /data/segredos
+        chown -R 1000:1000 /data/testers
+        chown 1000:1000 /data/run/env && chmod 755 /data/run/env
+        chmod 700 /data/segredos
+        echo "init: ok"
+
+  pagina:
+    image: busybox:1.37
+    restart: unless-stopped
+    mem_limit: 32m
+    cpus: 0.05
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/www:ro
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+
+  # Monta o clube do head pedido (data/incoming/src-<sha>.tgz) e instala as ferramentas (Node 24, Pi 1.11.0, wat).
+  prep:
+    image: node:22-bookworm
+    restart: unless-stopped
+    init: true
+    cpus: 1.5
+    mem_limit: 1792m
+    memswap_limit: 1792m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    environment:
+      TZ: America/Sao_Paulo
+      npm_config_cache: /data/cache/npm
+      NODE_OPTIONS: --max-old-space-size=1280
+    entrypoint: ["/bin/bash", "-c", "while :; do if [ -f /app-bin/prep.sh ]; then bash /app-bin/prep.sh; else echo 'prep: sem bin/prep.sh'; fi; sleep 20; done"]
+
+  db:
+    image: supabase/postgres:15.8.1.060
+    restart: unless-stopped
+    stop_grace_period: 20s
+    cpus: 0.5
+    mem_limit: 640m
+    shm_size: 128m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/run:/run-data
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/bash", "-c", "while :; do if [ -f /app-bin/db.sh ]; then bash /app-bin/db.sh; else echo 'db: sem bin/db.sh'; fi; sleep 10; done"]
+
+  # Uma passada por geração: migrações depois do schema.sql, contas fictícias pelo GoTrue e dados pt-BR.
+  seed:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    cpus: 0.25
+    mem_limit: 128m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/run:/run-data
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/seed.sh ]; then sh /app-bin/seed.sh; fi; sleep 10; done"]
+
+  auth:
+    image: supabase/gotrue:v2.172.1
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 128m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/run:/run-data:ro
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/auth.sh ]; then sh /app-bin/auth.sh; fi; sleep 5; done"]
+
+  rest:
+    image: postgrest/postgrest:v12.2.11
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 128m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/run/env:/run-env:ro
+    command: ["/bin/postgrest", "/run-env/postgrest.conf"]
+
+  backend:
+    image: node:22-alpine
+    restart: unless-stopped
+    user: "1000:1000"
+    cpus: 0.4
+    mem_limit: 384m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/run:/run-data:ro
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/backend.sh ]; then sh /app-bin/backend.sh; fi; sleep 5; done"]
+
+  mail:
+    image: axllent/mailpit:v1.35.1
+    restart: unless-stopped
+    cpus: 0.05
+    mem_limit: 64m
+    networks: [tnet]
+    environment:
+      MP_MAX_MESSAGES: "500"
+
+  # Porta única do clube local (como o kong + nginx da produção): /auth/v1, /rest/v1, /api e o front.
+  gw:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 48m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks:
+      tnet:
+        aliases: [clube]
+    volumes:
+      - ${APP_DATA_DIR}/data/run:/run-data:ro
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/gw.sh ]; then sh /app-bin/gw.sh; fi; sleep 5; done"]
+
+  # Proxy do modelo: único caminho dos testadores pra fora. Injeta a chave e um User-Agent próprio.
+  llm:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    cpus: 0.2
+    mem_limit: 48m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks:
+      default: {}
+      tnet:
+        aliases: [llm]
+    volumes:
+      - ${APP_DATA_DIR}/data/segredos:/segredos:ro
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/llm.sh ]; then sh /app-bin/llm.sh; fi; sleep 10; done"]
+
+  # Testadores: wat + Chromium + Pi. Sem segredo, sem internet (só tnet), sem docker.sock.
+  testers:
+    image: mcr.microsoft.com/playwright/python:v1.63.0-noble
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    cpus: 2.25
+    mem_limit: 2816m
+    memswap_limit: 2816m
+    pids_limit: 2048
+    shm_size: 1g
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    networks: [tnet]
+    volumes:
+      - ${APP_DATA_DIR}/data/testers:/testers
+      - ${APP_DATA_DIR}/data/opt:/opt/t:ro
+      - ${APP_DATA_DIR}/data/run/pub:/run-pub:ro
+      - ${APP_DATA_DIR}/bin:/app-bin:ro
+    environment:
+      TZ: America/Sao_Paulo
+      HOME: /tmp/home
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    entrypoint: ["/bin/bash", "-c", "mkdir -p /tmp/home; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
+
+networks:
+  tnet:
+    internal: true
