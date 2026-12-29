@@ -10,6 +10,14 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 - O que mudou: token de setup só em `data/segredos/setup-token` (0600), sem exposição no log. O `state` do callback é de uso único, tem validade padrão de 600 s (ajustável de 60 a 3600 s via `SETUP_STATE_TTL`) e fica limitado a 20 pendências.
 - Como desfazer: voltar à versão `0.51.0` (update_app) volta a expor o token de setup no log.
 
+## thainan-gemini-proxy
+
+### 2026.11.26-r1 - 2026-12-29
+
+- Tag: `thainan-gemini-proxy-v2026.11.26-r1` (será criada no merge).
+- O que mudou: `config.json` só é gravado se faltar ou na troca de versão. A mescla preserva edições e chaves extras, atualiza padrões não editados e inclui chaves novas; sem registro dos padrões antigos, só completa o que falta. Ao gravar, inclui a `api_key` do pacote sem remover as outras.
+- Como desfazer: voltar à versão `2026.11.26` (update_app) volta a sobrescrever `config.json` a cada partida.
+
 ## thainan-precos-setup
 
 ### 0.1.1 - 2026-12-28
