@@ -4,6 +4,11 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-nod
 
+### Robô do workflow (sem versão nova do app) - correção pós-#97
+
+- O que mudou: `.github/workflows/thainan-nod.yml` com `permissions: contents: read` no topo; checkouts sem credencial persistida; o build das 4 imagens saiu do job próprio (que tinha `packages: write`) e foi para o `publish`, único job com escrita (`contents: write` + `packages: write`); o `publish` confere que a `main` ainda está no SHA lido pelo `detect` antes do build e de novo logo antes do push, sem rebase, e empurra main + tag com `--force-with-lease=refs/heads/main:<sha>` e `--atomic`. A trava passa a fixar também `deployment/self-host/docker-proxy.mjs` (entra na imagem `runtime`, que recebe o socket Docker do host).
+- Como desfazer: reverter o merge desta PR na main.
+
 ### 0.11.4 - publicada pelo robô (tag `thainan-nod-v0.11.4`)
 
 - O que mudou: o app passa a seguir as releases estáveis do Nod (`nod-vX.Y.Z` de n8n-io/nod) sozinho. O workflow `.github/workflows/thainan-nod.yml` roda todo dia 05:07 (SP), builda server, browser, workspace e runtime no commit da release, gera `thainan-nod/docker-compose.yml` a partir de `thainan-nod/image/docker-compose.template.yml` com digests fixos, sobe `version` e cria a tag anotada `thainan-nod-v<versão>` num push atômico. Sem release nova não faz nada. Trava: se `deployment/self-host/compose.yaml` ou `.env.example` do upstream mudarem (`thainan-nod/image/upstream-pins.sha256`), não publica e abre issue `nod-robo`. O `docker-proxy.mjs` vai dentro da imagem `runtime-<commit>` (sempre igual ao do server) em vez de montado de `APP_DATA_DIR`; healthchecks do compose upstream (postgres, browser, workspace-network, server) entram no modelo. `NOD_PUBLIC_URL` segue `https://nod.thainancaldeira.com.br` e a porta 4310 segue publicada.

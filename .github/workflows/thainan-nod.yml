@@ -5,14 +5,16 @@ name: thainan-nod (robô diário de release do Nod)
 # no Nonve é a tarefa diária do Hark "Nod: aplicar atualização no Umbrel".
 # Ordem (nada vai para main antes de tudo passar):
 #   1. detect: release nova? (sem release nova o run termina aqui, sem build e sem commit);
-#   2. trava: deployment/self-host/compose.yaml e .env.example do upstream iguais a thainan-nod/image/upstream-pins.sha256
+#   2. trava: deployment/self-host/compose.yaml, .env.example e docker-proxy.mjs (vai na imagem runtime, que recebe o
+#      socket Docker do host) do upstream iguais a thainan-nod/image/upstream-pins.sha256
 #      (se mudaram, o modelo do compose precisa de revisão humana: abre issue e não publica);
-#   3. build: server, browser, workspace (Dockerfiles do upstream) e runtime (node do compose upstream + docker-proxy.mjs),
-#      tags <nome>-<commit curto> e <nome>-<versão>;
-#   4. publish: compose gerado do modelo com digests, compose-check, commit, rebase, gitleaks, tag anotada
-#      thainan-nod-v<versão> e push atômico de main + tag.
+#   3. publish (único job com escrita): confere que a main ainda está no SHA que o detect leu (senão aborta),
+#      builda server, browser, workspace (Dockerfiles do upstream) e runtime (node do compose upstream +
+#      docker-proxy.mjs) com tags <nome>-<commit curto> e <nome>-<versão>, gera o compose do modelo com digests,
+#      compose-check, commit, gitleaks, reconfere o SHA da main e faz push atômico de main + tag anotada
+#      thainan-nod-v<versão> (push sem rebase: se a main andou, o push é recusado e nada é publicado).
 # Falha: issue com label nod-robo (dedup por título); run seguinte que passa fecha as abertas.
-# O commit usa GITHUB_TOKEN, que não dispara outros workflows (sem laço).
+# O commit usa GITHUB_TOKEN, que não dispara outros workflows (sem laço). Topo: contents: read; checkouts sem credencial.
 # Disparo manual: force=true refaz a release atual como <versão>-rN (ex.: mudou o modelo do compose); tag escolhe release.
 
 on:
@@ -29,7 +31,8 @@ on:
         type: string
         default: ""
 
-permissions: {} # cada job pede só o que usa
+permissions:
+  contents: read # padrão de todo job; escrita só no publish (contents/packages) e issues no aviso
 
 concurrency:
   group: thainan-nod
@@ -53,6 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          persist-credentials: false
       - id: detect
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -80,35 +84,46 @@ jobs:
           path: ${{ runner.temp }}/pins-issue.md
           if-no-files-found: ignore
 
-  build:
+  publish:
     needs: detect
     if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - name: server
-            file: deployment/self-host/Dockerfile
-          - name: browser
-            file: Dockerfile.browser
-          - name: workspace
-            file: Dockerfile.workspace
-          - name: runtime
-            file: Dockerfile.thainan-runtime
+      contents: write # commit + tag na main
+      packages: write # imagens em ghcr.io/nancmd77/thainan-nod
+    env:
+      STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+      SHORT: ${{ needs.detect.outputs.short }}
+      VERSION: ${{ needs.detect.outputs.version }}
     steps:
+      - name: Main ainda no SHA que o detect e a trava validaram
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$STORE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "store_sha inválido: $STORE_SHA"; exit 1; }
+          atual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [ "$atual" = "$STORE_SHA" ] || { echo "main andou: detect leu $STORE_SHA, agora $atual; nada publicado (o próximo run refaz)."; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.store_sha }}
+          fetch-depth: 1
+          persist-credentials: false # credencial só no passo do push
+      - name: Checkout é o SHA validado
+        run: |
+          [ "$(git rev-parse HEAD)" = "$STORE_SHA" ] || { echo "checkout em $(git rev-parse HEAD), esperado $STORE_SHA"; exit 1; }
       - uses: actions/checkout@v4
         with:
           repository: n8n-io/nod
           ref: ${{ needs.detect.outputs.commit }}
           path: nod
           persist-credentials: false
+      - name: Upstream é o commit da release que a trava validou
+        env:
+          COMMIT: ${{ needs.detect.outputs.commit }}
+        run: |
+          [ "$(git -C nod rev-parse HEAD)" = "$COMMIT" ] || { echo "upstream em $(git -C nod rev-parse HEAD), esperado $COMMIT"; exit 1; }
       - name: Dockerfile do runtime (node do compose upstream + docker-proxy.mjs)
-        if: matrix.name == 'runtime'
         working-directory: nod
         run: |
           img=$(awk '/^  runtime:/{r=1;next} r&&/^    image:/{print $2; exit}' deployment/self-host/compose.yaml)
@@ -121,59 +136,61 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: build
+      - id: server
         uses: docker/build-push-action@v5
         with:
           context: nod
-          file: nod/${{ matrix.file }}
+          file: nod/deployment/self-host/Dockerfile
           platforms: linux/amd64
           push: true
           provenance: false
           tags: |
-            ghcr.io/nancmd77/thainan-nod:${{ matrix.name }}-${{ needs.detect.outputs.short }}
-            ghcr.io/nancmd77/thainan-nod:${{ matrix.name }}-${{ needs.detect.outputs.version }}
-      - name: Guardar digest
-        run: |
-          mkdir -p digests
-          echo "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.name }}"
-          echo "${{ matrix.name }} ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+            ghcr.io/nancmd77/thainan-nod:server-${{ env.SHORT }}
+            ghcr.io/nancmd77/thainan-nod:server-${{ env.VERSION }}
+      - id: browser
+        uses: docker/build-push-action@v5
         with:
-          name: digest-${{ matrix.name }}
-          path: digests/${{ matrix.name }}
-
-  publish:
-    needs: [detect, build]
-    if: needs.detect.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
+          context: nod
+          file: nod/Dockerfile.browser
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/nancmd77/thainan-nod:browser-${{ env.SHORT }}
+            ghcr.io/nancmd77/thainan-nod:browser-${{ env.VERSION }}
+      - id: workspace
+        uses: docker/build-push-action@v5
         with:
-          ref: main
-          fetch-depth: 0
-      - name: Modelo, pins e script iguais aos que a trava validou
-        env:
-          STORE_SHA: ${{ needs.detect.outputs.store_sha }}
-        run: |
-          git diff --quiet "$STORE_SHA" HEAD -- thainan-nod/image/docker-compose.template.yml thainan-nod/image/upstream-pins.sha256 .github/scripts/thainan_nod.py \
-            || { echo "modelo, pins ou o script mudaram na main depois do detect ($STORE_SHA); rode de novo."; exit 1; }
-      - uses: actions/download-artifact@v4
+          context: nod
+          file: nod/Dockerfile.workspace
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/nancmd77/thainan-nod:workspace-${{ env.SHORT }}
+            ghcr.io/nancmd77/thainan-nod:workspace-${{ env.VERSION }}
+      - id: runtime
+        uses: docker/build-push-action@v5
         with:
-          pattern: digest-*
-          path: digests
-          merge-multiple: true
+          context: nod
+          file: nod/Dockerfile.thainan-runtime
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/nancmd77/thainan-nod:runtime-${{ env.SHORT }}
+            ghcr.io/nancmd77/thainan-nod:runtime-${{ env.VERSION }}
       - name: Aplicar versão nova (sem commit)
         env:
           TAG: ${{ needs.detect.outputs.tag }}
           COMMIT: ${{ needs.detect.outputs.commit }}
-          VERSION: ${{ needs.detect.outputs.version }}
           RELEASE_URL: ${{ needs.detect.outputs.release_url }}
+          DIGEST_SERVER: ${{ steps.server.outputs.digest }}
+          DIGEST_BROWSER: ${{ steps.browser.outputs.digest }}
+          DIGEST_WORKSPACE: ${{ steps.workspace.outputs.digest }}
+          DIGEST_RUNTIME: ${{ steps.runtime.outputs.digest }}
         run: |
-          export DIGEST_SERVER=$(cat digests/server) DIGEST_BROWSER=$(cat digests/browser) \
-                 DIGEST_WORKSPACE=$(cat digests/workspace) DIGEST_RUNTIME=$(cat digests/runtime)
+          for n in SERVER BROWSER WORKSPACE RUNTIME; do v="DIGEST_$n"; echo "${n,,} ${!v}" >> "$GITHUB_STEP_SUMMARY"; done
           python3 .github/scripts/thainan_nod.py apply
           git --no-pager diff --stat
       - name: Validar o compose (app_proxy com imagem só para o teste)
@@ -185,29 +202,35 @@ jobs:
           grep -q 'NOD_PUBLIC_URL: https://nod.thainancaldeira.com.br' thainan-nod/docker-compose.yml
           grep -q '"4310:4310"' thainan-nod/docker-compose.yml
           echo "compose OK"
-      - name: Commit, rebase, gitleaks, tag e push atômico
+      - name: Commit, gitleaks, reconferência do SHA da main, tag e push atômico
         env:
-          VERSION: ${{ needs.detect.outputs.version }}
           TAG: ${{ needs.detect.outputs.tag }}
-          STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "appstore-bot"
           git config user.email "appstore-bot@users.noreply.github.com"
           git add -A thainan-nod
           git commit -m "auto-update: thainan-nod -> $VERSION (Nod $TAG)"
-          git pull --rebase origin main
-          git diff --quiet "$STORE_SHA" origin/main -- thainan-nod/image/docker-compose.template.yml thainan-nod/image/upstream-pins.sha256 .github/scripts/thainan_nod.py \
-            || { echo "modelo/pins mudaram na main durante o run; nada publicado."; exit 1; }
+          [ "$(git rev-parse HEAD~1)" = "$STORE_SHA" ] || { echo "commit não é filho de $STORE_SHA"; exit 1; }
           curl -sSfL -o /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
           tar xzf /tmp/gitleaks.tgz -C /tmp gitleaks
           /tmp/gitleaks git --no-banner --redact --log-opts="-1" . || { echo "Segredo detectado no commit; nada publicado."; exit 1; }
+          atual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [ "$atual" = "$STORE_SHA" ] || { echo "main andou durante o run ($STORE_SHA -> $atual); nada publicado."; exit 1; }
           git tag -a "thainan-nod-v$VERSION" -m "thainan-nod $VERSION (Nod $TAG)"
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/thainan-nod-v$VERSION"
+          # sem rebase: o push só é fast-forward se a main continua em STORE_SHA; a lease recusa qualquer outra.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # credencial por variável de ambiente do git (fora do argv e do .git/config), só neste comando
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push --atomic \
+            --force-with-lease="refs/heads/main:$STORE_SHA" \
+            "https://github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/main "refs/tags/thainan-nod-v$VERSION"
           echo "publicado thainan-nod $VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   aviso:
-    needs: [detect, build, publish]
+    needs: [detect, publish]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
