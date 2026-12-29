@@ -14,8 +14,11 @@ Uso:
   python3 monta_foco.py --persona visitante --rotas /setup /mercado/abc
   python3 monta_foco.py --persona visitante --arquivos-de diff.txt --json   # só as telas, pra esteira
 
-Saída: o texto no stdout (ou JSON com --json). Código 0 sempre que montou; 3 quando o diff não toca
-nenhuma tela (a esteira pode pular a rodada); 2 em erro de uso.
+Saída: o texto no stdout (ou JSON com --json). Código 0 sempre que montou; 3 SÓ quando todo arquivo do diff
+é "sem_usuario" em rotas.json (docs, .github, testes, bio): a esteira pode pular. Servidor, banco, robôs,
+config e src sem tela NÃO pulam: viram volta curta + telas que consomem (backend) ou "indeterminado"
+(volta curta nas 3 personas). No --json, "compartilhado" é true também nesses casos (cobertura parcial).
+2 em erro de uso.
 """
 import argparse
 import json
@@ -63,24 +66,58 @@ def rota_para_tela(rota, telas):
     return melhor["id"] if melhor else None
 
 
-def arquivos_para_telas(arquivos, rotas, telas):
-    """(ids de tela tocados, se tocou compartilhado, arquivos sem tela)."""
-    tocadas, compart, soltos = [], False, []
+def _sem_usuario(a, ff):
+    su = ff.get("sem_usuario", {})
+    return (any(a.startswith(p) for p in su.get("prefixos", [])) or any(c in a for c in su.get("contem", []))
+            or any(a.endswith(x) for x in su.get("sufixos", [])))
+
+
+def classificar(arquivos, rotas, telas):
+    """Classe de cada arquivo do diff (pedido do neo, loja #90, 29/12 04:06):
+    sem_usuario (docs, CI, testes, bio) -> tela/compartilhado (mapa) -> backend com palavra mapeada (telas que
+    consomem) -> backend_geral (casca do servidor) -> indeterminado (qualquer outra coisa, inclusive src sem tela).
+    Devolve dict com tocadas, compart, backend {arquivo: [telas]}, geral, indeterminados, sem_usuario."""
+    ff = rotas.get("fora_do_front", {})
+    r = {"tocadas": [], "compart": False, "backend": {}, "geral": [], "indeterminados": [], "sem_usuario": []}
     for a in arquivos:
         a = a.strip()
         if not a:
+            continue
+        if _sem_usuario(a, ff):
+            r["sem_usuario"].append(a)
             continue
         casou = False
         for t in rotas["telas"]:
             if any(a.startswith(p) for p in t["arquivos"]):
                 casou = True
-                if t["id"] not in tocadas:
-                    tocadas.append(t["id"])
+                if t["id"] not in r["tocadas"]:
+                    r["tocadas"].append(t["id"])
         if any(a.startswith(p) for p in rotas["compartilhados"]["prefixos"]):
-            casou = compart = True
-        if not casou:
-            soltos.append(a)
-    return tocadas, compart, soltos
+            casou = r["compart"] = True
+        if casou:
+            continue
+        baixo = a.lower()
+        alvo = []
+        if any(a.startswith(p) for p in ff.get("backend_areas", [])):
+            for regra in ff.get("backend", []):
+                if any(w in baixo for w in regra["palavras"]):
+                    alvo += [t for t in regra["telas"] if t in telas and t not in alvo]
+        if alvo:
+            r["backend"][a] = alvo
+            for t in alvo:
+                if t not in r["tocadas"]:
+                    r["tocadas"].append(t)
+        elif any(a.startswith(p) for p in ff.get("backend_geral", [])):
+            r["geral"].append(a)
+        else:
+            r["indeterminados"].append(a)
+    return r
+
+
+def arquivos_para_telas(arquivos, rotas, telas):
+    """Compatível com a versão antiga: (ids de tela tocados, se tocou compartilhado, arquivos sem tela)."""
+    c = classificar(arquivos, rotas, telas)
+    return c["tocadas"], c["compart"], c["indeterminados"]
 
 
 def ordenar(persona, ids, rotas, telas):
@@ -89,7 +126,8 @@ def ordenar(persona, ids, rotas, telas):
     return [i for i in prio if i in ids] + fora
 
 
-def bloco_foco(persona, tocadas, compart, rotas, telas, pr, sha):
+def bloco_foco(persona, tocadas, compart, rotas, telas, pr, sha, cls=None):
+    cls = cls or {"backend": {}, "geral": [], "indeterminados": []}
     linhas = ["## FOCO DESTA RODADA (modo foco no diff)"]
     if pr or sha:
         linhas.append(f"PR #{pr or '?'}, head {sha or '?'}. Estas telas mudaram nesta PR; o resto do clube é contexto.")
@@ -114,15 +152,31 @@ def bloco_foco(persona, tocadas, compart, rotas, telas, pr, sha):
         linhas.append(f"{n}. acesso indevido: a PR mexe em telas do admin ({rotas_b}). Abra cada uma direto pela "
                       "barra (`wat goto`). Esperado: o clube te devolve pro início ou pro login, sem mostrar nada do "
                       "painel. Se abrir o painel ou mostrar dado de membro, é P0. Um caminho curto só pra isso.")
-    if compart:
+    fundo = bool(cls["backend"] or cls["geral"] or cls["indeterminados"])
+    if compart or fundo:
         n += 1
         alcance = [t for t in (telas[i] for i in rotas["prioridade_por_persona"][persona])
                    if not (persona != "admin" and SO_ADMIN.match(t["id"]))]
         nomes = ", ".join(f"{t['nome']} ({t['rota']})" for t in alcance)
-        linhas.append(f"{n}. a PR mexe em peça compartilhada (menu, layout, estilos, componentes comuns ou a casca do app): "
-                      f"antes do resto, faça a volta pelo menu e dê UMA olhada em cada tela que você alcança: {nomes}. "
-                      "Em cada uma: rolagem lateral, título no eixo, menu, botão entrar/avatar, rodapé certo pra tela, "
-                      "nada cortado. Um caminho `volta-pelo-menu` só pra isso.")
+        if compart:
+            linhas.append(f"{n}. a PR mexe em peça compartilhada (menu, layout, estilos, componentes comuns ou a casca do app): "
+                          f"antes do resto, faça a volta pelo menu e dê UMA olhada em cada tela que você alcança: {nomes}. "
+                          "Em cada uma: rolagem lateral, título no eixo, menu, botão entrar/avatar, rodapé certo pra tela, "
+                          "nada cortado. Um caminho `volta-pelo-menu` só pra isso.")
+        else:
+            linhas.append(f"{n}. a PR mexe no servidor ou no banco (fora das telas). Faça uma volta CURTA pelo menu, "
+                          f"uma olhada rápida por tela: {nomes}. Em cada uma só confira se carregou: sem mensagem de erro, "
+                          "sem 'carregando' sem fim (mais de 15 s), sem lista vazia onde devia ter dado do seed, sem tela em "
+                          "branco. Um caminho `volta-curta` só pra isso.")
+        if cls["backend"]:
+            usam = sorted({t for v in cls["backend"].values() for t in v})
+            linhas.append("   Servidor/banco mudou em: " + "; ".join(f"{a.split('/')[-1]} (usado por {', '.join(v)})"
+                          for a, v in list(cls["backend"].items())[:6]) + ". Essas telas entram na lista acima com o papel de sempre"
+                          + (", e é nelas que o erro aparece primeiro." if usam else "."))
+        if cls["indeterminados"]:
+            linhas.append("   IMPACTO INDETERMINADO: a PR muda " + ", ".join(a.split('/')[-1] for a in cls["indeterminados"][:6])
+                          + (" e outros" if len(cls["indeterminados"]) > 6 else "") + ", que o mapa não liga a nenhuma tela. "
+                          "Não dá pra saber onde aparece: a volta curta acima vale por todas as telas, não pule nenhuma.")
     if n == 0:
         linhas.append("Nenhuma tela tocada alcança esta persona: faça só o caminho principal da missão (o primeiro).")
     return "\n".join(linhas)
@@ -161,7 +215,8 @@ def main(argv=None):
     arquivos = list(a.arquivos)
     if a.arquivos_de:
         arquivos += Path(a.arquivos_de).read_text(encoding="utf-8").splitlines()
-    tocadas, compart, soltos = arquivos_para_telas(arquivos, rotas, telas)
+    cls = classificar(arquivos, rotas, telas)
+    tocadas, compart, soltos = cls["tocadas"], cls["compart"], cls["indeterminados"]
     rotas_sem_tela = []
     for r in a.rotas:
         tid = rota_para_tela(r, telas)
@@ -171,15 +226,23 @@ def main(argv=None):
             rotas_sem_tela.append(r)
     tem_diff = bool(arquivos or a.rotas)
     if a.json:
-        print(json.dumps({"persona": a.persona, "telas": ordenar(a.persona, tocadas, rotas, telas), "compartilhado": compart,
+        indet = bool(cls["indeterminados"])
+        print(json.dumps({"persona": a.persona, "telas": ordenar(a.persona, tocadas, rotas, telas),
+                          # backend/indeterminado = impacto compartilhado: a esteira marca cobertura parcial
+                          "compartilhado": compart or bool(cls["backend"] or cls["geral"]) or indet,
+                          "compartilhado_front": compart, "indeterminado": indet,
+                          "backend": cls["backend"], "backend_geral": cls["geral"], "sem_usuario": cls["sem_usuario"],
                           "arquivos_sem_tela": soltos, "rotas_sem_tela": rotas_sem_tela}, ensure_ascii=False, indent=1))
     else:
-        foco = bloco_foco(a.persona, tocadas, compart, rotas, telas, a.pr, a.sha) if tem_diff else ""
+        foco = bloco_foco(a.persona, tocadas, compart, rotas, telas, a.pr, a.sha, cls) if tem_diff else ""
         sys.stdout.write(montar(a.persona, foco, a.extra))
     if soltos or rotas_sem_tela:
         print(f"monta_foco: sem tela mapeada: {len(soltos)} arquivo(s), {len(rotas_sem_tela)} rota(s)"
               f"{': ' + ', '.join((soltos + rotas_sem_tela)[:8]) if soltos or rotas_sem_tela else ''}", file=sys.stderr)
-    return 3 if tem_diff and not tocadas and not compart else 0
+    # 3 (pular) SÓ quando todo arquivo do diff é sem_usuario (docs, CI, testes, bio). Backend, casca do servidor,
+    # src sem tela e qualquer caminho desconhecido rodam (volta curta), nunca pulam.
+    nada = not (tocadas or compart or cls["backend"] or cls["geral"] or cls["indeterminados"])
+    return 3 if tem_diff and nada else 0
 
 
 if __name__ == "__main__":

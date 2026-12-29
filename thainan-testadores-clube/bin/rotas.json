@@ -1,670 +1,907 @@
 {
- "_fonte": "clube/roost-base 5a43f87: clube-app/src/App.tsx, components/navigation/items.ts, components/auth/ProtectedRoute.tsx. 'arquivos' sao prefixos de caminho a partir da raiz do repo; todas as telas cujo prefixo casar entram no foco. 'personas' = quem cobre a tela, na ordem de prioridade; 'papel' diz o que cada persona deve checar ali. Atualizado 29/12 03:xx com os heads #251 579a86e, #209 7746418, #198 be4a07b, #200 14bc73b, #202 b949f08, #120 9b8d75a, #116 e813897, #119 2020e77, #59 4a338c7, #60 dd29e6d, #62 e358935 (telas só do head têm 'origem_pr'). Atenção: monta_foco.py trata --rotas /regras como /termos (apelido antigo); pelo diff, Regras.tsx cai na tela 'regras'.",
- "telas": [
-  {
-   "id": "inicio",
-   "rota": "/",
-   "nome": "início",
-   "arquivos": [
-    "clube-app/src/pages/Inicio",
-    "clube-app/src/components/inicio/",
-    "clube-app/src/components/home/",
-    "clube-app/src/services/inicio",
-    "clube-app/src/pages/Home",
-    "clube-app/src/components/common/MiniaturaConteudo.tsx",
-    "clube-app/src/hooks/useChegada.ts",
-    "clube-app/src/hooks/useMemberCounts.ts",
-    "clube-app/src/lib/nome-do-tipo.ts",
-    "clube-app/src/lib/presence.ts",
-    "clube-app/src/lib/rotulo-miniatura.ts",
-    "clube-app/src/lib/saudacao.ts",
-    "clube-app/src/hooks/useSaudacao.ts"
-   ],
-   "papel": {
-    "visitante": "saudação, resumo, exclusivo escurecido com * exclusivo, botão entrar",
-    "membro": "continuar assistindo, cards e rótulos de exclusivo",
-    "admin": "abre sem rótulo de bloqueio, menu com painel do admin"
-   }
+  "_fonte": "clube/roost-base 5a43f87: clube-app/src/App.tsx, components/navigation/items.ts, components/auth/ProtectedRoute.tsx. 'arquivos' sao prefixos de caminho a partir da raiz do repo; todas as telas cujo prefixo casar entram no foco. 'personas' = quem cobre a tela, na ordem de prioridade; 'papel' diz o que cada persona deve checar ali. Atualizado 29/12 03:xx com os heads #251 579a86e, #209 7746418, #198 be4a07b, #200 14bc73b, #202 b949f08, #120 9b8d75a, #116 e813897, #119 2020e77, #59 4a338c7, #60 dd29e6d, #62 e358935 (telas só do head têm 'origem_pr'). Atenção: monta_foco.py trata --rotas /regras como /termos (apelido antigo); pelo diff, Regras.tsx cai na tela 'regras'.",
+  "telas": [
+    {
+      "id": "inicio",
+      "rota": "/",
+      "nome": "início",
+      "arquivos": [
+        "clube-app/src/pages/Inicio",
+        "clube-app/src/components/inicio/",
+        "clube-app/src/components/home/",
+        "clube-app/src/services/inicio",
+        "clube-app/src/pages/Home",
+        "clube-app/src/components/common/MiniaturaConteudo.tsx",
+        "clube-app/src/hooks/useChegada.ts",
+        "clube-app/src/hooks/useMemberCounts.ts",
+        "clube-app/src/lib/nome-do-tipo.ts",
+        "clube-app/src/lib/presence.ts",
+        "clube-app/src/lib/rotulo-miniatura.ts",
+        "clube-app/src/lib/saudacao.ts",
+        "clube-app/src/hooks/useSaudacao.ts"
+      ],
+      "papel": {
+        "visitante": "saudação, resumo, exclusivo escurecido com * exclusivo, botão entrar",
+        "membro": "continuar assistindo, cards e rótulos de exclusivo",
+        "admin": "abre sem rótulo de bloqueio, menu com painel do admin"
+      }
+    },
+    {
+      "id": "busca",
+      "rota": "/",
+      "nome": "busca do topo (pesquisar)",
+      "origem_pr": "base; mexida pela #251",
+      "arquivos": [
+        "clube-app/src/components/search/",
+        "clube-app/src/services/search",
+        "clube-app/src/lib/nome-do-tipo.ts"
+      ],
+      "papel": {
+        "visitante": "tocar em 'pesquisar' no topo, buscar 'setup' e 'edição': resultados por tipo (tutoriais, aulas, downloads, radar, clientes de edição); exclusivo escurecido com * exclusivo; nada vaza de exclusivo",
+        "membro": "buscar no desktop e abrir um resultado; volta pra busca sem perder o termo",
+        "admin": "não testar"
+      }
+    },
+    {
+      "id": "notificacoes",
+      "rota": "/",
+      "nome": "notificações (sino)",
+      "origem_pr": "base; mexida pela #62",
+      "arquivos": [
+        "clube-app/src/components/notifications/",
+        "clube-app/src/services/notification",
+        "clube-app/src/hooks/useFocusTrap.ts",
+        "clube-app/src/lib/reais.ts"
+      ],
+      "papel": {
+        "membro": "abrir o sino: lista ou estado vazio com texto, fechar com Esc e pelo botão, foco volta pro sino",
+        "admin": "abrir o sino no celular: painel cabe na largura, fecha sem prender o foco",
+        "visitante": "não testar"
+      }
+    },
+    {
+      "id": "comunidade",
+      "rota": "/comunidade",
+      "nome": "comunidade",
+      "arquivos": [
+        "clube-app/src/pages/Comunidade",
+        "clube-app/src/pages/PostDetail",
+        "clube-app/src/components/feed/",
+        "clube-app/src/components/posts/",
+        "clube-app/src/components/comunidade/",
+        "clube-app/src/services/post",
+        "clube-app/src/services/comment",
+        "clube-app/src/services/reaction",
+        "clube-app/src/services/follow",
+        "clube-app/src/pages/Explore",
+        "clube-app/src/pages/Feed",
+        "clube-app/src/components/PostLegado",
+        "clube-app/src/components/members/CommunityMembersWidget",
+        "clube-app/src/components/common/Denunciar",
+        "clube-app/src/components/common/AvisoModeracao",
+        "clube-app/src/styles/denuncia.css",
+        "clube-app/src/components/common/ConteudoBloqueado.tsx",
+        "clube-app/src/components/common/EmojiPopover.tsx",
+        "clube-app/src/hooks/useFocusTrap.ts",
+        "clube-app/src/hooks/useMemberCounts.ts",
+        "clube-app/src/lib/presence.ts",
+        "clube-app/src/lib/rtl.ts"
+      ],
+      "papel": {
+        "membro": "postar ou comentar curto e ver o próprio comentário. Se o head tiver 'denunciar' (#209): ele aparece em post e comentário de OUTRA pessoa e nunca no seu; abre o modal 'denunciar' com 'qual é o motivo?' (categorias fixas) e 'enviar denúncia'; mande UMA denúncia num post do seed e confira 'recebi. vou dar uma olhada.' e depois 'denunciado'; post ou comentário seu escondido mostra 'esse post está em revisão.' / 'esse comentário está em revisão.' só pra você",
+        "visitante": "ler post; comentar/curtir/seguir abre o cadastro; 'denunciar' NÃO aparece sem conta (se aparecer, P2)",
+        "admin": "ações de moderação no post, se existirem no head; item escondido aparece pra ele com 'escondido. só o autor e a moderação veem isso.'"
+      }
+    },
+    {
+      "id": "aulas",
+      "rota": "/classrooms",
+      "nome": "aulas",
+      "arquivos": [
+        "clube-app/src/pages/Groups",
+        "clube-app/src/pages/GroupDetail",
+        "clube-app/src/components/groups/",
+        "clube-app/src/services/curso",
+        "clube-app/src/services/aulas-mux",
+        "clube-app/src/services/group",
+        "clube-app/src/services/module",
+        "clube-app/src/components/legal/RodapeLegal",
+        "clube-app/src/components/common/ConteudoBloqueado.tsx",
+        "clube-app/src/components/common/MiniaturaConteudo.tsx",
+        "clube-app/src/hooks/useOferta.ts",
+        "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts",
+        "clube-app/src/lib/detalhes-arquivo.ts",
+        "clube-app/src/lib/download-link.ts",
+        "clube-app/src/lib/hls-nativo.ts",
+        "clube-app/src/lib/nome-do-tipo.ts",
+        "clube-app/src/lib/rotulo-miniatura.ts",
+        "clube-app/src/styles/clube-ensino.css"
+      ],
+      "papel": {
+        "visitante": "abrir aula abre o cadastro",
+        "membro": "aula grátis abre; exclusiva mostra o bloqueio no player com o preço; caminho de volta",
+        "admin": "abre tudo"
+      }
+    },
+    {
+      "id": "tutoriais",
+      "rota": "/tutoriais",
+      "nome": "tutoriais & vídeos",
+      "arquivos": [
+        "clube-app/src/pages/Groups",
+        "clube-app/src/pages/GroupDetail",
+        "clube-app/src/components/groups/",
+        "clube-app/src/services/curso",
+        "clube-app/src/services/aulas-mux",
+        "clube-app/src/services/group",
+        "clube-app/src/services/module",
+        "clube-app/src/components/legal/RodapeLegal",
+        "clube-app/src/components/common/ConteudoBloqueado.tsx",
+        "clube-app/src/components/common/MiniaturaConteudo.tsx",
+        "clube-app/src/hooks/useOferta.ts",
+        "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts",
+        "clube-app/src/lib/detalhes-arquivo.ts",
+        "clube-app/src/lib/download-link.ts",
+        "clube-app/src/lib/hls-nativo.ts",
+        "clube-app/src/lib/nome-do-tipo.ts",
+        "clube-app/src/lib/rotulo-miniatura.ts",
+        "clube-app/src/styles/clube-ensino.css"
+      ],
+      "papel": {
+        "visitante": "abrir tutorial abre o cadastro; aba vazia com 'o primeiro sai em breve'",
+        "membro": "tutorial grátis abre; exclusivo bloqueado",
+        "admin": "abre tudo"
+      }
+    },
+    {
+      "id": "aulas-config",
+      "rota": "/classrooms",
+      "nome": "configurações de um curso ou espaço",
+      "origem_pr": "rota /classrooms/<slug>/settings (base); tela mexida pela #62",
+      "arquivos": [
+        "clube-app/src/pages/GroupSettings",
+        "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts"
+      ],
+      "papel": {
+        "admin": "abrir /classrooms/<slug>/settings de um curso do seed pela barra e só ler (quem participa, permissões); NUNCA salvar, apagar a sala ('não tem volta') nem tirar ninguém",
+        "membro": "abrir /classrooms/<slug>/settings de um curso pela barra: esperado 'você não tem permissão pra editar esta sala' ou volta; formulário editável = P0",
+        "visitante": "abrir /classrooms/<slug>/settings pela barra: esperado login ou 'você não tem permissão pra editar esta sala'; formulário editável = P0"
+      }
+    },
+    {
+      "id": "showcase-desligado",
+      "rota": "/showcase",
+      "nome": "showcase (recurso desligado)",
+      "origem_pr": "#59 mexe em pages/ShowcaseSubmit; o build local liga VITE_ENABLE_SHOWCASE=false",
+      "arquivos": [
+        "clube-app/src/pages/Showcase",
+        "clube-app/src/components/showcase/",
+        "clube-app/src/services/showcase"
+      ],
+      "papel": {
+        "visitante": "abrir /showcase/submit pela barra: esperado página não encontrada (showcase desligado, ADR 0035); se abrir o formulário, P2 (recurso desligado aparecendo)",
+        "membro": "não testar",
+        "admin": "não testar"
+      }
+    },
+    {
+      "id": "radar-precos",
+      "rota": "/radar-precos",
+      "nome": "radar de preços",
+      "arquivos": [
+        "clube-app/src/pages/RadarPrecos",
+        "clube-app/src/components/radar-precos/",
+        "clube-app/src/components/radar/PromocaoRadar",
+        "clube-app/src/services/radar-precos",
+        "clube-app/src/pages/Ofertas",
+        "clube-app/src/lib/download-link.ts",
+        "clube-app/src/lib/reais.ts",
+        "clube-app/src/styles/clube-extras.css",
+        "clube-app/src/styles/radar.css"
+      ],
+      "papel": {
+        "membro": "ler o feed de preços no desktop, coluna de 640 px, preço agora, antes riscado, %",
+        "visitante": "aberto, sem rolagem lateral em 390",
+        "admin": "aberto"
+      }
+    },
+    {
+      "id": "setup",
+      "rota": "/setup",
+      "nome": "setup",
+      "arquivos": [
+        "clube-app/src/pages/Setup",
+        "clube-app/src/components/setup/",
+        "clube-app/src/data/setup",
+        "clube-app/src/services/catalogo",
+        "clube-app/src/lib/detalhes-arquivo.ts",
+        "clube-app/src/lib/download-link.ts",
+        "clube-app/src/lib/formatar-setup.ts",
+        "clube-app/src/styles/clube-extras.css"
+      ],
+      "papel": {
+        "visitante": "foto em cima do card no celular, preço, loja, aviso de afiliado de 1 linha",
+        "membro": "comparar itens e preços no desktop",
+        "admin": "aberto"
+      }
+    },
+    {
+      "id": "downloads",
+      "rota": "/downloads",
+      "nome": "downloads",
+      "arquivos": [
+        "clube-app/src/pages/Downloads",
+        "clube-app/src/components/downloads/",
+        "clube-app/src/lib/rotulo-miniatura.ts",
+        "clube-app/src/styles/clube-extras.css"
+      ],
+      "papel": {
+        "membro": "baixar um livre; exclusivo marcado e bloqueado",
+        "visitante": "baixar abre o cadastro",
+        "admin": "baixa tudo"
+      }
+    },
+    {
+      "id": "radar",
+      "rota": "/radar",
+      "nome": "radar de notícias",
+      "arquivos": [
+        "clube-app/src/pages/Radar",
+        "clube-app/src/components/radar/",
+        "clube-app/src/components/radar/ConversaRadar",
+        "clube-app/src/components/radar/NoticiaRadar",
+        "clube-app/src/services/radar.ts",
+        "clube-app/src/components/common/Denunciar",
+        "clube-app/src/components/common/AvisoModeracao",
+        "clube-app/src/styles/denuncia.css",
+        "clube-app/src/hooks/useFocusTrap.ts",
+        "clube-app/src/lib/download-link.ts",
+        "clube-app/src/lib/markdown-radar.tsx",
+        "clube-app/src/lib/radar-contagens.ts",
+        "clube-app/src/styles/clube-extras.css",
+        "clube-app/src/styles/radar.css"
+      ],
+      "papel": {
+        "membro": "ler; convite de assinatura ao tentar comentar/curtir; se o head tiver 'denunciar' (#209), ele aparece nos comentários de outras pessoas e abre o mesmo modal",
+        "visitante": "ler; convite 'pra comentar, crie sua conta e assine o clube.'",
+        "admin": "ler"
+      }
+    },
+    {
+      "id": "mercado",
+      "rota": "/mercado",
+      "nome": "clientes de edição",
+      "arquivos": [
+        "clube-app/src/pages/MercadoTrabalho",
+        "clube-app/src/pages/Oportunidade",
+        "clube-app/src/components/oportunidades/",
+        "clube-app/src/components/vagas/",
+        "clube-app/src/services/vagas",
+        "clube-app/server/src/routes/vagas",
+        "clube-app/server/src/routes/oportunidades",
+        "clube-app/src/services/oportunidades",
+        "clube-app/src/lib/moeda-vaga.ts",
+        "clube-app/src/lib/reais.ts",
+        "clube-app/src/styles/mercado.css"
+      ],
+      "papel": {
+        "visitante": "abrir uma vaga: título, tipo, nível, brasil/gringa, data legíveis; empresa, valor, contato e link borrados (vazamento = P0)",
+        "membro": "mesmos borrões e convite 'assine o clube.'; anuncie sua vaga se existir no head",
+        "admin": "conferir vagas no /admin/oportunidades"
+      }
+    },
+    {
+      "id": "members",
+      "rota": "/members",
+      "nome": "membros",
+      "arquivos": [
+        "clube-app/src/pages/Members",
+        "clube-app/src/components/members/",
+        "clube-app/src/hooks/useMemberCounts.ts",
+        "clube-app/src/lib/presence.ts"
+      ],
+      "papel": {
+        "admin": "lista de membros no celular",
+        "membro": "abre por link direto",
+        "visitante": "abre por link direto"
+      }
+    },
+    {
+      "id": "perfil",
+      "rota": "/profile",
+      "nome": "perfil e configurações",
+      "arquivos": [
+        "clube-app/src/pages/Profile",
+        "clube-app/src/pages/Settings",
+        "clube-app/src/components/profile/",
+        "clube-app/src/components/settings/",
+        "clube-app/src/services/profile",
+        "clube-app/src/services/conta",
+        "clube-app/src/lib/cortesia",
+        "clube-app/src/components/common/ConteudoBloqueado.tsx",
+        "clube-app/src/components/common/SemQuebrarEmail.tsx",
+        "clube-app/src/components/common/SubscriptionBadge.tsx",
+        "clube-app/src/hooks/useSubscription.ts",
+        "clube-app/src/lib/assinatura.ts",
+        "clube-app/src/lib/erros-auth.ts",
+        "clube-app/src/lib/estado-acesso.ts",
+        "clube-app/src/lib/mfa.ts",
+        "clube-app/src/lib/origem.ts",
+        "clube-app/src/lib/presence.ts"
+      ],
+      "papel": {
+        "membro": "ver e editar o próprio perfil sem salvar dado real; em configurações, 'minha assinatura' da conta grátis diz que você não tem assinatura ('você ainda não tem assinatura pra gerenciar.'); com cortesia (#202) mostra 'cortesia até <data>' ou 'sem data pra acabar', sem botão de cancelar cobrança",
+        "visitante": "leva ao login e volta depois",
+        "admin": "abre"
+      }
+    },
+    {
+      "id": "mensagens",
+      "rota": "/messages",
+      "nome": "mensagens",
+      "arquivos": [
+        "clube-app/src/pages/Messages",
+        "clube-app/src/components/messages/",
+        "clube-app/src/services/message",
+        "clube-app/src/components/common/OnlineIndicator.tsx",
+        "clube-app/src/hooks/useFocusTrap.ts",
+        "clube-app/src/lib/mensagens.ts"
+      ],
+      "papel": {
+        "membro": "vai pra /upgrade (só assinante)",
+        "visitante": "leva ao login",
+        "admin": "conforme a assinatura da conta"
+      }
+    },
+    {
+      "id": "assinar",
+      "rota": "/upgrade",
+      "nome": "assinar",
+      "arquivos": [
+        "clube-app/src/pages/Upgrade",
+        "clube-app/src/pages/Assinar",
+        "clube-app/src/pages/AssinaturaRetorno",
+        "clube-app/src/components/assinatura/",
+        "clube-app/src/services/subscription",
+        "clube-app/src/components/legal/RodapeLegal",
+        "clube-app/src/components/common/StatusOferta.tsx",
+        "clube-app/src/hooks/useOferta.ts",
+        "clube-app/src/lib/assinatura.ts",
+        "clube-app/src/lib/estado-acesso.ts",
+        "clube-app/src/lib/reais.ts"
+      ],
+      "papel": {
+        "membro": "preço R$ 29,90 por mês, rodapé discreto com razão social; PARAR antes de pagar",
+        "visitante": "chega pelo bloqueio e pede conta",
+        "admin": "não testar"
+      }
+    },
+    {
+      "id": "acesso",
+      "rota": "/login",
+      "nome": "entrar e criar conta",
+      "arquivos": [
+        "clube-app/src/pages/auth/",
+        "clube-app/src/config/login",
+        "clube-app/src/contexts/ContaVisitante",
+        "clube-app/src/components/auth/",
+        "clube-app/src/lib/destino",
+        "clube-app/src/services/loginSocial",
+        "clube-app/src/components/legal/RodapeLegal",
+        "clube-app/src/components/common/ConteudoBloqueado.tsx",
+        "clube-app/src/lib/erros-auth.ts",
+        "clube-app/src/lib/mfa.ts",
+        "clube-app/src/lib/origem.ts",
+        "clube-app/src/styles/conta-visitante.css"
+      ],
+      "papel": {
+        "visitante": "criar conta com e-mail inventado, voltar pro ponto de onde saiu, rodapé de uma linha",
+        "membro": "entrar e voltar pro destino guardado",
+        "admin": "entrar (parar no 2FA)"
+      }
+    },
+    {
+      "id": "legal",
+      "rota": "/termos",
+      "nome": "termos, privacidade e contato",
+      "arquivos": [
+        "clube-app/src/pages/legal/Termos",
+        "clube-app/src/pages/legal/Privacidade",
+        "clube-app/src/pages/legal/Contato",
+        "clube-app/src/pages/legal/PaginaLegal",
+        "clube-app/src/components/legal/",
+        "clube-app/src/lib/reais.ts"
+      ],
+      "papel": {
+        "visitante": "fim do menu (gaveta no 390): links legais com espaçamento igual e alvo de 44 px (na base: termos · privacidade · contato; com #200/#209: ajuda · regras · termos · privacidade · contato); abrir termos e ler sem rolagem lateral",
+        "membro": "fim do menu lateral no 1440: os mesmos links com espaçamento igual; abrir privacidade e contato (contato: WhatsApp e e-mail, sem endereço no rodapé)",
+        "admin": "não testar"
+      }
+    },
+    {
+      "id": "regras",
+      "rota": "/regras",
+      "nome": "regras da comunidade",
+      "origem_pr": "#209 (head 7746418); só no head até o merge",
+      "arquivos": [
+        "clube-app/src/pages/legal/Regras"
+      ],
+      "papel": {
+        "visitante": "abrir pelo fim do menu (link 'regras'); título 'regras da comunidade', lista com asterisco lima, texto curto na voz do dono (eu), sem rolagem lateral nem texto cortado",
+        "membro": "abrir pelo fim do menu e ler; a regra de 'em revisão' bate com o que aparece no seu post escondido",
+        "admin": "não testar"
+      }
+    },
+    {
+      "id": "ajuda",
+      "rota": "/ajuda",
+      "nome": "ajuda (perguntas e chamado)",
+      "origem_pr": "#200 (head 14bc73b; o backend /api/suporte é da #198); só no head até o merge",
+      "arquivos": [
+        "clube-app/src/pages/Ajuda",
+        "clube-app/src/components/suporte/",
+        "clube-app/src/services/suporte",
+        "clube-app/src/styles/suporte.css",
+        "clube-app/src/lib/erros-auth.ts"
+      ],
+      "papel": {
+        "visitante": "abrir /ajuda pelo fim do menu sem conta (é aberta a todos): campo 'o que você precisa?' + 'perguntar'; pergunta curta ('como cancelo') traz resposta automática; 'perguntas comuns' por tema; 'prefere falar comigo? abrir chamado' abre o formulário que pede SEU e-mail (inventado @example.com); enviar UM chamado e ver a confirmação; texto em branco mostra 'erro: escreve de 2 a 300 caracteres.'",
+        "membro": "mesma coisa logado: o formulário de chamado usa o e-mail da conta, e depois de enviar aparece 'seus chamados' com 'chamado <número>', tema, status e data; respostas do FAQ batem com os termos (reembolso, cancelamento)",
+        "admin": "abrir /ajuda e ver que funciona logado; o foco do admin é /admin/chamados"
+      }
+    },
+    {
+      "id": "admin-painel",
+      "rota": "/admin",
+      "nome": "painel do admin",
+      "arquivos": [
+        "clube-app/src/pages/admin/Dashboard",
+        "clube-app/src/layouts/AdminLayout",
+        "clube-app/src/components/admin/",
+        "clube-app/src/hooks/useFocusTrap.ts",
+        "clube-app/src/styles/admin.css"
+      ],
+      "papel": {
+        "admin": "abrir o painel no celular, navegar entre as seções",
+        "visitante": "tentar /admin e voltar pro início (acesso indevido = P0)",
+        "membro": "tentar /admin e voltar pro início (acesso indevido = P0)"
+      }
+    },
+    {
+      "id": "admin-membros",
+      "rota": "/admin/users",
+      "nome": "admin: membros e cortesia",
+      "arquivos": [
+        "clube-app/src/pages/admin/Users",
+        "clube-app/src/pages/admin/Subscriptions",
+        "clube-app/src/services/admin",
+        "clube-app/src/components/admin/cortesia",
+        "clube-app/src/components/cortesia/",
+        "clube-app/src/pages/admin/eventos-stripe",
+        "clube-app/src/lib/cortesia",
+        "clube-app/src/lib/estado-acesso.ts"
+      ],
+      "papel": {
+        "admin": "achar o membro de teste e ver o acesso dele (grátis, assinante, cortesia). Se a PR mexe na cortesia (#202): 'dar cortesia' com 'por 30 dias', 'por 1 ano' ou sem fim, SÓ no membro de teste; confere 'cortesia até <data>' ou 'cortesia sem fim' na lista e depois tira ('cortesia tirada'); nunca banir, mudar papel ou mexer em assinatura paga",
+        "visitante": "tentar a rota (acesso indevido = P0)",
+        "membro": "tentar a rota (acesso indevido = P0)"
+      }
+    },
+    {
+      "id": "admin-vagas",
+      "rota": "/admin/oportunidades",
+      "nome": "admin: vagas",
+      "arquivos": [
+        "clube-app/src/pages/admin/Oportunidades",
+        "clube-app/src/components/admin/vagas",
+        "clube-app/src/pages/admin/Vagas",
+        "clube-app/src/styles/mercado.css"
+      ],
+      "papel": {
+        "admin": "ver a fila e abrir uma vaga; aprovar/recusar só vaga do seed",
+        "visitante": "tentar a rota (acesso indevido = P0)",
+        "membro": "tentar a rota (acesso indevido = P0)"
+      }
+    },
+    {
+      "id": "admin-conteudo",
+      "rota": "/admin/content",
+      "nome": "admin: conteúdo e categorias",
+      "arquivos": [
+        "clube-app/src/pages/admin/Content",
+        "clube-app/src/pages/admin/Categories"
+      ],
+      "papel": {
+        "admin": "listar conteúdo, abrir um item sem salvar mudança",
+        "visitante": "não testar",
+        "membro": "não testar"
+      }
+    },
+    {
+      "id": "admin-avisos",
+      "rota": "/admin/announcements",
+      "nome": "admin: avisos",
+      "arquivos": [
+        "clube-app/src/pages/admin/Announcements"
+      ],
+      "papel": {
+        "admin": "publicar um aviso curto de teste e ver ele no início",
+        "visitante": "não testar",
+        "membro": "ver o aviso no início, se o admin publicou"
+      }
+    },
+    {
+      "id": "admin-moderacao",
+      "rota": "/admin/moderacao",
+      "nome": "admin: moderação e denúncias",
+      "arquivos": [
+        "clube-app/src/pages/admin/Moderacao",
+        "clube-app/src/components/moderacao/",
+        "clube-app/src/services/moderacao"
+      ],
+      "papel": {
+        "admin": "abrir /admin/moderacao (#209): casos abertos ou 'nada pra revisar agora.'; abrir um caso do seed e ver 'denúncia de membro', 'ver onde está' e 'ver membro'; 'liberar'/'esconder' só em item do seed e só se o foco pedir ('liberei.'/'escondi.'); o painel diz 'banir é com o admin.' e NUNCA bane sozinho: não banir",
+        "membro": "tentar /admin/moderacao pela barra (acesso indevido = P0)",
+        "visitante": "tentar /admin/moderacao pela barra (acesso indevido = P0)"
+      }
+    },
+    {
+      "id": "admin-chamados",
+      "rota": "/admin/chamados",
+      "nome": "admin: chamados de suporte",
+      "origem_pr": "#200 (head 14bc73b; o backend é da #198); só no head até o merge",
+      "arquivos": [
+        "clube-app/src/pages/admin/Chamados",
+        "clube-app/src/styles/suporte.css"
+      ],
+      "papel": {
+        "admin": "abrir /admin/chamados no celular: 'filtrar por status' (todos, aberto, respondido, fechado), lista com 'pergunta' e 'mensagem', marca 'e-mail não confirmado (sem conta)' no chamado de visitante; 'trocar status' só no chamado de teste que você mesmo abriu; 'carregar mais'/'fim dos chamados.'; nada passa da largura",
+        "visitante": "tentar a rota (acesso indevido = P0)",
+        "membro": "tentar a rota (acesso indevido = P0)"
+      }
+    },
+    {
+      "id": "admin-config",
+      "rota": "/admin/site-settings",
+      "nome": "admin: backups e configurações",
+      "arquivos": [
+        "clube-app/src/pages/admin/SiteSettings",
+        "clube-app/src/pages/admin/Backups",
+        "clube-app/src/services/backup"
+      ],
+      "papel": {
+        "admin": "abrir e ler; NUNCA salvar, restaurar backup ou apagar",
+        "visitante": "não testar",
+        "membro": "não testar"
+      }
+    }
+  ],
+  "compartilhados": {
+    "_nota": "arquivo que muda o clube inteiro: cada persona faz a volta pelo menu (todas as telas que o papel alcança), 1 olhada por tela, antes do resto. Desde 29/12 03:xx components/common/, lib/ e hooks/ NÃO entram mais por prefixo: cada arquivo dessas pastas está ou na tela que o usa (até 5 telas, pelo grafo de imports dos heads) ou nesta lista. Arquivo novo nessas pastas cai como 'sem tela' no rotas.py (cobertura parcial + sugestão) até alguém mapear. styles/ também saiu do prefixo: clube-esbocos.css (MainLayout) e clube-descoberta.css (AcessoExclusivo, 7 telas) são globais; as outras folhas vão pras telas que as importam (radar.css também no radar de preços, seletor genérico .red-pagina .red-radar); denuncia.css e suporte.css têm seletor próprio (.denuncia-modal, .suporte).",
+    "prefixos": [
+      "clube-app/index.html",
+      "clube-app/postcss.config",
+      "clube-app/public/",
+      "clube-app/src/App.tsx",
+      "clube-app/src/components/common/AcessoExclusivo.tsx",
+      "clube-app/src/components/common/LinkUpgrade.tsx",
+      "clube-app/src/components/common/LoadError.tsx",
+      "clube-app/src/components/common/MemberAvatar.tsx",
+      "clube-app/src/components/common/ProBadge.tsx",
+      "clube-app/src/components/common/RotuloExclusivo.tsx",
+      "clube-app/src/components/common/TextoCensurado.tsx",
+      "clube-app/src/components/layout/",
+      "clube-app/src/components/navigation/",
+      "clube-app/src/components/ui/",
+      "clube-app/src/config/app",
+      "clube-app/src/contexts/AuthContext",
+      "clube-app/src/db/",
+      "clube-app/src/hooks/index.ts",
+      "clube-app/src/hooks/useAssetUrl.ts",
+      "clube-app/src/hooks/useLiveStatus.ts",
+      "clube-app/src/hooks/useMovimento.ts",
+      "clube-app/src/hooks/usePresence.ts",
+      "clube-app/src/index.css",
+      "clube-app/src/layouts/",
+      "clube-app/src/lib/branding.ts",
+      "clube-app/src/lib/cache.ts",
+      "clube-app/src/lib/datas.ts",
+      "clube-app/src/lib/perfil.ts",
+      "clube-app/src/lib/rotas.ts",
+      "clube-app/src/lib/textos.ts",
+      "clube-app/src/lib/usuario.ts",
+      "clube-app/src/main.tsx",
+      "clube-app/src/services/index.ts",
+      "clube-app/src/services/supabase",
+      "clube-app/src/services/visitante",
+      "clube-app/src/styles/clube-descoberta.css",
+      "clube-app/src/styles/clube-esbocos.css",
+      "clube-app/src/types/",
+      "clube-app/src/vite-env.d.ts",
+      "clube-app/tailwind.config",
+      "clube-app/vite.config"
+    ]
   },
-  {
-   "id": "busca",
-   "rota": "/",
-   "nome": "busca do topo (pesquisar)",
-   "origem_pr": "base; mexida pela #251",
-   "arquivos": [
-    "clube-app/src/components/search/",
-    "clube-app/src/services/search",
-    "clube-app/src/lib/nome-do-tipo.ts"
-   ],
-   "papel": {
-    "visitante": "tocar em 'pesquisar' no topo, buscar 'setup' e 'edição': resultados por tipo (tutoriais, aulas, downloads, radar, clientes de edição); exclusivo escurecido com * exclusivo; nada vaza de exclusivo",
-    "membro": "buscar no desktop e abrir um resultado; volta pra busca sem perder o termo",
-    "admin": "não testar"
-   }
+  "prioridade_por_persona": {
+    "visitante": [
+      "inicio",
+      "setup",
+      "aulas",
+      "downloads",
+      "mercado",
+      "acesso",
+      "comunidade",
+      "radar",
+      "radar-precos",
+      "tutoriais",
+      "legal",
+      "regras",
+      "ajuda",
+      "busca",
+      "aulas-config",
+      "showcase-desligado",
+      "admin-painel"
+    ],
+    "membro": [
+      "acesso",
+      "setup",
+      "downloads",
+      "radar-precos",
+      "radar",
+      "comunidade",
+      "ajuda",
+      "regras",
+      "aulas",
+      "tutoriais",
+      "mercado",
+      "assinar",
+      "perfil",
+      "mensagens",
+      "busca",
+      "notificacoes",
+      "aulas-config",
+      "legal",
+      "admin-painel"
+    ],
+    "admin": [
+      "acesso",
+      "admin-painel",
+      "admin-membros",
+      "admin-vagas",
+      "admin-moderacao",
+      "admin-chamados",
+      "admin-avisos",
+      "admin-conteudo",
+      "members",
+      "inicio",
+      "ajuda",
+      "notificacoes",
+      "aulas-config",
+      "admin-config"
+    ]
   },
-  {
-   "id": "notificacoes",
-   "rota": "/",
-   "nome": "notificações (sino)",
-   "origem_pr": "base; mexida pela #62",
-   "arquivos": [
-    "clube-app/src/components/notifications/",
-    "clube-app/src/services/notification",
-    "clube-app/src/hooks/useFocusTrap.ts",
-    "clube-app/src/lib/reais.ts"
-   ],
-   "papel": {
-    "membro": "abrir o sino: lista ou estado vazio com texto, fechar com Esc e pelo botão, foco volta pro sino",
-    "admin": "abrir o sino no celular: painel cabe na largura, fecha sem prender o foco",
-    "visitante": "não testar"
-   }
-  },
-  {
-   "id": "comunidade",
-   "rota": "/comunidade",
-   "nome": "comunidade",
-   "arquivos": [
-    "clube-app/src/pages/Comunidade",
-    "clube-app/src/pages/PostDetail",
-    "clube-app/src/components/feed/",
-    "clube-app/src/components/posts/",
-    "clube-app/src/components/comunidade/",
-    "clube-app/src/services/post",
-    "clube-app/src/services/comment",
-    "clube-app/src/services/reaction",
-    "clube-app/src/services/follow",
-    "clube-app/src/pages/Explore",
-    "clube-app/src/pages/Feed",
-    "clube-app/src/components/PostLegado",
-    "clube-app/src/components/members/CommunityMembersWidget",
-    "clube-app/src/components/common/Denunciar",
-    "clube-app/src/components/common/AvisoModeracao",
-    "clube-app/src/styles/denuncia.css",
-    "clube-app/src/components/common/ConteudoBloqueado.tsx",
-    "clube-app/src/components/common/EmojiPopover.tsx",
-    "clube-app/src/hooks/useFocusTrap.ts",
-    "clube-app/src/hooks/useMemberCounts.ts",
-    "clube-app/src/lib/presence.ts",
-    "clube-app/src/lib/rtl.ts"
-   ],
-   "papel": {
-    "membro": "postar ou comentar curto e ver o próprio comentário. Se o head tiver 'denunciar' (#209): ele aparece em post e comentário de OUTRA pessoa e nunca no seu; abre o modal 'denunciar' com 'qual é o motivo?' (categorias fixas) e 'enviar denúncia'; mande UMA denúncia num post do seed e confira 'recebi. vou dar uma olhada.' e depois 'denunciado'; post ou comentário seu escondido mostra 'esse post está em revisão.' / 'esse comentário está em revisão.' só pra você",
-    "visitante": "ler post; comentar/curtir/seguir abre o cadastro; 'denunciar' NÃO aparece sem conta (se aparecer, P2)",
-    "admin": "ações de moderação no post, se existirem no head; item escondido aparece pra ele com 'escondido. só o autor e a moderação veem isso.'"
-   }
-  },
-  {
-   "id": "aulas",
-   "rota": "/classrooms",
-   "nome": "aulas",
-   "arquivos": [
-    "clube-app/src/pages/Groups",
-    "clube-app/src/pages/GroupDetail",
-    "clube-app/src/components/groups/",
-    "clube-app/src/services/curso",
-    "clube-app/src/services/aulas-mux",
-    "clube-app/src/services/group",
-    "clube-app/src/services/module",
-    "clube-app/src/components/legal/RodapeLegal",
-    "clube-app/src/components/common/ConteudoBloqueado.tsx",
-    "clube-app/src/components/common/MiniaturaConteudo.tsx",
-    "clube-app/src/hooks/useOferta.ts",
-    "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts",
-    "clube-app/src/lib/detalhes-arquivo.ts",
-    "clube-app/src/lib/download-link.ts",
-    "clube-app/src/lib/hls-nativo.ts",
-    "clube-app/src/lib/nome-do-tipo.ts",
-    "clube-app/src/lib/rotulo-miniatura.ts"
-   ],
-   "papel": {
-    "visitante": "abrir aula abre o cadastro",
-    "membro": "aula grátis abre; exclusiva mostra o bloqueio no player com o preço; caminho de volta",
-    "admin": "abre tudo"
-   }
-  },
-  {
-   "id": "tutoriais",
-   "rota": "/tutoriais",
-   "nome": "tutoriais & vídeos",
-   "arquivos": [
-    "clube-app/src/pages/Groups",
-    "clube-app/src/pages/GroupDetail",
-    "clube-app/src/components/groups/",
-    "clube-app/src/services/curso",
-    "clube-app/src/services/aulas-mux",
-    "clube-app/src/services/group",
-    "clube-app/src/services/module",
-    "clube-app/src/components/legal/RodapeLegal",
-    "clube-app/src/components/common/ConteudoBloqueado.tsx",
-    "clube-app/src/components/common/MiniaturaConteudo.tsx",
-    "clube-app/src/hooks/useOferta.ts",
-    "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts",
-    "clube-app/src/lib/detalhes-arquivo.ts",
-    "clube-app/src/lib/download-link.ts",
-    "clube-app/src/lib/hls-nativo.ts",
-    "clube-app/src/lib/nome-do-tipo.ts",
-    "clube-app/src/lib/rotulo-miniatura.ts"
-   ],
-   "papel": {
-    "visitante": "abrir tutorial abre o cadastro; aba vazia com 'o primeiro sai em breve'",
-    "membro": "tutorial grátis abre; exclusivo bloqueado",
-    "admin": "abre tudo"
-   }
-  },
-  {
-   "id": "aulas-config",
-   "rota": "/classrooms",
-   "nome": "configurações de um curso ou espaço",
-   "origem_pr": "rota /classrooms/<slug>/settings (base); tela mexida pela #62",
-   "arquivos": [
-    "clube-app/src/pages/GroupSettings",
-    "clube-app/src/hooks/useRotaCanonicaDoGrupo.ts"
-   ],
-   "papel": {
-    "admin": "abrir /classrooms/<slug>/settings de um curso do seed pela barra e só ler (quem participa, permissões); NUNCA salvar, apagar a sala ('não tem volta') nem tirar ninguém",
-    "membro": "abrir /classrooms/<slug>/settings de um curso pela barra: esperado 'você não tem permissão pra editar esta sala' ou volta; formulário editável = P0",
-    "visitante": "abrir /classrooms/<slug>/settings pela barra: esperado login ou 'você não tem permissão pra editar esta sala'; formulário editável = P0"
-   }
-  },
-  {
-   "id": "showcase-desligado",
-   "rota": "/showcase",
-   "nome": "showcase (recurso desligado)",
-   "origem_pr": "#59 mexe em pages/ShowcaseSubmit; o build local liga VITE_ENABLE_SHOWCASE=false",
-   "arquivos": [
-    "clube-app/src/pages/Showcase",
-    "clube-app/src/components/showcase/",
-    "clube-app/src/services/showcase"
-   ],
-   "papel": {
-    "visitante": "abrir /showcase/submit pela barra: esperado página não encontrada (showcase desligado, ADR 0035); se abrir o formulário, P2 (recurso desligado aparecendo)",
-    "membro": "não testar",
-    "admin": "não testar"
-   }
-  },
-  {
-   "id": "radar-precos",
-   "rota": "/radar-precos",
-   "nome": "radar de preços",
-   "arquivos": [
-    "clube-app/src/pages/RadarPrecos",
-    "clube-app/src/components/radar-precos/",
-    "clube-app/src/components/radar/PromocaoRadar",
-    "clube-app/src/services/radar-precos",
-    "clube-app/src/pages/Ofertas",
-    "clube-app/src/lib/download-link.ts",
-    "clube-app/src/lib/reais.ts"
-   ],
-   "papel": {
-    "membro": "ler o feed de preços no desktop, coluna de 640 px, preço agora, antes riscado, %",
-    "visitante": "aberto, sem rolagem lateral em 390",
-    "admin": "aberto"
-   }
-  },
-  {
-   "id": "setup",
-   "rota": "/setup",
-   "nome": "setup",
-   "arquivos": [
-    "clube-app/src/pages/Setup",
-    "clube-app/src/components/setup/",
-    "clube-app/src/data/setup",
-    "clube-app/src/services/catalogo",
-    "clube-app/src/lib/detalhes-arquivo.ts",
-    "clube-app/src/lib/download-link.ts",
-    "clube-app/src/lib/formatar-setup.ts"
-   ],
-   "papel": {
-    "visitante": "foto em cima do card no celular, preço, loja, aviso de afiliado de 1 linha",
-    "membro": "comparar itens e preços no desktop",
-    "admin": "aberto"
-   }
-  },
-  {
-   "id": "downloads",
-   "rota": "/downloads",
-   "nome": "downloads",
-   "arquivos": [
-    "clube-app/src/pages/Downloads",
-    "clube-app/src/components/downloads/",
-    "clube-app/src/lib/rotulo-miniatura.ts"
-   ],
-   "papel": {
-    "membro": "baixar um livre; exclusivo marcado e bloqueado",
-    "visitante": "baixar abre o cadastro",
-    "admin": "baixa tudo"
-   }
-  },
-  {
-   "id": "radar",
-   "rota": "/radar",
-   "nome": "radar de notícias",
-   "arquivos": [
-    "clube-app/src/pages/Radar",
-    "clube-app/src/components/radar/",
-    "clube-app/src/components/radar/ConversaRadar",
-    "clube-app/src/components/radar/NoticiaRadar",
-    "clube-app/src/services/radar.ts",
-    "clube-app/src/components/common/Denunciar",
-    "clube-app/src/components/common/AvisoModeracao",
-    "clube-app/src/styles/denuncia.css",
-    "clube-app/src/hooks/useFocusTrap.ts",
-    "clube-app/src/lib/download-link.ts",
-    "clube-app/src/lib/markdown-radar.tsx",
-    "clube-app/src/lib/radar-contagens.ts"
-   ],
-   "papel": {
-    "membro": "ler; convite de assinatura ao tentar comentar/curtir; se o head tiver 'denunciar' (#209), ele aparece nos comentários de outras pessoas e abre o mesmo modal",
-    "visitante": "ler; convite 'pra comentar, crie sua conta e assine o clube.'",
-    "admin": "ler"
-   }
-  },
-  {
-   "id": "mercado",
-   "rota": "/mercado",
-   "nome": "clientes de edição",
-   "arquivos": [
-    "clube-app/src/pages/MercadoTrabalho",
-    "clube-app/src/pages/Oportunidade",
-    "clube-app/src/components/oportunidades/",
-    "clube-app/src/components/vagas/",
-    "clube-app/src/services/vagas",
-    "clube-app/server/src/routes/vagas",
-    "clube-app/server/src/routes/oportunidades",
-    "clube-app/src/services/oportunidades",
-    "clube-app/src/lib/moeda-vaga.ts",
-    "clube-app/src/lib/reais.ts"
-   ],
-   "papel": {
-    "visitante": "abrir uma vaga: título, tipo, nível, brasil/gringa, data legíveis; empresa, valor, contato e link borrados (vazamento = P0)",
-    "membro": "mesmos borrões e convite 'assine o clube.'; anuncie sua vaga se existir no head",
-    "admin": "conferir vagas no /admin/oportunidades"
-   }
-  },
-  {
-   "id": "members",
-   "rota": "/members",
-   "nome": "membros",
-   "arquivos": [
-    "clube-app/src/pages/Members",
-    "clube-app/src/components/members/",
-    "clube-app/src/hooks/useMemberCounts.ts",
-    "clube-app/src/lib/presence.ts"
-   ],
-   "papel": {
-    "admin": "lista de membros no celular",
-    "membro": "abre por link direto",
-    "visitante": "abre por link direto"
-   }
-  },
-  {
-   "id": "perfil",
-   "rota": "/profile",
-   "nome": "perfil e configurações",
-   "arquivos": [
-    "clube-app/src/pages/Profile",
-    "clube-app/src/pages/Settings",
-    "clube-app/src/components/profile/",
-    "clube-app/src/components/settings/",
-    "clube-app/src/services/profile",
-    "clube-app/src/services/conta",
-    "clube-app/src/lib/cortesia",
-    "clube-app/src/components/common/ConteudoBloqueado.tsx",
-    "clube-app/src/components/common/SemQuebrarEmail.tsx",
-    "clube-app/src/components/common/SubscriptionBadge.tsx",
-    "clube-app/src/hooks/useSubscription.ts",
-    "clube-app/src/lib/assinatura.ts",
-    "clube-app/src/lib/erros-auth.ts",
-    "clube-app/src/lib/estado-acesso.ts",
-    "clube-app/src/lib/mfa.ts",
-    "clube-app/src/lib/origem.ts",
-    "clube-app/src/lib/presence.ts"
-   ],
-   "papel": {
-    "membro": "ver e editar o próprio perfil sem salvar dado real; em configurações, 'minha assinatura' da conta grátis diz que você não tem assinatura ('você ainda não tem assinatura pra gerenciar.'); com cortesia (#202) mostra 'cortesia até <data>' ou 'sem data pra acabar', sem botão de cancelar cobrança",
-    "visitante": "leva ao login e volta depois",
-    "admin": "abre"
-   }
-  },
-  {
-   "id": "mensagens",
-   "rota": "/messages",
-   "nome": "mensagens",
-   "arquivos": [
-    "clube-app/src/pages/Messages",
-    "clube-app/src/components/messages/",
-    "clube-app/src/services/message",
-    "clube-app/src/components/common/OnlineIndicator.tsx",
-    "clube-app/src/hooks/useFocusTrap.ts",
-    "clube-app/src/lib/mensagens.ts"
-   ],
-   "papel": {
-    "membro": "vai pra /upgrade (só assinante)",
-    "visitante": "leva ao login",
-    "admin": "conforme a assinatura da conta"
-   }
-  },
-  {
-   "id": "assinar",
-   "rota": "/upgrade",
-   "nome": "assinar",
-   "arquivos": [
-    "clube-app/src/pages/Upgrade",
-    "clube-app/src/pages/Assinar",
-    "clube-app/src/pages/AssinaturaRetorno",
-    "clube-app/src/components/assinatura/",
-    "clube-app/src/services/subscription",
-    "clube-app/src/components/legal/RodapeLegal",
-    "clube-app/src/components/common/StatusOferta.tsx",
-    "clube-app/src/hooks/useOferta.ts",
-    "clube-app/src/lib/assinatura.ts",
-    "clube-app/src/lib/estado-acesso.ts",
-    "clube-app/src/lib/reais.ts"
-   ],
-   "papel": {
-    "membro": "preço R$ 29,90 por mês, rodapé discreto com razão social; PARAR antes de pagar",
-    "visitante": "chega pelo bloqueio e pede conta",
-    "admin": "não testar"
-   }
-  },
-  {
-   "id": "acesso",
-   "rota": "/login",
-   "nome": "entrar e criar conta",
-   "arquivos": [
-    "clube-app/src/pages/auth/",
-    "clube-app/src/config/login",
-    "clube-app/src/contexts/ContaVisitante",
-    "clube-app/src/components/auth/",
-    "clube-app/src/lib/destino",
-    "clube-app/src/services/loginSocial",
-    "clube-app/src/components/legal/RodapeLegal",
-    "clube-app/src/components/common/ConteudoBloqueado.tsx",
-    "clube-app/src/lib/erros-auth.ts",
-    "clube-app/src/lib/mfa.ts",
-    "clube-app/src/lib/origem.ts"
-   ],
-   "papel": {
-    "visitante": "criar conta com e-mail inventado, voltar pro ponto de onde saiu, rodapé de uma linha",
-    "membro": "entrar e voltar pro destino guardado",
-    "admin": "entrar (parar no 2FA)"
-   }
-  },
-  {
-   "id": "legal",
-   "rota": "/termos",
-   "nome": "termos, privacidade e contato",
-   "arquivos": [
-    "clube-app/src/pages/legal/Termos",
-    "clube-app/src/pages/legal/Privacidade",
-    "clube-app/src/pages/legal/Contato",
-    "clube-app/src/pages/legal/PaginaLegal",
-    "clube-app/src/components/legal/",
-    "clube-app/src/lib/reais.ts"
-   ],
-   "papel": {
-    "visitante": "fim do menu (gaveta no 390): links legais com espaçamento igual e alvo de 44 px (na base: termos · privacidade · contato; com #200/#209: ajuda · regras · termos · privacidade · contato); abrir termos e ler sem rolagem lateral",
-    "membro": "fim do menu lateral no 1440: os mesmos links com espaçamento igual; abrir privacidade e contato (contato: WhatsApp e e-mail, sem endereço no rodapé)",
-    "admin": "não testar"
-   }
-  },
-  {
-   "id": "regras",
-   "rota": "/regras",
-   "nome": "regras da comunidade",
-   "origem_pr": "#209 (head 7746418); só no head até o merge",
-   "arquivos": [
-    "clube-app/src/pages/legal/Regras"
-   ],
-   "papel": {
-    "visitante": "abrir pelo fim do menu (link 'regras'); título 'regras da comunidade', lista com asterisco lima, texto curto na voz do dono (eu), sem rolagem lateral nem texto cortado",
-    "membro": "abrir pelo fim do menu e ler; a regra de 'em revisão' bate com o que aparece no seu post escondido",
-    "admin": "não testar"
-   }
-  },
-  {
-   "id": "ajuda",
-   "rota": "/ajuda",
-   "nome": "ajuda (perguntas e chamado)",
-   "origem_pr": "#200 (head 14bc73b; o backend /api/suporte é da #198); só no head até o merge",
-   "arquivos": [
-    "clube-app/src/pages/Ajuda",
-    "clube-app/src/components/suporte/",
-    "clube-app/src/services/suporte",
-    "clube-app/src/styles/suporte.css",
-    "clube-app/src/lib/erros-auth.ts"
-   ],
-   "papel": {
-    "visitante": "abrir /ajuda pelo fim do menu sem conta (é aberta a todos): campo 'o que você precisa?' + 'perguntar'; pergunta curta ('como cancelo') traz resposta automática; 'perguntas comuns' por tema; 'prefere falar comigo? abrir chamado' abre o formulário que pede SEU e-mail (inventado @example.com); enviar UM chamado e ver a confirmação; texto em branco mostra 'erro: escreve de 2 a 300 caracteres.'",
-    "membro": "mesma coisa logado: o formulário de chamado usa o e-mail da conta, e depois de enviar aparece 'seus chamados' com 'chamado <número>', tema, status e data; respostas do FAQ batem com os termos (reembolso, cancelamento)",
-    "admin": "abrir /ajuda e ver que funciona logado; o foco do admin é /admin/chamados"
-   }
-  },
-  {
-   "id": "admin-painel",
-   "rota": "/admin",
-   "nome": "painel do admin",
-   "arquivos": [
-    "clube-app/src/pages/admin/Dashboard",
-    "clube-app/src/layouts/AdminLayout",
-    "clube-app/src/components/admin/",
-    "clube-app/src/hooks/useFocusTrap.ts"
-   ],
-   "papel": {
-    "admin": "abrir o painel no celular, navegar entre as seções",
-    "visitante": "tentar /admin e voltar pro início (acesso indevido = P0)",
-    "membro": "tentar /admin e voltar pro início (acesso indevido = P0)"
-   }
-  },
-  {
-   "id": "admin-membros",
-   "rota": "/admin/users",
-   "nome": "admin: membros e cortesia",
-   "arquivos": [
-    "clube-app/src/pages/admin/Users",
-    "clube-app/src/pages/admin/Subscriptions",
-    "clube-app/src/services/admin",
-    "clube-app/src/components/admin/cortesia",
-    "clube-app/src/components/cortesia/",
-    "clube-app/src/pages/admin/eventos-stripe",
-    "clube-app/src/lib/cortesia",
-    "clube-app/src/lib/estado-acesso.ts"
-   ],
-   "papel": {
-    "admin": "achar o membro de teste e ver o acesso dele (grátis, assinante, cortesia). Se a PR mexe na cortesia (#202): 'dar cortesia' com 'por 30 dias', 'por 1 ano' ou sem fim, SÓ no membro de teste; confere 'cortesia até <data>' ou 'cortesia sem fim' na lista e depois tira ('cortesia tirada'); nunca banir, mudar papel ou mexer em assinatura paga",
-    "visitante": "tentar a rota (acesso indevido = P0)",
-    "membro": "tentar a rota (acesso indevido = P0)"
-   }
-  },
-  {
-   "id": "admin-vagas",
-   "rota": "/admin/oportunidades",
-   "nome": "admin: vagas",
-   "arquivos": [
-    "clube-app/src/pages/admin/Oportunidades",
-    "clube-app/src/components/admin/vagas",
-    "clube-app/src/pages/admin/Vagas"
-   ],
-   "papel": {
-    "admin": "ver a fila e abrir uma vaga; aprovar/recusar só vaga do seed",
-    "visitante": "tentar a rota (acesso indevido = P0)",
-    "membro": "tentar a rota (acesso indevido = P0)"
-   }
-  },
-  {
-   "id": "admin-conteudo",
-   "rota": "/admin/content",
-   "nome": "admin: conteúdo e categorias",
-   "arquivos": [
-    "clube-app/src/pages/admin/Content",
-    "clube-app/src/pages/admin/Categories"
-   ],
-   "papel": {
-    "admin": "listar conteúdo, abrir um item sem salvar mudança",
-    "visitante": "não testar",
-    "membro": "não testar"
-   }
-  },
-  {
-   "id": "admin-avisos",
-   "rota": "/admin/announcements",
-   "nome": "admin: avisos",
-   "arquivos": [
-    "clube-app/src/pages/admin/Announcements"
-   ],
-   "papel": {
-    "admin": "publicar um aviso curto de teste e ver ele no início",
-    "visitante": "não testar",
-    "membro": "ver o aviso no início, se o admin publicou"
-   }
-  },
-  {
-   "id": "admin-moderacao",
-   "rota": "/admin/moderacao",
-   "nome": "admin: moderação e denúncias",
-   "arquivos": [
-    "clube-app/src/pages/admin/Moderacao",
-    "clube-app/src/components/moderacao/",
-    "clube-app/src/services/moderacao"
-   ],
-   "papel": {
-    "admin": "abrir /admin/moderacao (#209): casos abertos ou 'nada pra revisar agora.'; abrir um caso do seed e ver 'denúncia de membro', 'ver onde está' e 'ver membro'; 'liberar'/'esconder' só em item do seed e só se o foco pedir ('liberei.'/'escondi.'); o painel diz 'banir é com o admin.' e NUNCA bane sozinho: não banir",
-    "membro": "tentar /admin/moderacao pela barra (acesso indevido = P0)",
-    "visitante": "tentar /admin/moderacao pela barra (acesso indevido = P0)"
-   }
-  },
-  {
-   "id": "admin-chamados",
-   "rota": "/admin/chamados",
-   "nome": "admin: chamados de suporte",
-   "origem_pr": "#200 (head 14bc73b; o backend é da #198); só no head até o merge",
-   "arquivos": [
-    "clube-app/src/pages/admin/Chamados",
-    "clube-app/src/styles/suporte.css"
-   ],
-   "papel": {
-    "admin": "abrir /admin/chamados no celular: 'filtrar por status' (todos, aberto, respondido, fechado), lista com 'pergunta' e 'mensagem', marca 'e-mail não confirmado (sem conta)' no chamado de visitante; 'trocar status' só no chamado de teste que você mesmo abriu; 'carregar mais'/'fim dos chamados.'; nada passa da largura",
-    "visitante": "tentar a rota (acesso indevido = P0)",
-    "membro": "tentar a rota (acesso indevido = P0)"
-   }
-  },
-  {
-   "id": "admin-config",
-   "rota": "/admin/site-settings",
-   "nome": "admin: backups e configurações",
-   "arquivos": [
-    "clube-app/src/pages/admin/SiteSettings",
-    "clube-app/src/pages/admin/Backups",
-    "clube-app/src/services/backup"
-   ],
-   "papel": {
-    "admin": "abrir e ler; NUNCA salvar, restaurar backup ou apagar",
-    "visitante": "não testar",
-    "membro": "não testar"
-   }
+  "fora_do_front": {
+    "_nota": "Arquivos fora de clube-app/src (e src sem tela). Ordem: sem_usuario (não chega a ninguém) -> tela/compartilhado (acima) -> backend (palavra no caminho -> telas que consomem) -> backend_geral (casca do servidor: volta curta, sem tela própria) -> resto = indeterminado (volta curta nas 3 personas). monta_foco só sai 3 quando TODO arquivo é sem_usuario. Pedido do neo na loja #90 (29/12 04:06).",
+    "sem_usuario": {
+      "prefixos": [
+        "docs/",
+        ".github/",
+        "clube-app/e2e/",
+        "clube-app/guides/",
+        "clube-app/docs/",
+        "clube-app/server/test/",
+        "clube-app/server/integra/",
+        "clube-app/supabase/tests/",
+        "clube-app/supabase/rollback/",
+        "clube-app/src/test/",
+        "clube-app/playwright.config",
+        "clube-app/vitest.config",
+        "clube-app/server/vitest.config",
+        "clube-app/eslint.config",
+        "clube-app/server/eslint.config",
+        "clube-app/scripts/indexar-prints",
+        "infra/restaurar/",
+        "site/",
+        "scripts/",
+        "dados/",
+        "AGENTS.md",
+        "DECISOES.md",
+        "CHANGELOG.md",
+        "README.md",
+        "LICENSE",
+        ".gitignore",
+        ".editorconfig",
+        "clube-app/scripts/cobertura-prints.mjs",
+        "clube-app/scripts/cobertura-prints.d.mts",
+        "clube-app/scripts/github-prints.mjs"
+      ],
+      "contem": [
+        ".test.",
+        ".spec.",
+        "/__tests__/",
+        "/__mocks__/",
+        "-integra/"
+      ],
+      "sufixos": [
+        ".md"
+      ],
+      "_por_que": "documentação, CI, testes e harness não chegam ao usuário do clube; site/, scripts/ e dados/ são a bio (main), fora do clube local"
+    },
+    "backend_areas": [
+      "clube-app/server/",
+      "clube-app/supabase/",
+      "clube-app/schema.sql",
+      "robos/",
+      "infra/",
+      "deploy/",
+      "clube-app/Dockerfile",
+      "clube-app/nginx",
+      "clube-app/docker",
+      "clube-app/package",
+      "clube-app/server/package"
+    ],
+    "backend_geral": [
+      "clube-app/server/src/index.ts",
+      "clube-app/server/src/middleware/",
+      "clube-app/server/.env.example",
+      "clube-app/server/src/lib/"
+    ],
+    "backend": [
+      {
+        "palavras": [
+          "suporte",
+          "chamado"
+        ],
+        "telas": [
+          "ajuda",
+          "admin-chamados"
+        ]
+      },
+      {
+        "palavras": [
+          "moderacao",
+          "denuncia"
+        ],
+        "telas": [
+          "comunidade",
+          "radar",
+          "admin-moderacao",
+          "regras"
+        ]
+      },
+      {
+        "palavras": [
+          "cortesia"
+        ],
+        "telas": [
+          "admin-membros",
+          "perfil"
+        ]
+      },
+      {
+        "palavras": [
+          "setup_precos",
+          "setup-precos",
+          "precos-setup",
+          "setup-itens",
+          "setup_itens"
+        ],
+        "telas": [
+          "setup"
+        ]
+      },
+      {
+        "palavras": [
+          "radar_precos",
+          "radar-precos"
+        ],
+        "telas": [
+          "radar-precos"
+        ]
+      },
+      {
+        "palavras": [
+          "radar_noticias",
+          "radar_interacoes",
+          "radar-clube",
+          "routes/radar"
+        ],
+        "telas": [
+          "radar"
+        ]
+      },
+      {
+        "palavras": [
+          "vagas",
+          "oportunidade",
+          "mercado_trabalho"
+        ],
+        "telas": [
+          "mercado",
+          "admin-vagas"
+        ]
+      },
+      {
+        "palavras": [
+          "stripe",
+          "billing",
+          "cobranca",
+          "checkout",
+          "assinatura",
+          "escada"
+        ],
+        "telas": [
+          "assinar",
+          "perfil",
+          "admin-membros"
+        ]
+      },
+      {
+        "palavras": [
+          "mux",
+          "aulas_mux"
+        ],
+        "telas": [
+          "aulas",
+          "tutoriais"
+        ]
+      },
+      {
+        "palavras": [
+          "routes/conta",
+          "routes/account",
+          "conta-production",
+          "conta_idade",
+          "password-reset",
+          "login_social",
+          "tiktok-auth",
+          "chegada_configuracao",
+          "gerencia_e_2fa"
+        ],
+        "telas": [
+          "acesso",
+          "perfil"
+        ]
+      },
+      {
+        "palavras": [
+          "notification",
+          "notificac"
+        ],
+        "telas": [
+          "notificacoes"
+        ]
+      },
+      {
+        "palavras": [
+          "site-settings",
+          "site_settings",
+          "backup"
+        ],
+        "telas": [
+          "admin-config"
+        ]
+      },
+      {
+        "palavras": [
+          "espacos",
+          "leitura_anonima",
+          "posts",
+          "comment"
+        ],
+        "telas": [
+          "comunidade"
+        ]
+      },
+      {
+        "palavras": [
+          "upload"
+        ],
+        "telas": [
+          "comunidade",
+          "perfil"
+        ]
+      }
+    ]
   }
- ],
- "compartilhados": {
-  "_nota": "arquivo que muda o clube inteiro: cada persona faz a volta pelo menu (todas as telas que o papel alcança), 1 olhada por tela, antes do resto. Desde 29/12 03:xx components/common/, lib/ e hooks/ NÃO entram mais por prefixo: cada arquivo dessas pastas está ou na tela que o usa (até 5 telas, pelo grafo de imports dos heads) ou nesta lista. Arquivo novo nessas pastas cai como 'sem tela' no rotas.py (cobertura parcial + sugestão) até alguém mapear.",
-  "prefixos": [
-   "clube-app/index.html",
-   "clube-app/postcss.config",
-   "clube-app/public/",
-   "clube-app/src/App.tsx",
-   "clube-app/src/components/common/AcessoExclusivo.tsx",
-   "clube-app/src/components/common/LinkUpgrade.tsx",
-   "clube-app/src/components/common/LoadError.tsx",
-   "clube-app/src/components/common/MemberAvatar.tsx",
-   "clube-app/src/components/common/ProBadge.tsx",
-   "clube-app/src/components/common/RotuloExclusivo.tsx",
-   "clube-app/src/components/common/TextoCensurado.tsx",
-   "clube-app/src/components/layout/",
-   "clube-app/src/components/navigation/",
-   "clube-app/src/components/ui/",
-   "clube-app/src/config/app",
-   "clube-app/src/contexts/AuthContext",
-   "clube-app/src/db/",
-   "clube-app/src/hooks/index.ts",
-   "clube-app/src/hooks/useAssetUrl.ts",
-   "clube-app/src/hooks/useLiveStatus.ts",
-   "clube-app/src/hooks/useMovimento.ts",
-   "clube-app/src/hooks/usePresence.ts",
-   "clube-app/src/index.css",
-   "clube-app/src/layouts/",
-   "clube-app/src/lib/branding.ts",
-   "clube-app/src/lib/cache.ts",
-   "clube-app/src/lib/datas.ts",
-   "clube-app/src/lib/perfil.ts",
-   "clube-app/src/lib/rotas.ts",
-   "clube-app/src/lib/textos.ts",
-   "clube-app/src/lib/usuario.ts",
-   "clube-app/src/main.tsx",
-   "clube-app/src/services/index.ts",
-   "clube-app/src/services/supabase",
-   "clube-app/src/services/visitante",
-   "clube-app/src/styles/",
-   "clube-app/src/types/",
-   "clube-app/src/vite-env.d.ts",
-   "clube-app/tailwind.config",
-   "clube-app/vite.config"
-  ]
- },
- "prioridade_por_persona": {
-  "visitante": [
-   "inicio",
-   "setup",
-   "aulas",
-   "downloads",
-   "mercado",
-   "acesso",
-   "comunidade",
-   "radar",
-   "radar-precos",
-   "tutoriais",
-   "legal",
-   "regras",
-   "ajuda",
-   "busca",
-   "aulas-config",
-   "showcase-desligado",
-   "admin-painel"
-  ],
-  "membro": [
-   "acesso",
-   "setup",
-   "downloads",
-   "radar-precos",
-   "radar",
-   "comunidade",
-   "ajuda",
-   "regras",
-   "aulas",
-   "tutoriais",
-   "mercado",
-   "assinar",
-   "perfil",
-   "mensagens",
-   "busca",
-   "notificacoes",
-   "aulas-config",
-   "legal",
-   "admin-painel"
-  ],
-  "admin": [
-   "acesso",
-   "admin-painel",
-   "admin-membros",
-   "admin-vagas",
-   "admin-moderacao",
-   "admin-chamados",
-   "admin-avisos",
-   "admin-conteudo",
-   "members",
-   "inicio",
-   "ajuda",
-   "notificacoes",
-   "aulas-config",
-   "admin-config"
-  ]
- }
 }

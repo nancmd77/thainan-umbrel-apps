@@ -29,7 +29,7 @@ services:
       - ${APP_DATA_DIR}/bin:/bin-instalado:ro
       - ${APP_DATA_DIR}/data:/data
     environment:
-      BIN_REF: 79f8c1e31db60bb2d656da918fa5cf6aea5de7c5
+      BIN_REF: PENDENTE
       BIN_SHA256: |-
         22058b817a5605bc71d76ab057cb16e20b4b05a5509061a3e6b96e2b9c6ad377  auth.sh
         2034591c17fa4c64163a67e2b4e71081e43f26f629970513427f4d7fe827aadc  backend.sh
@@ -46,7 +46,7 @@ services:
         0ecb8145f3d82af1f02e5ed5cb1ab9cf5489a853e38fbfd626b2c0b61ffb0b69  missao-admin.md
         50507d7beabeaaf8c529b670de3eadfce4f2a347a9e785d7a5bbda6df56ca30f  missao-membro.md
         9c1d23c6a560682e6296c2e95684a39b8743e4237bc64dd380fb46234ac3b161  missao-visitante.md
-        6c1763608790afde44d86d70d37b28f9d586ccc6e19e6bdbeef0d7730a8f2aa9  monta_foco.py
+        a0ad20aaaefa4fdd3363d6ba02a6dab6ecf327cb22955d024d1850255ba701d8  monta_foco.py
         e0067733b5994848db5121d0de9784c49e07265ccee003717915414db805fef9  nao-e-bug.md
         968c3b481132acb9bf0567e29441bb43b988229b039c3462de710097f8f0774f  personas.json
         5aaecabcb87740f48541b54cfd49a57560c204773778effdaa1b32d12fd1cc9e  pi_agent.py
@@ -58,7 +58,7 @@ services:
         20f789ab90868baf8ad94c7b3f6f387ce8961d959fae49c59f5de70ca3239f0f  reset.sh
         e570861514a53ba1592700c5824fa26f2d6ea23777770a82d9e53662d252ccc1  resumo.py
         7c7632e07b4d170a1a63706cd911dde43adb74b1bf726502950a6f55f182eb40  rodada.sh
-        fbc373bea2f46a988674b531d4825fda364797ddfe7e78bdf806ee9c7a2658db  rotas.json
+        bcea41ff74440ce6706b4eed9b3a8b2eeca9a727ce1aacb49d613712bc0d4b07  rotas.json
         96e75ec9b60e4de404c0f00b2281166260af9f8cd0f956f52e691a1e80f0deeb  saude.sh
         9c00432ecdcab96600d408eb6e240ec052532f82320950449e71ff1dd58176ef  seed.sql
         fe5aecdd4c8c42f5d84184e9743c6048fca3efe7c5c04ec2541b4e4cf7258880  segredos.mjs
