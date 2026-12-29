@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Rede de segurança do thainan-journal-volatil (roda no host pelo umbreld, como root, depois da desinstalação).
-# Repete a limpeza mesmo sem o drop-in: se a parada foi forçada (sem SIGTERM) ou falhou, o journald pode ter ficado
-# volátil ou com a recuperação pendente. Só apaga o drop-in se for do app (root, arquivo comum, linha de marca).
-# Saída 0 = journald persistente (ou drop-in alheio mantido); 1 = recuperação ainda pendente.
+# Só age se o app deixou rastro: drop-in próprio (root, arquivo comum, linha de marca), registro de responsabilidade
+# ou recuperação pendente. Aí repete a limpeza mesmo sem o drop-in e confere que o journald voltou ao modo de antes
+# do app. Sem rastro do app, não reinicia nada (configuração volátil de outro dono fica como está).
+# Saída 0 = nada a fazer ou recuperado; 1 = recuperação ainda pendente (registrada em $P).
 set -u
-D=/etc/systemd/journald.conf.d
+D=/run/systemd/journald.conf.d
 F=$D/90-hark-journal-volatil.conf
+R=/run/hark-journal-volatil.responsavel
 P=/run/hark-journal-volatil.pendente
 MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
 log() { echo "thainan-journal-volatil post-uninstall: $*"; }
+nosso() { [ -f "$F" ] && [ ! -L "$F" ] && [ "$(stat -c %u "$F")" = 0 ] && [ "$(head -n 1 "$F")" = "$MARCA" ]; }
 estado() {
   local p fds
   p=$(timeout 10 systemctl show -p MainPID --value systemd-journald 2>/dev/null) && [ "${p:-0}" -gt 0 ] || { echo desconhecido; return; }
@@ -17,22 +20,24 @@ estado() {
   elif grep -q '^/var/log/journal/.*/system\.journal$' <<<"$fds"; then echo persistente
   else echo desconhecido; fi
 }
+if ! nosso && [ ! -e "$R" ] && [ ! -e "$P" ]; then log "nada do app para desfazer"; exit 0; fi
+anterior=$(sed -n 's/^anterior=//p' "$R" 2>/dev/null)
 ok=0
 alheio=0
-if [ -e "$F" ] || [ -L "$F" ]; then
-  if [ -f "$F" ] && [ ! -L "$F" ] && [ "$(stat -c %u "$F")" = 0 ] && [ "$(head -n 1 "$F")" = "$MARCA" ]; then
-    rm -f "$F" || { log "ERRO: rm de $F falhou"; ok=1; }
-  else
-    log "aviso: $F não é do app; não apago"; alheio=1
-  fi
-fi
+if nosso; then rm -f "$F" || { log "ERRO: rm de $F falhou"; ok=1; }
+elif [ -e "$F" ] || [ -L "$F" ]; then log "aviso: $F não é do app; não apago"; alheio=1; fi
 rmdir "$D" 2>/dev/null || true
+timeout 25 systemctl restart systemd-journald || { log "ERRO: restart do journald falhou"; ok=1; }
+timeout 25 journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
 e=$(estado)
-if [ -e "$P" ] || [ "$e" != persistente ]; then
-  timeout 25 systemctl restart systemd-journald || { log "ERRO: restart do journald falhou"; ok=1; }
-  timeout 25 journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
-  e=$(estado)
+if [ "$alheio" = 1 ]; then log "aviso: arquivo alheio no caminho do app; modo '$e' não é conferido"
+else case "${anterior:-}" in
+  volatil) [ "$e" = volatil ] || { log "ERRO: journald '$e', antes do app era volatil"; ok=1; } ;;
+  *) [ "$e" = persistente ] || { log "ERRO: journald '$e', antes do app era '${anterior:-?}'"; ok=1; } ;;
+esac; fi
+if [ "$ok" = 0 ]; then
+  rm -f "$R" "$P"; log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
 fi
-if [ "$e" != persistente ] && [ "$alheio" = 0 ]; then log "ERRO: journald '$e' (esperado persistente)"; ok=1; fi
-if [ "$ok" = 0 ]; then rm -f "$P"; log "ok: journald $e"; else date -u '+%F %T UTC hook: limpeza incompleta' > "$P" 2>/dev/null; fi
-exit "$ok"
+if date -u '+%F %T UTC hook: limpeza incompleta' > "$P" 2>/dev/null; then log "ERRO: pendente registrada em $P (reboot desfaz)"
+else log "ERRO: limpeza incompleta e não consegui registrar $P (reboot desfaz)"; fi
+exit 1

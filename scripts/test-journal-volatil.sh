@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Testes do thainan-journal-volatil SEM host real: o script do compose roda sem o nsenter, num namespace próprio
 # (mount + rede, só lo) com tmpfs em /etc/systemd, /run e /var/log, e um systemd-journald falso (processo que segura
-# o system.journal em /run/log/journal ou /var/log/journal conforme os drop-ins). O teste em VM real é o job e2e do
-# workflow thainan-journal-volatil-testes.yml. Uso: bash scripts/test-journal-volatil.sh
+# o system.journal em /run/log/journal ou /var/log/journal conforme os drop-ins de /etc e /run, último nome vence).
+# Se qualquer montagem ou a checagem de tmpfs falhar, aborta ANTES de qualquer cenário. Nunca rodar no Nonve.
+# O teste com systemd real é o job e2e-vm (VM descartável do GitHub). Uso: bash scripts/test-journal-volatil.sh
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -13,6 +14,7 @@ c = yaml.safe_load(open(sys.argv[1]))['services']['journal']['command'][0].repla
 assert 'nsenter -t 1 -m -- "$@"' in c, 'nsenter deve entrar só no mount namespace'
 c = c.replace('timeout "$t" nsenter -t 1 -m -- "$@"', 'timeout "$t" "$@"').replace('sleep 3600', 'sleep 1')
 c = c.replace('TC=5', 'TC=2').replace('TL=25', 'TL=3')
+c = c.replace('trap parar TERM INT\n', 'trap parar TERM INT\n[ -n "${PAUSA_INICIO:-}" ] && sleep 1\n', 1)
 open(sys.argv[2], 'w').write(c)
 PY
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
@@ -27,7 +29,11 @@ case "$1" in
     [ -e "$T/lento" ] && sleep "$(cat "$T/lento")"
     [ -e "$T/lento-1" ] && { rm -f "$T/lento-1"; sleep 2; }
     [ -s /run/fakej.pid ] && kill "$(cat /run/fakej.pid)" 2>/dev/null
-    if grep -qs '^Storage=volatile' /etc/systemd/journald.conf.d/*.conf; then j=/run/log/journal/m; else j=/var/log/journal/m; fi
+    st=auto
+    for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
+      v=$(sed -n "s/^Storage=//p" "$f" | tail -n 1); [ -n "$v" ] && st=$v
+    done
+    if [ "$st" = volatile ]; then j=/run/log/journal/m; else j=/var/log/journal/m; fi
     mkdir -p "$j"
     setsid bash -c 'exec 3>>"$1"; exec sleep 100000' _ "$j/system.journal" </dev/null >/dev/null 2>&1 &
     echo $! > /run/fakej.pid ;;
@@ -40,74 +46,108 @@ echo "journalctl $*" >> "$T/calls"
 exit 0
 EOF
 chmod +x "$T/bin/"*
-# shellcheck disable=SC2016 # o bloco expande dentro do namespace
-unshare -r -m -n env T="$T" PATH="$T/bin:$PATH" bash -uo pipefail -c '
-mount -t tmpfs t /run; mount -t tmpfs t /etc/systemd; mount -t tmpfs t /var/log; mkdir -p /run/log /var/log/journal
-D=/etc/systemd/journald.conf.d; F=$D/90-hark-journal-volatil.conf; P=/run/hark-journal-volatil.pendente
+cat > "$T/isola.sh" <<'EOF'
+set -euo pipefail
+[ -n "${FALHA_MOUNT:-}" ] && mount -t tmpfs t /nao-existe-hjv
+mount -t tmpfs t /run
+mount -t tmpfs t /etc/systemd
+mount -t tmpfs t /var/log
+for d in /run /etc/systemd /var/log; do [ "$(stat -f -c %T "$d")" = tmpfs ] || { echo "ISOLAMENTO FALHOU: $d não é tmpfs"; exit 97; }; done
+[ "$(tail -n +3 /proc/net/dev | grep -vc '^ *lo:')" = 0 ] || { echo "ISOLAMENTO FALHOU: rede"; exit 97; }
+mkdir -p /run/log /var/log/journal
+exec bash "$T/corpo.sh"
+EOF
+cat > "$T/corpo.sh" <<'EOF'
+set -uo pipefail
+echo "corpo: cenários começando"
+ED=/etc/systemd/journald.conf.d; D=/run/systemd/journald.conf.d; F=$D/90-hark-journal-volatil.conf
+R=/run/hark-journal-volatil.responsavel; P=/run/hark-journal-volatil.pendente
 n=0
 falha() { kill "$(cat /run/fakej.pid)" 2>/dev/null; echo "FALHOU ($cen): $*"; echo "--- saída"; cat "$T/o" 2>/dev/null; echo "--- chamadas"; cat "$T/calls" 2>/dev/null; exit 1; }
 estado() { p=$(cat /run/fakej.pid); l=$(for f in /proc/$p/fd/*; do readlink "$f"; done 2>/dev/null); case "$l" in *"/run/log/journal/"*) echo volatil ;; *) echo persistente ;; esac; }
-reset() { cen=$1; n=$((n+1)); rm -f "$T"/falha-* "$T"/lento* "$P"; rm -rf "$D"; : > "$T/calls"; systemctl restart systemd-journald; : > "$T/calls"; }
+reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED"; systemctl restart systemd-journald; : > "$T/calls"; }
 partir() { sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; for _ in $(seq 50); do grep -q "volátil ativo\|ERRO" "$T/o" 2>/dev/null && break; sleep 0.1; done; }
 parar() { kill -TERM "$pid"; wait "$pid"; rc=$?; }
+forcar() { kill -9 "$pid"; wait "$pid" 2>/dev/null; }
+sem_restart() { ! grep -q "systemctl restart" "$T/calls"; }
 
-reset "arquivo alheio antes da 1ª partida"
-mkdir -p "$D"; printf "[Journal]\nStorage=persistent\n" > "$F"; chmod 600 "$F"; antes=$(sha256sum "$F"); j0=$(cat /run/fakej.pid)
+reset "arquivo alheio antes da 1ª partida: erro sem nenhuma alteração"
+mkdir -p "$D"; printf "[Journal]\nStorage=persistent\n" > "$F"; chmod 600 "$F"; h=$(sha256sum "$F"); j0=$(cat /run/fakej.pid)
 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
-[ $rc != 0 ] || falha "devia sair com erro"
-[ "$(sha256sum "$F")" = "$antes" ] && [ "$(stat -c %a "$F")" = 600 ] || falha "mexeu no arquivo alheio"
-grep -q restart "$T/calls" && falha "reiniciou o journald"; [ "$(cat /run/fakej.pid)" = "$j0" ] || falha "journald mudou"
+[ $rc != 0 ] && [ "$(sha256sum "$F")" = "$h" ] && [ "$(stat -c %a "$F")" = 600 ] || falha "mexeu (rc=$rc)"
+sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && [ ! -e "$R" ] || falha "reiniciou ou registrou responsabilidade"
 [ -z "$(ls -A "$D" | grep -v 90-hark)" ] || falha "sobrou temporário"
 
 reset "symlink alheio"
 mkdir -p "$D"; ln -s /dev/null "$F"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
-[ $rc != 0 ] && [ -L "$F" ] && [ "$(readlink "$F")" = /dev/null ] || falha "symlink"
-grep -q restart "$T/calls" && falha "reiniciou o journald"
+[ $rc != 0 ] && [ -L "$F" ] && [ "$(readlink "$F")" = /dev/null ] && sem_restart && [ ! -e "$R" ] || falha "symlink"
+
+reset "instalação recusada seguida de desinstalação (hook não toca no journald)"
+mkdir -p "$D"; printf "x\n" > "$F"; sh "$T/run.sh" > "$T/o" 2>&1; bash "$T/hook" > "$T/o" 2>&1; rc=$?
+[ $rc = 0 ] && [ -e "$F" ] && sem_restart || falha "hook rc=$rc"
 
 reset "partida e parada normais"
 partir; [ "$(estado)" = volatil ] || falha "não ficou volátil"
 [ "$(head -n1 "$F")" = "# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para." ] || falha "marca"
-[ "$(stat -c %a "$F")" = 644 ] || falha "modo"; [ "$(grep -c "restart" "$T/calls")" = 1 ] || falha "1 restart na partida"
-grep -q "isolamento: nsenter só enxerga lo" "$T/o" || falha "isolamento"
-parar; [ $rc = 0 ] && [ ! -e "$F" ] && [ ! -d "$D" ] && [ "$(estado)" = persistente ] && [ ! -e "$P" ] || falha "parada rc=$rc"
+[ "$(stat -c %a "$F")" = 644 ] && [ "$(cat "$R")" = "anterior=persistente" ] || falha "modo ou responsabilidade"
+[ "$(grep -c "systemctl restart" "$T/calls")" = 1 ] && grep -q "isolamento: nsenter só enxerga lo" "$T/o" || falha "restart/isolamento"
+parar; [ $rc = 0 ] && [ ! -e "$F" ] && [ ! -d "$D" ] && [ "$(estado)" = persistente ] && [ ! -e "$P" ] && [ ! -e "$R" ] || falha "parada rc=$rc"
 grep -q "journalctl --flush" "$T/calls" || falha "flush"
 
 reset "idempotente (parada forçada e nova partida)"
-partir; kill -9 "$pid"; wait "$pid" 2>/dev/null; : > "$T/calls"; partir
-grep -q "drop-in já igual" "$T/o" || falha "não viu o arquivo igual"; grep -q restart "$T/calls" && falha "reiniciou sem precisar"
+partir; forcar; : > "$T/calls"; partir
+grep -q "drop-in já igual" "$T/o" && sem_restart || falha "reiniciou sem precisar"
 parar; [ $rc = 0 ] || falha "parada"
 
-reset "parada não apaga arquivo alheio"
+reset "SIGTERM antes da 1ª escrita: nada feito, nada desfeito"
+PAUSA_INICIO=1 sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; sleep 0.3; parar
+[ $rc = 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart && grep -q "nada do app para desfazer" "$T/o" || falha "rc=$rc"
+
+reset "SIGTERM durante a partida"
+touch "$T/lento-1"; sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; sleep 0.7; parar
+[ $rc = 0 ] && [ ! -e "$F" ] && [ "$(estado)" = persistente ] && [ ! -e "$R" ] || falha "rc=$rc"
+
+reset "parada não apaga arquivo alheio e não cria pendente"
 partir; printf "[Journal]\nStorage=volatile\n" > "$F"; parar
-[ $rc = 0 ] && [ -e "$F" ] && grep -q "não é do app" "$T/o" || falha "apagou ou errou (rc=$rc)"
+[ $rc = 0 ] && [ -e "$F" ] && [ ! -e "$P" ] && grep -q "não é do app" "$T/o" || falha "rc=$rc"
+
+reset "outro drop-in legitimamente volátil continua valendo"
+mkdir -p "$ED"; printf "[Journal]\nStorage=volatile\n" > "$ED/50-admin.conf"; systemctl restart systemd-journald; : > "$T/calls"
+partir; [ "$(cat "$R")" = "anterior=volatil" ] || falha "anterior"
+parar; [ $rc = 0 ] && [ "$(estado)" = volatil ] && [ -e "$ED/50-admin.conf" ] && [ ! -e "$P" ] || falha "rc=$rc"
+
+reset "drop-in alheio com prioridade (journald não fica volátil): erro e desfaz"
+mkdir -p "$ED"; printf "[Journal]\nStorage=persistent\n" > "$ED/99-admin.conf"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] && [ -e "$ED/99-admin.conf" ] || falha "rc=$rc"
 
 reset "falha de restart na parada"
 partir; touch "$T/falha-restart"; parar
-[ $rc != 0 ] && [ -e "$P" ] && grep -q "recuperação pendente" "$T/o" || falha "rc=$rc ou sem pendente"
+[ $rc != 0 ] && [ -e "$P" ] && grep -q "recuperação pendente registrada" "$T/o" || falha "rc=$rc"
 
 reset "falha de flush na parada"
 partir; touch "$T/falha-flush"; parar
-[ $rc != 0 ] && [ -e "$P" ] || falha "rc=$rc ou sem pendente"
+[ $rc != 0 ] && [ -e "$P" ] || falha "rc=$rc"
 
 reset "timeout do restart na parada"
 partir; echo 10 > "$T/lento"; t0=$(date +%s); parar; dt=$(( $(date +%s) - t0 ))
 [ $rc != 0 ] && [ -e "$P" ] && [ $dt -lt 12 ] || falha "rc=$rc dt=$dt"
 
-reset "SIGTERM durante a partida"
-touch "$T/lento-1"; sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; sleep 0.7; parar
-[ $rc = 0 ] && [ ! -e "$F" ] && [ "$(estado)" = persistente ] || falha "rc=$rc"
+reset "falha ao registrar a pendente não é declarada como registrada"
+partir; touch "$T/falha-restart"; mkdir -p "$P"; parar
+[ $rc != 0 ] && grep -q "NÃO consegui registrar" "$T/o" && ! grep -q "pendente registrada" "$T/o" || falha "rc=$rc"
 
 reset "erro do restart na partida desfaz"
 touch "$T/falha-restart"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 [ $rc != 0 ] && [ ! -e "$F" ] || falha "não desfez (rc=$rc)"
 
 reset "hook depois de parada forçada"
-partir; kill -9 "$pid"; wait "$pid" 2>/dev/null; [ "$(estado)" = volatil ] || falha "pré"
+partir; forcar; [ "$(estado)" = volatil ] || falha "pré"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
-[ $rc = 0 ] && [ ! -e "$F" ] && [ "$(estado)" = persistente ] || falha "hook rc=$rc"
+[ $rc = 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] || falha "hook rc=$rc"
 
-reset "hook sem drop-in com journald ainda volátil"
-partir; kill -9 "$pid"; wait "$pid" 2>/dev/null; rm -f "$F"
+reset "hook sem drop-in, com responsabilidade registrada e journald volátil"
+partir; forcar; rm -f "$F"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc = 0 ] && [ "$(estado)" = persistente ] && grep -q "systemctl restart" "$T/calls" || falha "hook rc=$rc"
 
@@ -116,13 +156,24 @@ echo x > "$P"; bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc = 0 ] && [ ! -e "$P" ] && grep -q "journalctl --flush" "$T/calls" || falha "hook rc=$rc"
 
 reset "hook com falha devolve erro e registra"
-partir; kill -9 "$pid"; wait "$pid" 2>/dev/null; touch "$T/falha-restart"
+partir; forcar; touch "$T/falha-restart"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc != 0 ] && [ -e "$P" ] || falha "hook rc=$rc"
 
-reset "hook não apaga drop-in alheio"
-mkdir -p "$D"; printf "x\n" > "$F"; bash "$T/hook" > "$T/o" 2>&1; rc=$?
-[ $rc = 0 ] && [ -e "$F" ] || falha "hook rc=$rc"
+reset "hook sem rastro do app com journald volátil de outro dono: não toca"
+mkdir -p "$ED"; printf "[Journal]\nStorage=volatile\n" > "$ED/50-admin.conf"; systemctl restart systemd-journald; : > "$T/calls"
+bash "$T/hook" > "$T/o" 2>&1; rc=$?
+[ $rc = 0 ] && sem_restart && [ "$(estado)" = volatil ] || falha "hook rc=$rc"
+
 kill "$(cat /run/fakej.pid)" 2>/dev/null
 echo "OK: $n cenários"
-'
+EOF
+US=(unshare -m -n); [ "$(id -u)" = 0 ] || US=(unshare -r -m -n)
+# 1) montagem que falha: aborta antes de qualquer cenário
+if out=$(FALHA_MOUNT=1 "${US[@]}" env T="$T" PATH="$T/bin:$PATH" bash "$T/isola.sh" 2>&1); then
+  echo "FALHOU: montagem com erro não abortou"; exit 1
+fi
+if grep -q "corpo: cenários" <<<"$out"; then echo "FALHOU: corpo rodou com montagem falha"; exit 1; fi
+echo "ok: montagem falha aborta antes dos cenários"
+# 2) cenários
+"${US[@]}" env T="$T" PATH="$T/bin:$PATH" bash "$T/isola.sh"
