@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import tempfile
@@ -35,9 +36,9 @@ class ReceptorTest(unittest.TestCase):
     def setUp(self):
         self.seg = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.fonte = heredoc('thainan-pr-agent', 'receptor.py')
-        script = self.seg / 'receptor.py'
-        script.write_text(self.fonte, encoding='utf-8')
-        spec = importlib.util.spec_from_file_location('receptor', script)
+        self.script = self.seg / 'receptor.py'
+        self.script.write_text(self.fonte, encoding='utf-8')
+        spec = importlib.util.spec_from_file_location('receptor', self.script)
         self.receptor = importlib.util.module_from_spec(spec)
         with patch.dict(os.environ, {'RECEPTOR_SEG': str(self.seg)}):
             spec.loader.exec_module(self.receptor)
@@ -100,9 +101,86 @@ class ReceptorTest(unittest.TestCase):
         self.assertTrue(st.encode() not in corpo and b'codigo-ficticio' not in corpo,
                         'resposta ecoa parâmetros do callback')
 
+    def carregar_sem_expor_token(self):
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            token = self.receptor.carregar_token(self.receptor.TOKF)
+        self.assertTrue(token not in saida.getvalue(), 'regeneração expõe o token')
+        return token
+
+    def status_setup(self, sufixo):
+        handler = self.receptor.H.__new__(self.receptor.H)
+        handler.path = '/setup' + sufixo
+        handler.manda = Mock()
+        handler.do_GET()
+        return handler.manda.call_args.args[0]
+
+    def test_regenera_token_vazio_espacos_truncado_ou_invalido(self):
+        arquivo = Path(self.receptor.TOKF)
+        for indice, conteudo in enumerate(('', ' \n\t', 'curto', '!' * 32)):
+            with self.subTest(caso=indice):
+                arquivo.write_text(conteudo, encoding='utf-8')
+                token = self.carregar_sem_expor_token()
+                self.assertTrue(self.receptor.token_valido(token))
+                self.assertEqual(stat.S_IMODE(arquivo.stat().st_mode), 0o600)
+                self.receptor.TOKEN = token
+                self.assertEqual(self.status_setup(''), 403)
+                self.assertEqual(self.status_setup('?t='), 403)
+
+    def test_token_ignora_temporario_interrompido(self):
+        arquivo = Path(self.receptor.TOKF)
+        resto = self.seg / '.setup-token.interrompido'
+        resto.write_text('parcial', encoding='utf-8')
+        for destino_vazio in (False, True):
+            with self.subTest(destino_vazio=destino_vazio):
+                if destino_vazio:
+                    arquivo.write_bytes(b'')
+                token = self.carregar_sem_expor_token()
+                self.assertTrue(self.receptor.token_valido(token))
+                self.assertEqual(stat.S_IMODE(arquivo.stat().st_mode), 0o600)
+                self.assertEqual(list(self.seg.glob('.setup-token.*')), [resto])
+
+    def test_token_valido_existente_preservado_byte_a_byte(self):
+        arquivo = Path(self.receptor.TOKF)
+        token = 'A_-1' * 8
+        conteudo = f' {token}\n'.encode()
+        arquivo.write_bytes(conteudo)
+        self.assertTrue(self.carregar_sem_expor_token() == token)
+        self.assertTrue(arquivo.read_bytes() == conteudo)
+
+    def test_token_confere_rejeita_vazios_e_usa_compare_digest(self):
+        receptor = self.receptor
+        token = 'A_-1' * 8
+        for recebido, esperado in (('', ''), ('', token), (token, ''), (None, token),
+                                   (token, None), (token, 'curto')):
+            self.assertFalse(receptor.token_confere(recebido, esperado))
+        with patch.object(receptor.hmac, 'compare_digest', wraps=receptor.hmac.compare_digest) as comparar:
+            self.assertTrue(receptor.token_confere(token, token))
+            self.assertFalse(receptor.token_confere(token[:-1], token))
+        self.assertTrue([chamada.args for chamada in comparar.call_args_list] ==
+                        [(token.encode(), token.encode()), (token[:-1].encode(), token.encode())])
+
+    def test_setup_recusa_token_ausente_ou_vazio_mesmo_com_app(self):
+        for existe in (False, True):
+            with self.subTest(existe=existe):
+                if existe:
+                    Path(self.receptor.APPJ).write_text('{"id":1}', encoding='utf-8')
+                for token in ('', 'A_-1' * 8):
+                    self.receptor.TOKEN = token
+                    self.assertEqual(self.status_setup(''), 403)
+                    self.assertEqual(self.status_setup('?t='), 403)
+
+    def test_token_invalido_apos_publicacao_impede_servidor(self):
+        with (patch.dict(os.environ, {'RECEPTOR_SEG': str(self.seg)}),
+              patch('os.replace'), patch('http.server.ThreadingHTTPServer') as servidor,
+              self.assertRaises(SystemExit) as erro):
+            runpy.run_path(str(self.script), run_name='__main__')
+        self.assertTrue(erro.exception.code)
+        servidor.assert_not_called()
+
     def test_log_partida_nao_expoe_token(self):
         arquivo = self.seg / 'setup-token'
-        token = arquivo.read_text()
+        token = self.carregar_sem_expor_token()
         self.assertTrue(token)
         self.assertEqual(stat.S_IMODE(arquivo.stat().st_mode), 0o600)
         saida = io.StringIO()

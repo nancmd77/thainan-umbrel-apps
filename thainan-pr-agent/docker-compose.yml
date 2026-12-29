@@ -368,7 +368,7 @@ services:
         # Leia o token diretamente em data/segredos/setup-token (0600, acesso autorizado ao disco) para abrir /setup.
         # Para rotacionar, apague data/segredos/setup-token e reinicie o app: o receptor gera outro.
         # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai no log.
-        import hmac, html, json, os, secrets, threading, time
+        import hmac, html, json, os, re, secrets, tempfile, threading, time
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.parse import parse_qs, urlparse
         from urllib.request import Request, urlopen
@@ -379,13 +379,57 @@ services:
         HOST = os.environ.get("PUBLIC_HOST", "pr-agent.thainancaldeira.com.br")
         NOME = os.environ.get("GITHUB_APP_NAME", "pr-agent-nonve-nancmd77")
         PORTA = int(os.environ.get("RECEPTOR_PORT", "8080"))
-        os.makedirs(SEG, exist_ok=True)
-        if not os.path.exists(TOKF):
-            fd = os.open(TOKF, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_urlsafe(24))
-        with open(TOKF, encoding="utf-8") as f:
-            TOKEN = f.read().strip()
+        TOKEN = ""
+
+
+        def token_valido(valor) -> bool:
+            return isinstance(valor, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,}", valor) is not None
+
+
+        def carregar_token(caminho) -> str:
+            def ler():
+                try:
+                    with open(caminho, encoding="utf-8") as f:
+                        return f.read().strip()
+                except (FileNotFoundError, UnicodeDecodeError):
+                    return ""
+
+            valor = ler()
+            if token_valido(valor):
+                return valor
+
+            pasta = os.path.dirname(os.path.abspath(caminho))
+            # Só o destino é lido: temporários de uma interrupção nunca viram credenciais.
+            fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".setup-token.")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(secrets.token_urlsafe(24))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, caminho)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            try:
+                fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass  # Nem todo sistema de arquivos permite fsync da pasta.
+
+            valor = ler()
+            if not token_valido(valor):
+                raise ValueError("setup-token inválido após publicação")
+            print("[receptor] setup-token ausente ou inválido: gerado outro em data/segredos/setup-token (0600)", flush=True)
+            return valor
+
+
+        def token_confere(recebido, esperado) -> bool:
+            if not recebido or not token_valido(esperado):
+                return False
+            return hmac.compare_digest(recebido.encode(), esperado.encode())
 
 
         def ttl_state(valor):
@@ -476,13 +520,13 @@ services:
             def do_GET(self):
                 u = urlparse(self.path)
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                ja = app_publico()
                 if u.path.rstrip("/") == "/setup":
+                    if not token_confere(q.get("t"), TOKEN):
+                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado. Leia data/segredos/setup-token (0600).</p>"))
+                    ja = app_publico()
                     if ja:
                         return self.manda(200, pagina("GitHub App já criado", '<p><a href="' + html.escape(ja.get("html_url") or "") +
                                                       '">' + html.escape(ja.get("name") or "") + '</a></p>'))
-                    if not hmac.compare_digest(q.get("t", "").encode(), TOKEN.encode()):
-                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado. Leia data/segredos/setup-token (0600).</p>"))
                     with trava:
                         st = estados.novo(time.monotonic())
                     m = html.escape(json.dumps(MANIFESTO), quote=True)
@@ -498,7 +542,7 @@ services:
                         valido = estados.consumir(st, time.monotonic())
                     if not valido or not code or not code.replace("-", "").replace("_", "").isalnum():
                         return self.manda(400, pagina("Pedido inválido", "<p>Pedido inválido ou expirado. Abra o /setup de novo.</p>"))
-                    if ja:
+                    if app_publico():
                         return self.manda(200, pagina("GitHub App já criado", "<p>Nada a fazer.</p>"))
                     try:
                         req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
@@ -539,6 +583,11 @@ services:
 
 
         if __name__ == "__main__":
+            try:
+                os.makedirs(SEG, exist_ok=True)
+                TOKEN = carregar_token(TOKF)
+            except (OSError, ValueError) as erro:
+                raise SystemExit("[receptor] setup-token indisponível (" + type(erro).__name__ + ")") from None
             log_partida()
             ThreadingHTTPServer(("0.0.0.0", PORTA), H).serve_forever()
         FIM_RECEPTOR
