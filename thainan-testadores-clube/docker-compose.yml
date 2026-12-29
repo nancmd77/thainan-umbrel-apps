@@ -29,7 +29,7 @@ services:
       - ${APP_DATA_DIR}/bin:/bin-instalado:ro
       - ${APP_DATA_DIR}/data:/data
     environment:
-      BIN_REF: 3b05a6f092cdae94d2cbdf02650d21e6277558dd
+      BIN_REF: PENDENTE
       BIN_SHA256: |-
         22058b817a5605bc71d76ab057cb16e20b4b05a5509061a3e6b96e2b9c6ad377  auth.sh
         2034591c17fa4c64163a67e2b4e71081e43f26f629970513427f4d7fe827aadc  backend.sh
@@ -41,7 +41,7 @@ services:
         30b07b2b556fbe2f61086247da7632d47cedd1a41877f895525df568d246ebcc  esperado.md
         8a4e1d0c015ea994c3761763ae63cf3058f58d57572f624b8d54014deff3bca5  fwd.mjs
         38c958fb6becfe1c7a1d2a672c078822dcfbf72704ded5b22b6a22c91c1ceedf  gw.sh
-        5793b5ceaee74f94233d7b6a60a8243f4fc32af1aa8cfc346fb2b0bcf46ceee1  llm.sh
+        247bafe6110c152d414a836af0a52e7d1b5ae8858d6f7dd89d34efa8742d0784  llm.sh
         740717cf7d5b332b0bdc766be46f5a8a35352e0de73ee407f88f87194550cfcd  migra.sh
         0ecb8145f3d82af1f02e5ed5cb1ab9cf5489a853e38fbfd626b2c0b61ffb0b69  missao-admin.md
         50507d7beabeaaf8c529b670de3eadfce4f2a347a9e785d7a5bbda6df56ca30f  missao-membro.md
@@ -62,6 +62,7 @@ services:
         96e75ec9b60e4de404c0f00b2281166260af9f8cd0f956f52e691a1e80f0deeb  saude.sh
         9c00432ecdcab96600d408eb6e240ec052532f82320950449e71ff1dd58176ef  seed.sql
         fe5aecdd4c8c42f5d84184e9743c6048fca3efe7c5c04ec2541b4e4cf7258880  segredos.mjs
+        a248283b4ca238d95d08ed3c68438d20bf48d0b8be655309d296be168fa1a2ff  sonda.sh
         24a1840238b35dadaec3e7fa86a45fa1e20f24172066a53f390bcf7e2328ac74  testers.sh
         e0b497fa661bb4300f64c4d996419ad9aade56ae1c8c90dceece5484455a0ac8  wat-patch.mjs
     entrypoint: ["/bin/sh", "-c"]
