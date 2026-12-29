@@ -1,5 +1,6 @@
 [config]
-model = "inception/mercury-3"
+# CLIProxy do Nonve; endpoint e chave vêm do workflow (OPENAI__API_BASE, OPENAI__KEY).
+model = "openai/clube-ia"
 fallback_models = []
 # Limite conservador para um modelo ainda ausente do catálogo de tokens do agente.
 custom_model_max_tokens = 128000
