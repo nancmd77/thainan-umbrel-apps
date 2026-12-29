@@ -4,6 +4,14 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-vagas-clube
 
+### 0.2.1 - (data da tag, no merge)
+
+- Tag: `thainan-vagas-clube-v0.2.1` (criar no merge, anotada).
+- O que mudou: pacote `robo/`, `laco.py`, `docker-compose.yml` e `umbrel-app.yml` idênticos a pagina-bio `robos/vagas-coletor` em `02bc0980c204ca184e11b981fc38f5108ea48a5d` (merge da PR #287 na clube/roost-base), montados por `montar-pacote.sh`; na loja muda só o `REF`. A IA passa a ser só o alias `clube-ia(low)` do CLIProxy (`MODELO` aceita apenas `clube-ia` ou `clube-ia(<esforço>)`; HTTP 429/5xx contam como "ia indisponível", sem trocar de modelo) e há uma nova tentativa quando a IA responde fora do formato (JSON inválido ou fora do esquema). `__version__` do robô agora acompanha o app: User-Agent `thainan-vagas-clube/0.2.1` (na 0.2.0 saía `0.1.0`).
+- Imagem do robô igual à 0.2.0: `python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76` (conferida no Docker Hub em 2026-12-29).
+- `REF` fixado em `dbb677f81d4622947f18516d636188dcdfb2edab` (commit do pacote nesta loja).
+- Como desfazer: voltar à tag `thainan-vagas-clube-v0.2.0` (`update_app`); o estado em `data/` fica. Coletor segue desligado até decisão.
+
 ### 0.2.0 - (data da tag, no merge)
 
 - Tag: `thainan-vagas-clube-v0.2.0` (criar no merge, anotada). A versão `0.1.0` nunca foi publicada.

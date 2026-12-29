@@ -7,7 +7,8 @@ import unicodedata
 from . import filtro, limpeza, rede
 
 BASE = "https://cliproxy.thainancaldeira.com.br/v1"
-MODELO = "gpt-6.2-sol(low)"
+MODELO = "clube-ia(low)"
+MODELO_PERMITIDO = re.compile(r"clube-ia(?:\([a-z0-9]{1,16}\))?")
 OPCOES = {
     "e_vaga": ("sim", "nao", "talvez"), "tipo": ("vaga", "freela"),
     "nivel": ("iniciante", "pleno", "avancado", None), "regiao": ("brasil", "gringa"),
@@ -110,6 +111,10 @@ Mesmo se e_vaga for "nao", use o mesmo esquema. Inclua só os campos acima. Nenh
 
 
 class FalhaIA(Exception):
+    pass
+
+
+class IAIndisponivel(FalhaIA):
     pass
 
 
@@ -338,6 +343,8 @@ def classificar(titulo, trecho, nome_rede, *, base, chave, modelo, formato_json=
         for tentativa in range(2):
             with rede.abrir(url, corpo=rede.json_bytes(payload), headers=headers, timeout=60) as r:
                 status = r.getcode()
+                if status == 429 or 500 <= status <= 599:
+                    raise IAIndisponivel(f"ia indisponível: HTTP {status}")
                 if status != 200:
                     raise FalhaIA(f"ia: HTTP {status}")
                 resposta = rede.ler_json(rede.ler_bytes(r, 128 * 1024))
@@ -345,15 +352,25 @@ def classificar(titulo, trecho, nome_rede, *, base, chave, modelo, formato_json=
             conteudo = escolha["message"]["content"]
             if not isinstance(conteudo, str) or escolha.get("finish_reason") in ("length", "content_filter"):
                 raise ValueError
+            instrucao = "Devolva só o objeto JSON completo, com todos os campos pedidos."
             try:
-                dados = validar(rede.ler_json(conteudo))
-            except TextoInseguro as exc:
+                objeto = rede.ler_json(conteudo)
+            except ValueError:
                 if tentativa:
                     raise
-                payload["messages"][0]["content"] += (
-                    f"\nResposta anterior recusada: {exc}. Corrija o título e o resumo e devolva o JSON.")
+                motivo = "a resposta não era um objeto JSON"
             else:
-                break
+                try:
+                    dados = validar(objeto)
+                except (ForaDoEsquema, TextoInseguro) as exc:
+                    if tentativa:
+                        raise
+                    motivo = str(exc)
+                    if isinstance(exc, TextoInseguro):
+                        instrucao = "Corrija o título e o resumo e devolva o JSON."
+                else:
+                    break
+            payload["messages"][0]["content"] += f"\nResposta anterior recusada: {motivo}. {instrucao}"
     except (*rede.ERROS_HTTP, KeyError, IndexError, TypeError, AttributeError):
         raise FalhaIA("falha de rede ou resposta inválida da ia") from None
     if links_permitidos is None:

@@ -55,39 +55,44 @@ def candidatos(resultados, banco, instante, contas):
             yield post, visto, titulo, trecho, sinais, links
 
 
-def _configurar_ia(segredos):
+def _opcoes_ia():
     formato = os.environ.get("IA_RESPONSE_FORMAT", "json_object")
-    if not segredos["cliproxy-key"]:
-        raise Falha(FALHA_IA, "falta configurar cliproxy-key")
     if formato not in ("json_object", "omitido"):
         raise Falha(ERRO, "IA_RESPONSE_FORMAT inválido")
-    return dict(base=os.environ.get("CLIPROXY_URL", ia.BASE), chave=segredos["cliproxy-key"],
-                modelo=os.environ.get("MODELO", ia.MODELO), formato_json=formato == "json_object")
+    modelo = os.environ.get("MODELO", ia.MODELO)
+    if not ia.MODELO_PERMITIDO.fullmatch(modelo):
+        raise Falha(ERRO, "MODELO inválido; use clube-ia ou clube-ia(<esforço>)")
+    return dict(base=os.environ.get("CLIPROXY_URL", ia.BASE), modelo=modelo, formato_json=formato == "json_object")
 
 
-def _classificar(candidatas, banco, segredos, contas):
+def _classificar(candidatas, banco, segredos, opcoes_ia, contas):
     vagas = []
     config = None
-    tentadas = falhas_seguidas = 0
+    tentadas = falhas_seguidas = indisponiveis_na_sequencia = 0
     for post, visto, titulo, trecho, sinais, links in candidatas:
         if config is None:
-            config = _configurar_ia(segredos)
+            chave = segredos["cliproxy-key"]
+            if not chave:
+                raise Falha(FALHA_IA, "falta configurar cliproxy-key")
+            config = dict(opcoes_ia, chave=chave)
         tentadas += 1
         try:
             classificada = ia.classificar(titulo, trecho, post.rede, links_permitidos=links, **config)
         except (ia.TextoInseguro, ia.ForaDoEsquema) as exc:
-            falhas_seguidas = 0
+            falhas_seguidas = indisponiveis_na_sequencia = 0
             contas["fora_do_esquema"] += isinstance(exc, ia.ForaDoEsquema)
             print(str(exc), flush=True)  # Só o motivo fixo, nunca a saída da IA.
             continue
         except ia.FalhaIA as exc:
             contas["falhas_ia"] += 1
             falhas_seguidas += 1
+            indisponiveis_na_sequencia += isinstance(exc, ia.IAIndisponivel)
             print(str(exc), flush=True)
             if falhas_seguidas == 3:
-                raise Falha(FALHA_IA, "ia sem resposta em 3 candidatos seguidos") from None
+                motivo = "ia indisponível" if indisponiveis_na_sequencia == falhas_seguidas else "ia sem resposta"
+                raise Falha(FALHA_IA, f"{motivo} em 3 candidatos seguidos") from None
             continue
-        falhas_seguidas = 0
+        falhas_seguidas = indisponiveis_na_sequencia = 0
         contas["classificadas"] += 1
         if classificada.pop("e_vaga") == "nao":
             banco.marcar([post.chave], dedupe.NAO_VAGA)
@@ -128,6 +133,7 @@ def _pipeline(data, banco, cotas, segredos, simular, rid, contas):
     override = data / "consultas.json"
     consultas = busca.ler_consultas(override if override.exists() else busca.CONSULTAS)
     teto_firecrawl = busca.ler_firecrawl_por_rodada(os.environ.get("FIRECRAWL_POR_RODADA"))
+    opcoes_ia = _opcoes_ia() if simular or segredos["vagas-token"] else None
     if not segredos["freellm-key"]:
         raise Falha(FALHA_BUSCA, "falta configurar freellm-key")
     coleta = busca.coletar(consultas, cotas, os.environ.get("FREELLM_URL", busca.BASE), segredos["freellm-key"],
@@ -139,9 +145,9 @@ def _pipeline(data, banco, cotas, segredos, simular, rid, contas):
     candidatas = list(candidatos(coleta.resultados, banco, datas.agora(), contas))
     if not contas["posts"]:
         raise Falha(SEM_POSTS, "nenhum post recente encontrado")
-    if not simular and not segredos["vagas-token"]:
+    if opcoes_ia is None:
         return "sem envio: falta configurar vagas-token"
-    vagas = _classificar(candidatas, banco, segredos, contas)
+    vagas = _classificar(candidatas, banco, segredos, opcoes_ia, contas)
     if simular:
         return "sem envio: simulação"
     _entregar(vagas, banco, segredos["vagas-token"], rid, contas)
