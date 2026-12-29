@@ -30,7 +30,7 @@ services:
     environment:
       MODO: preparar
       REF: main
-      PREPARAR_SHA256: 4d2513284a22b06f6758c34e3a5c35dee53120bb8f5d73e9466828f806d506df
+      PREPARAR_SHA256: 58b66127ca704e35b582762bc0ec4fc0e2545bf2d73e989d8c97674e1af1ff20
       LITELLM_URL: http://thainan-litellm_web_1:4000
       LITELLM_MASTER_KEY: ${APP_THAINAN_LITELLM_MASTER_KEY}
       EMBED_MODEL: voyage-4-large
@@ -183,7 +183,7 @@ services:
     environment:
       MODO: revelar
       REF: main
-      PREPARAR_SHA256: 4d2513284a22b06f6758c34e3a5c35dee53120bb8f5d73e9466828f806d506df
+      PREPARAR_SHA256: 58b66127ca704e35b582762bc0ec4fc0e2545bf2d73e989d8c97674e1af1ff20
       PUBLIC_URL: https://grounded.thainancaldeira.com.br
     entrypoint: ["python3", "-u", "-c"]
     command:
@@ -219,7 +219,7 @@ services:
     environment:
       MODO: receber
       REF: main
-      PREPARAR_SHA256: 4d2513284a22b06f6758c34e3a5c35dee53120bb8f5d73e9466828f806d506df
+      PREPARAR_SHA256: 58b66127ca704e35b582762bc0ec4fc0e2545bf2d73e989d8c97674e1af1ff20
       PUBLIC_URL: https://grounded.thainancaldeira.com.br
       GITHUB_REPO: nancmd77/papaga
     entrypoint: ["python3", "-u", "-c"]
