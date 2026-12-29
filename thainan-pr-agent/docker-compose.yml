@@ -380,6 +380,9 @@ services:
         NOME = os.environ.get("GITHUB_APP_NAME", "pr-agent-nonve-nancmd77")
         PORTA = int(os.environ.get("RECEPTOR_PORT", "8080"))
         TOKEN = ""
+        # O code do GitHub tem cerca de 20 caracteres hex; o state gerado tem 22.
+        LIMITE_CODE = 64
+        LIMITE_STATE = 64
 
 
         def token_valido(valor) -> bool:
@@ -470,7 +473,8 @@ services:
 
 
         estados = Estados(ttl_state(os.environ.get("SETUP_STATE_TTL")))
-        trava = threading.Lock()
+        trava_estados = threading.Lock()
+        trava_setup = threading.Lock()
 
         MANIFESTO = {
             "name": NOME,
@@ -501,10 +505,68 @@ services:
 
         def app_publico():
             try:
-                a = json.load(open(APPJ))
+                with open(APPJ, encoding="utf-8") as f:
+                    a = json.load(f)
                 return {k: a.get(k) for k in ("id", "slug", "name", "html_url", "owner")}
             except Exception:
                 return None
+
+
+        def converter_manifesto(code):
+            req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
+                          headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                                   "User-Agent": "pr-agent-nonve-receptor"})
+            with urlopen(req, timeout=30) as r:
+                return json.load(r)
+
+
+        def processar_callback(st, code, agora, converter):
+            invalido = (400, "Pedido inválido", "<p>Pedido inválido ou expirado. Abra o /setup de novo.</p>")
+            if not (1 <= len(code) <= LIMITE_CODE and 1 <= len(st) <= LIMITE_STATE
+                    and re.fullmatch(r"[A-Za-z0-9_-]+", code)):
+                return invalido
+
+            ja_criado = (200, "GitHub App já criado", "<p>Nada a fazer.</p>")
+            # O GitHub cria o App ao confirmar o manifesto; aqui só buscamos as credenciais.
+            # Um segundo App concorrente fica órfão no GitHub e deve ser apagado à mão.
+            # A trava garante um único registro local, sem sobrescrita.
+            with trava_setup:
+                with trava_estados:
+                    if not estados.consumir(st, agora):
+                        return invalido
+                if os.path.lexists(APPJ):
+                    return ja_criado
+                try:
+                    d = converter(code)
+                    reg = {
+                        "id": d["id"], "slug": d.get("slug"), "name": d.get("name"), "html_url": d.get("html_url"),
+                        "owner": (d.get("owner") or {}).get("login"), "pem": d["pem"], "webhook_secret": d["webhook_secret"],
+                        "client_id": d.get("client_id"), "client_secret": d.get("client_secret"),
+                    }
+                    corpo = ('<p>App <a href="' + html.escape(reg["html_url"] or "") + '">' + html.escape(reg["name"] or "") +
+                             '</a> criado (id ' + html.escape(str(reg["id"])) + '). Segredos guardados no Nonve.</p>'
+                             '<p>Ainda NÃO instale o App nos repositórios.</p>')
+                except Exception as e:
+                    print("[receptor] conversão falhou:", type(e).__name__, flush=True)
+                    return 502, "Falhou", "<p>O GitHub recusou a conversão do código. Abra o /setup de novo.</p>"
+                try:
+                    fd, tmp = tempfile.mkstemp(dir=SEG, prefix=".github-app.")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as f:
+                            json.dump(reg, f)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        try:
+                            os.link(tmp, APPJ)
+                        except FileExistsError:
+                            return ja_criado
+                    finally:
+                        os.unlink(tmp)
+                except OSError as e:
+                    print("[receptor] publicação falhou:", type(e).__name__, flush=True)
+                    return 500, "Falhou", "<p>Não foi possível guardar o registro do GitHub App.</p>"
+                print("[receptor] GitHub App criado", flush=True)
+                return 200, "GitHub App criado", corpo
 
 
         class H(BaseHTTPRequestHandler):
@@ -527,7 +589,7 @@ services:
                     if ja:
                         return self.manda(200, pagina("GitHub App já criado", '<p><a href="' + html.escape(ja.get("html_url") or "") +
                                                       '">' + html.escape(ja.get("name") or "") + '</a></p>'))
-                    with trava:
+                    with trava_estados:
                         st = estados.novo(time.monotonic())
                     m = html.escape(json.dumps(MANIFESTO), quote=True)
                     corpo = ('<p>Criando o GitHub App <b>' + html.escape(NOME) + '</b> na sua conta...</p>'
@@ -537,37 +599,9 @@ services:
                              '<script>document.getElementById("f").submit()</script>')
                     return self.manda(200, pagina("Criar GitHub App do PR-Agent", corpo))
                 if u.path.rstrip("/") == "/setup/callback":
-                    st, code = q.get("state", ""), q.get("code", "")
-                    with trava:
-                        valido = estados.consumir(st, time.monotonic())
-                    if not valido or not code or not code.replace("-", "").replace("_", "").isalnum():
-                        return self.manda(400, pagina("Pedido inválido", "<p>Pedido inválido ou expirado. Abra o /setup de novo.</p>"))
-                    if app_publico():
-                        return self.manda(200, pagina("GitHub App já criado", "<p>Nada a fazer.</p>"))
-                    try:
-                        req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
-                                      headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-                                               "User-Agent": "pr-agent-nonve-receptor"})
-                        with urlopen(req, timeout=30) as r:
-                            d = json.load(r)
-                    except Exception as e:
-                        print("[receptor] conversão falhou:", type(e).__name__, getattr(e, "code", ""), flush=True)
-                        return self.manda(502, pagina("Falhou", "<p>O GitHub recusou a conversão do código. Abra o /setup de novo.</p>"))
-                    reg = {
-                        "id": d["id"], "slug": d.get("slug"), "name": d.get("name"), "html_url": d.get("html_url"),
-                        "owner": (d.get("owner") or {}).get("login"), "pem": d["pem"], "webhook_secret": d["webhook_secret"],
-                        "client_id": d.get("client_id"), "client_secret": d.get("client_secret"),
-                    }
-                    tmp = APPJ + ".tmp"
-                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                    with os.fdopen(fd, "w") as f:
-                        json.dump(reg, f)
-                    os.replace(tmp, APPJ)
-                    print("[receptor] GitHub App criado:", reg["slug"], "id", reg["id"], "dono", reg["owner"], flush=True)
-                    corpo = ('<p>App <a href="' + html.escape(reg["html_url"] or "") + '">' + html.escape(reg["name"] or "") +
-                             '</a> criado (id ' + str(reg["id"]) + '). Segredos guardados no Nonve.</p>'
-                             '<p>Ainda NÃO instale o App nos repositórios.</p>')
-                    return self.manda(200, pagina("GitHub App criado", corpo))
+                    status, titulo, corpo = processar_callback(q.get("state", ""), q.get("code", ""),
+                                                                time.monotonic(), converter_manifesto)
+                    return self.manda(status, pagina(titulo, corpo))
                 self.manda(404, pagina("404", ""))
 
             def log_message(self, *a):

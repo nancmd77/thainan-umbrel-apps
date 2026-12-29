@@ -1,6 +1,7 @@
 """Testa os heredocs dos apps com PyYAML, sem Docker e sem rede."""
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import importlib.util
 import io
@@ -12,6 +13,8 @@ import runpy
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -56,17 +59,17 @@ class ReceptorTest(unittest.TestCase):
         outro = estados.novo(0)
         valido = estados.novo(2)
         self.assertFalse(estados.consumir(vencido, 601))
-        self.assertNotIn(vencido, estados.pendentes)
-        self.assertNotIn(outro, estados.pendentes)
+        self.assertFalse(vencido in estados.pendentes)
+        self.assertFalse(outro in estados.pendentes)
         self.assertTrue(estados.consumir(valido, 601))
 
     def test_criacao_limpa_vencidos_e_limita_pendencias(self):
         estados = self.receptor.Estados(600)
         vencido = estados.novo(0)
         primeiro = estados.novo(600)
-        self.assertNotIn(vencido, estados.pendentes)
+        self.assertFalse(vencido in estados.pendentes)
         outros = [estados.novo(601 + i) for i in range(20)]
-        self.assertEqual(list(estados.pendentes), outros)
+        self.assertTrue(list(estados.pendentes) == outros)
         self.assertFalse(estados.consumir(primeiro, 621))
 
     def test_ttl_configuravel_e_limitado(self):
@@ -84,8 +87,8 @@ class ReceptorTest(unittest.TestCase):
         hmac = self.receptor.hmac
         with patch.object(hmac, 'compare_digest', wraps=hmac.compare_digest) as comparar:
             self.assertTrue(estados.consumir(pendentes[0], 3))
-        self.assertEqual([chamada.args for chamada in comparar.call_args_list],
-                         [(pendentes[0].encode(), st.encode()) for st in pendentes])
+        self.assertTrue([chamada.args for chamada in comparar.call_args_list] ==
+                        [(pendentes[0].encode(), st.encode()) for st in pendentes])
 
     def test_callback_reutilizado_retorna_400_sem_eco(self):
         receptor = self.receptor
@@ -94,12 +97,82 @@ class ReceptorTest(unittest.TestCase):
         handler = receptor.H.__new__(receptor.H)
         handler.path = f'/setup/callback?state={st}&code=codigo-ficticio'
         handler.manda = Mock()
-        with patch.object(receptor, 'app_publico', return_value={'id': 1}):
-            handler.do_GET()
+        Path(receptor.APPJ).write_text('{"id":1}', encoding='utf-8')
+        handler.do_GET()
         codigo, corpo = handler.manda.call_args.args
         self.assertEqual(codigo, 400)
         self.assertTrue(st.encode() not in corpo and b'codigo-ficticio' not in corpo,
                         'resposta ecoa parâmetros do callback')
+
+    def test_callbacks_concorrentes_publicam_um_unico_app(self):
+        receptor = self.receptor
+        app = Path(receptor.APPJ)
+        antes = set(self.seg.iterdir())
+        states = [receptor.estados.novo(0), receptor.estados.novo(0)]
+        barreira = threading.Barrier(2, timeout=5)
+        conversoes = []
+
+        def converter(code):
+            registro = {'id': int(code), 'pem': 'pem-ficticio', 'webhook_secret': 'segredo-ficticio'}
+            conversoes.append(registro)
+            time.sleep(0.3)
+            return registro
+
+        def callback(indice):
+            barreira.wait()
+            status, titulo, _ = receptor.processar_callback(states[indice], str(indice + 1), 1, converter)
+            return status, titulo
+
+        with redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=2) as executor:
+            respostas = list(executor.map(callback, range(2)))
+        self.assertCountEqual(respostas, [(200, 'GitHub App criado'), (200, 'GitHub App já criado')])
+        self.assertEqual(len(conversoes), 1)
+        registro = json.loads(app.read_bytes())
+        self.assertTrue(all(registro.get(k) == v for k, v in conversoes[0].items()), 'registro diferente da conversão')
+        self.assertEqual(stat.S_IMODE(app.stat().st_mode), 0o600)
+        self.assertEqual(set(self.seg.iterdir()), antes | {app})
+
+    def test_callback_nao_sobrescreve_app_criado_por_fora(self):
+        receptor = self.receptor
+        app = Path(receptor.APPJ)
+        antes = set(self.seg.iterdir())
+        original = b'{ "id": 42 }\n'
+
+        def converter(_):
+            app.write_bytes(original)
+            return {'id': 1, 'pem': 'pem-ficticio', 'webhook_secret': 'segredo-ficticio'}
+
+        st = receptor.estados.novo(0)
+        status, titulo, _ = receptor.processar_callback(st, 'codigo-ficticio', 1, converter)
+        self.assertEqual((status, titulo), (200, 'GitHub App já criado'))
+        self.assertTrue(app.read_bytes() == original)
+        self.assertEqual(set(self.seg.iterdir()), antes | {app})
+
+    def test_callback_rejeita_parametros_malformados_antes_de_consumir_state(self):
+        receptor = self.receptor
+        st = receptor.estados.novo(0)
+        converter = Mock()
+        casos = [(st, 'x' * 65), (st, ''), (st, 'codigo!invalido'), (st, 'códigoinválido'),
+                 ('x' * 65, 'codigo-ficticio'), ('', 'codigo-ficticio')]
+        with patch.object(receptor.estados, 'consumir') as consumir:
+            for indice, (state, code) in enumerate(casos):
+                with self.subTest(caso=indice):
+                    status, titulo, corpo = receptor.processar_callback(state, code, 1, converter)
+                    self.assertEqual(status, 400)
+                    self.assertTrue(all(valor not in titulo + corpo for valor in (state, code) if valor),
+                                    'resposta ecoa parâmetros do callback')
+            consumir.assert_not_called()
+        converter.assert_not_called()
+
+    def test_callback_rejeita_state_invalido_sem_converter(self):
+        receptor = self.receptor
+        converter = Mock()
+        state, code = 'state-ficticio', 'codigo-ficticio'
+        status, titulo, corpo = receptor.processar_callback(state, code, 1, converter)
+        self.assertEqual(status, 400)
+        self.assertTrue(all(valor not in titulo + corpo for valor in (state, code)),
+                        'resposta ecoa parâmetros do callback')
+        converter.assert_not_called()
 
     def carregar_sem_expor_token(self):
         saida = io.StringIO()
