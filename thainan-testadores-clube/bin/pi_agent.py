@@ -287,15 +287,16 @@ def summary(events, model, stopped, code, errors, seconds, why_stopped="max_turn
         elif kind == "agent_settled":
             settled = True
             aborted = bool(e.get("aborted"))
+    err_tail = (errors if isinstance(errors, str) else "".join(errors))[-2000:]
     if not failure and not turns and not last:
-        failure = errors[-2000:].strip() or retry_err or "Pi terminou sem comando e sem resposta"
+        failure = err_tail.strip() or retry_err or "Pi terminou sem comando e sem resposta"
     if stopped:
         subtype = "error_max_turns" if why_stopped == "max_turns" else "error_during_execution"
     elif settled and not aborted and not failure and code == 0:
         subtype = "success"
     else:
         subtype = "error"
-    result_text = failure or last or errors[-2000:]
+    result_text = failure or last or err_tail
     if stopped and why_stopped == "timeout":
         result_text = f"pi_agent: parado pelo --timeout ({int(seconds)} s). " + (last or result_text)
     result = {"type": "result", "agent": "pi", "subtype": subtype, "is_error": subtype != "success",
