@@ -119,7 +119,7 @@ services:
         cat > /data/app/roda.py <<'FIM_RODA'
         # Supervisor do PR-Agent no Nonve (roda como 10001 dentro da imagem github_app).
         # - espera os segredos (data/segredos/github-app.json do receptor, data/segredos/gemini-api-key do proxy Gemini Web)
-        #   e o modelo (data/config/modelo.txt; vazio = parado)
+        #   e o modelo (data/config/modelo.txt; vazio = parado). Para /setup?t=..., leia data/segredos/setup-token.
         # - modelo principal: proxy Gemini Web (openai/<modelo>); fallback: CLIProxyAPI (hosted_vllm/<fallback>,
         #   data/config/fallback.txt + data/segredos/cliproxy-key; sem chave ou arquivo vazio = sem fallback)
         # - junta padrao.toml + extra.toml + modelos + segredos num .secrets.toml em tmpfs (nunca no disco do app)
@@ -206,7 +206,7 @@ services:
             m = modelo()
             estado["modelo"] = m
             if not os.path.exists(APPJ):
-                return False, "esperando o GitHub App (abrir /setup?t=... do log do receptor)"
+                return False, "esperando o GitHub App (abrir /setup?t=... com o token de data/segredos/setup-token)"
             if not (ler(GKEYF) or "").strip():
                 return False, "esperando a chave do proxy Gemini Web em data/segredos/gemini-api-key"
             if not m:
@@ -223,7 +223,7 @@ services:
             try:
                 extra = tomllib.loads(ler(EXTRA) or "")
             except Exception as e:
-                return False, "extra.toml inválido (" + str(e)[:200] + ")"
+                return False, "extra.toml inválido (" + type(e).__name__ + ")"
             junta(cfg, extra)
             cfg.setdefault("config", {})["model"] = m if "/" in m else "openai/" + m
             f = modelo(FALF)
@@ -264,13 +264,9 @@ services:
 
         def doctor():
             try:
-                r = subprocess.run(["python", "-m", "pr_agent.cli", "doctor"], cwd="/app", capture_output=True,
-                                   text=True, timeout=240)
-                saida = (r.stdout + r.stderr).strip().splitlines()
-                # o doctor não imprime segredo; ainda assim só as linhas de resultado vão pro log
-                resumo = [l for l in saida if any(x in l.lower() for x in ("pass", "fail", "ok", "error", "check"))][-6:]
-                for l in resumo:
-                    log("doctor:", l[:300])
+                # Registra só o status: a saída do subprocesso pode conter segredos.
+                r = subprocess.run(["python", "-m", "pr_agent.cli", "doctor"], cwd="/app",
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
                 return ("ok" if r.returncode == 0 else "falhou (código " + str(r.returncode) + ")")
             except subprocess.TimeoutExpired:
                 return "falhou (tempo esgotado)"
@@ -369,26 +365,116 @@ services:
         # GET /setup?t=<token>      -> página que envia o manifesto ao GitHub (cria o App na conta de quem está logado)
         # GET /setup/callback?code= -> troca o código (POST /app-manifests/{code}/conversions, sem auth) e grava
         #                              data/segredos/github-app.json (0600): id, slug, pem, webhook_secret, client_id/secret.
-        # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai na página nem no log.
-        import hmac, html, json, os, secrets, threading
+        # Leia o token diretamente em data/segredos/setup-token (0600, acesso autorizado ao disco) para abrir /setup.
+        # Para rotacionar, apague data/segredos/setup-token e reinicie o app: o receptor gera outro.
+        # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai no log.
+        import hmac, html, json, os, re, secrets, tempfile, threading, time
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.parse import parse_qs, urlparse
         from urllib.request import Request, urlopen
 
-        SEG = "/data/segredos"
+        SEG = os.environ.get("RECEPTOR_SEG", "/data/segredos")
         APPJ = SEG + "/github-app.json"
         TOKF = SEG + "/setup-token"
         HOST = os.environ.get("PUBLIC_HOST", "pr-agent.thainancaldeira.com.br")
         NOME = os.environ.get("GITHUB_APP_NAME", "pr-agent-nonve-nancmd77")
         PORTA = int(os.environ.get("RECEPTOR_PORT", "8080"))
-        os.makedirs(SEG, exist_ok=True)
-        if not os.path.exists(TOKF):
-            fd = os.open(TOKF, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_urlsafe(24))
-        TOKEN = open(TOKF).read().strip()
-        estados = set()
-        trava = threading.Lock()
+        TOKEN = ""
+        # O code do GitHub tem cerca de 20 caracteres hex; o state gerado tem 22.
+        LIMITE_CODE = 64
+        LIMITE_STATE = 64
+
+
+        def token_valido(valor) -> bool:
+            return isinstance(valor, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,}", valor) is not None
+
+
+        def carregar_token(caminho) -> str:
+            def ler():
+                try:
+                    with open(caminho, encoding="utf-8") as f:
+                        return f.read().strip()
+                except (FileNotFoundError, UnicodeDecodeError):
+                    return ""
+
+            valor = ler()
+            if token_valido(valor):
+                return valor
+
+            pasta = os.path.dirname(os.path.abspath(caminho))
+            # Só o destino é lido: temporários de uma interrupção nunca viram credenciais.
+            fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".setup-token.")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(secrets.token_urlsafe(24))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, caminho)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            try:
+                fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass  # Nem todo sistema de arquivos permite fsync da pasta.
+
+            valor = ler()
+            if not token_valido(valor):
+                raise ValueError("setup-token inválido após publicação")
+            print("[receptor] setup-token ausente ou inválido: gerado outro em data/segredos/setup-token (0600)", flush=True)
+            return valor
+
+
+        def token_confere(recebido, esperado) -> bool:
+            if not recebido or not token_valido(esperado):
+                return False
+            return hmac.compare_digest(recebido.encode(), esperado.encode())
+
+
+        def ttl_state(valor):
+            try:
+                return max(60, min(3600, int(valor)))
+            except (ValueError, TypeError):
+                return 600
+
+
+        class Estados:
+            # Chamadas sob a trava do receptor; o relógio é passado pelo chamador.
+            def __init__(self, ttl):
+                self.ttl = ttl
+                self.pendentes = {}
+
+            def limpar(self, agora):
+                for st, criado in list(self.pendentes.items()):
+                    if agora - criado >= self.ttl:
+                        del self.pendentes[st]
+
+            def novo(self, agora):
+                self.limpar(agora)
+                st = secrets.token_urlsafe(16)
+                self.pendentes[st] = agora
+                if len(self.pendentes) > 20:
+                    del self.pendentes[next(iter(self.pendentes))]
+                return st
+
+            def consumir(self, st, agora):
+                recebido = st.encode()
+                acerto = None
+                for pendente in self.pendentes:
+                    if hmac.compare_digest(recebido, pendente.encode()):
+                        acerto = pendente
+                criado = self.pendentes.pop(acerto, None)
+                self.limpar(agora)
+                return criado is not None and agora - criado < self.ttl
+
+
+        estados = Estados(ttl_state(os.environ.get("SETUP_STATE_TTL")))
+        trava_estados = threading.Lock()
+        trava_setup = threading.Lock()
 
         MANIFESTO = {
             "name": NOME,
@@ -419,10 +505,68 @@ services:
 
         def app_publico():
             try:
-                a = json.load(open(APPJ))
+                with open(APPJ, encoding="utf-8") as f:
+                    a = json.load(f)
                 return {k: a.get(k) for k in ("id", "slug", "name", "html_url", "owner")}
             except Exception:
                 return None
+
+
+        def converter_manifesto(code):
+            req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
+                          headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                                   "User-Agent": "pr-agent-nonve-receptor"})
+            with urlopen(req, timeout=30) as r:
+                return json.load(r)
+
+
+        def processar_callback(st, code, agora, converter):
+            invalido = (400, "Pedido inválido", "<p>Pedido inválido ou expirado. Abra o /setup de novo.</p>")
+            if not (1 <= len(code) <= LIMITE_CODE and 1 <= len(st) <= LIMITE_STATE
+                    and re.fullmatch(r"[A-Za-z0-9_-]+", code)):
+                return invalido
+
+            ja_criado = (200, "GitHub App já criado", "<p>Nada a fazer.</p>")
+            # O GitHub cria o App ao confirmar o manifesto; aqui só buscamos as credenciais.
+            # Um segundo App concorrente fica órfão no GitHub e deve ser apagado à mão.
+            # A trava garante um único registro local, sem sobrescrita.
+            with trava_setup:
+                with trava_estados:
+                    if not estados.consumir(st, agora):
+                        return invalido
+                if os.path.lexists(APPJ):
+                    return ja_criado
+                try:
+                    d = converter(code)
+                    reg = {
+                        "id": d["id"], "slug": d.get("slug"), "name": d.get("name"), "html_url": d.get("html_url"),
+                        "owner": (d.get("owner") or {}).get("login"), "pem": d["pem"], "webhook_secret": d["webhook_secret"],
+                        "client_id": d.get("client_id"), "client_secret": d.get("client_secret"),
+                    }
+                    corpo = ('<p>App <a href="' + html.escape(reg["html_url"] or "") + '">' + html.escape(reg["name"] or "") +
+                             '</a> criado (id ' + html.escape(str(reg["id"])) + '). Segredos guardados no Nonve.</p>'
+                             '<p>Ainda NÃO instale o App nos repositórios.</p>')
+                except Exception as e:
+                    print("[receptor] conversão falhou:", type(e).__name__, flush=True)
+                    return 502, "Falhou", "<p>O GitHub recusou a conversão do código. Abra o /setup de novo.</p>"
+                try:
+                    fd, tmp = tempfile.mkstemp(dir=SEG, prefix=".github-app.")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as f:
+                            json.dump(reg, f)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        try:
+                            os.link(tmp, APPJ)
+                        except FileExistsError:
+                            return ja_criado
+                    finally:
+                        os.unlink(tmp)
+                except OSError as e:
+                    print("[receptor] publicação falhou:", type(e).__name__, flush=True)
+                    return 500, "Falhou", "<p>Não foi possível guardar o registro do GitHub App.</p>"
+                print("[receptor] GitHub App criado", flush=True)
+                return 200, "GitHub App criado", corpo
 
 
         class H(BaseHTTPRequestHandler):
@@ -438,16 +582,15 @@ services:
             def do_GET(self):
                 u = urlparse(self.path)
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                ja = app_publico()
                 if u.path.rstrip("/") == "/setup":
+                    if not token_confere(q.get("t"), TOKEN):
+                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado. Leia data/segredos/setup-token (0600).</p>"))
+                    ja = app_publico()
                     if ja:
                         return self.manda(200, pagina("GitHub App já criado", '<p><a href="' + html.escape(ja.get("html_url") or "") +
                                                       '">' + html.escape(ja.get("name") or "") + '</a></p>'))
-                    if not hmac.compare_digest(q.get("t", "").encode(), TOKEN.encode()):
-                        return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado (veja o log do receptor).</p>"))
-                    st = secrets.token_urlsafe(16)
-                    with trava:
-                        estados.add(st)
+                    with trava_estados:
+                        st = estados.novo(time.monotonic())
                     m = html.escape(json.dumps(MANIFESTO), quote=True)
                     corpo = ('<p>Criando o GitHub App <b>' + html.escape(NOME) + '</b> na sua conta...</p>'
                              '<form id="f" method="post" action="https://github.com/settings/apps/new?state=' + st + '">'
@@ -456,49 +599,31 @@ services:
                              '<script>document.getElementById("f").submit()</script>')
                     return self.manda(200, pagina("Criar GitHub App do PR-Agent", corpo))
                 if u.path.rstrip("/") == "/setup/callback":
-                    if ja:
-                        return self.manda(200, pagina("GitHub App já criado", "<p>Nada a fazer.</p>"))
-                    st, code = q.get("state", ""), q.get("code", "")
-                    with trava:
-                        valido = st in estados
-                        estados.discard(st)
-                    if not valido or not code or not code.replace("-", "").replace("_", "").isalnum():
-                        return self.manda(400, pagina("Pedido inválido", "<p>state ou code inválido. Abra o /setup de novo.</p>"))
-                    try:
-                        req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
-                                      headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-                                               "User-Agent": "pr-agent-nonve-receptor"})
-                        with urlopen(req, timeout=30) as r:
-                            d = json.load(r)
-                    except Exception as e:
-                        print("[receptor] conversão falhou:", type(e).__name__, getattr(e, "code", ""), flush=True)
-                        return self.manda(502, pagina("Falhou", "<p>O GitHub recusou a conversão do código. Abra o /setup de novo.</p>"))
-                    reg = {
-                        "id": d["id"], "slug": d.get("slug"), "name": d.get("name"), "html_url": d.get("html_url"),
-                        "owner": (d.get("owner") or {}).get("login"), "pem": d["pem"], "webhook_secret": d["webhook_secret"],
-                        "client_id": d.get("client_id"), "client_secret": d.get("client_secret"),
-                    }
-                    tmp = APPJ + ".tmp"
-                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                    with os.fdopen(fd, "w") as f:
-                        json.dump(reg, f)
-                    os.replace(tmp, APPJ)
-                    print("[receptor] GitHub App criado:", reg["slug"], "id", reg["id"], "dono", reg["owner"], flush=True)
-                    corpo = ('<p>App <a href="' + html.escape(reg["html_url"] or "") + '">' + html.escape(reg["name"] or "") +
-                             '</a> criado (id ' + str(reg["id"]) + '). Segredos guardados no Nonve.</p>'
-                             '<p>Ainda NÃO instale o App nos repositórios.</p>')
-                    return self.manda(200, pagina("GitHub App criado", corpo))
+                    status, titulo, corpo = processar_callback(q.get("state", ""), q.get("code", ""),
+                                                                time.monotonic(), converter_manifesto)
+                    return self.manda(status, pagina(titulo, corpo))
                 self.manda(404, pagina("404", ""))
 
             def log_message(self, *a):
-                pass  # a URL tem code/state: não vai pro log
+                pass  # a URL pode conter token, code ou state: não vai pro log
 
 
-        if app_publico():
-            print("[receptor] GitHub App já existe:", app_publico().get("slug"), flush=True)
-        else:
-            print("[receptor] setup: https://" + HOST + "/setup?t=" + TOKEN, flush=True)
-        ThreadingHTTPServer(("0.0.0.0", PORTA), H).serve_forever()
+        def log_partida():
+            app = app_publico()
+            if app:
+                print("[receptor] GitHub App já existe:", app.get("slug"), flush=True)
+            else:
+                print("[receptor] setup pendente: token em data/segredos/setup-token (0600)", flush=True)
+
+
+        if __name__ == "__main__":
+            try:
+                os.makedirs(SEG, exist_ok=True)
+                TOKEN = carregar_token(TOKF)
+            except (OSError, ValueError) as erro:
+                raise SystemExit("[receptor] setup-token indisponível (" + type(erro).__name__ + ")") from None
+            log_partida()
+            ThreadingHTTPServer(("0.0.0.0", PORTA), H).serve_forever()
         FIM_RECEPTOR
         [ -f /data/www/index.html ] || echo '<!doctype html><meta charset="utf-8"><p>PR-Agent iniciando...</p>' > /data/www/index.html
         chown -R 10001:10001 /data/segredos /data/www /data/lancedb /data/app
@@ -546,6 +671,7 @@ services:
       - ${APP_DATA_DIR}/data/app:/data/app:ro
     environment:
       RECEPTOR_PORT: "8080"
+      SETUP_STATE_TTL: "${SETUP_STATE_TTL:-600}"
       PUBLIC_HOST: pr-agent.thainancaldeira.com.br
       GITHUB_APP_NAME: pr-agent-nonve-nancmd77
       TZ: America/Sao_Paulo

@@ -5,7 +5,10 @@ services:
       APP_HOST: thainan-gemini-proxy_web_1
       APP_PORT: 8085
 
-  # Gera a api_key do PR-Agent (só na 1a vez, data/segredos/api-key, nunca no repo) e o config.json.
+  # Gera a api_key do PR-Agent quando falta ou está vazia (data/segredos/api-key, nunca no repo).
+  # Se faltar config.json ou a versão mudar, mescla os padrões preservando valores editados
+  # e chaves extras. Na mesma versão, só acrescenta a api_key do pacote se ainda faltar.
+  # Sem padrão anterior registrado, mantém os valores atuais e só acrescenta os faltantes.
   # Não toca em data/config/cookies.json (o painel /admin grava lá) nem em data/gemini (sessão rotacionada).
   init:
     image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
@@ -22,13 +25,11 @@ services:
           printf 'sk-pragent-%s' "$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48)" > /data/segredos/api-key
           echo "api_key nova gerada em data/segredos/api-key"
         fi
-        K="$$(cat /data/segredos/api-key)"
-        cat > /data/config/config.json.tmp <<JSON
+        cat > /data/estado/padrao.json.tmp <<'JSON'
         {
           "host": "0.0.0.0",
           "port": 8085,
           "default_model": "gemini-auto",
-          "api_keys": ["$$K"],
           "cookie_file": "/config/cookies.json",
           "temporary_chat_default": true,
           "force_anonymous": false,
@@ -48,9 +49,95 @@ services:
           "data_dir": "/data"
         }
         JSON
-        mv /data/config/config.json.tmp /data/config/config.json
+        mv /data/estado/padrao.json.tmp /data/estado/padrao.json
+        cat > /data/estado/mescla_config.py <<'PY'
+        import json
+        import os
+        from pathlib import Path
+        import sys
+        import tempfile
+
+
+        def objeto(conteudo):
+            dados = json.loads(conteudo)
+            if not isinstance(dados, dict):
+                raise ValueError("JSON não é um objeto")
+            return dados
+
+
+        def json_bytes(dados):
+            return (json.dumps(dados, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+
+
+        def ler_opcional(arquivo):
+            try:
+                return arquivo.read_bytes()
+            except FileNotFoundError:
+                return None
+
+
+        def gravar(destino, conteudo):
+            f = tempfile.NamedTemporaryFile(dir=destino.parent, prefix=".mescla.", suffix=".tmp", delete=False)
+            caminho = Path(f.name)  # criado em 0600 pelo tempfile
+            try:
+                with f:
+                    f.write(conteudo)
+                    f.flush()
+                    os.fsync(f.fileno())
+                caminho.replace(destino)
+            finally:
+                caminho.unlink(missing_ok=True)
+
+
+        def mesclar(config, arquivo_padrao, arquivo_chave, versao):
+            marcador = config.with_name(".versao-pacote")
+            registro = config.with_name(".padrao-aplicado.json")
+            versao_antiga = ler_opcional(marcador)
+            existe = config.exists()
+            mesma_versao = existe and versao_antiga == versao
+            atual = objeto(config.read_bytes()) if existe else {}
+            if not mesma_versao:
+                padrao = objeto(arquivo_padrao.read_bytes())
+                registro_antigo = ler_opcional(registro)
+                anterior = objeto(registro_antigo) if existe and registro_antigo is not None else {}
+                for nome, valor in padrao.items():
+                    if nome not in anterior and nome not in atual:
+                        atual[nome] = valor
+                    elif nome in anterior and nome in atual and json_bytes(atual[nome]) == json_bytes(anterior[nome]):
+                        atual[nome] = valor
+
+            chave = arquivo_chave.read_text(encoding="utf-8").strip()
+            chaves = atual.get("api_keys", [])
+            if not chave or not isinstance(chaves, list) or not all(isinstance(k, str) for k in chaves):
+                raise ValueError("api_keys ou arquivo da chave inválido")
+            if mesma_versao and chave in chaves:
+                return
+            atual["api_keys"] = chaves if chave in chaves else [*chaves, chave]
+            if mesma_versao:
+                gravar(config, json_bytes(atual))
+                return
+
+            # O marcador conclui a mescla. Se morrer antes dele, a próxima partida vê a
+            # versão antiga e reaplica os padrões: valores já mesclados ficam iguais e
+            # a chave do pacote não é duplicada, com ou sem o novo registro de padrões.
+            for destino, conteudo in ((config, json_bytes(atual)), (registro, json_bytes(padrao)), (marcador, versao)):
+                gravar(destino, conteudo)
+
+
+        if __name__ == "__main__":
+            config, padrao, chave = map(Path, sys.argv[1:])
+            try:
+                mesclar(config, padrao, chave, (os.environ["VERSAO_PACOTE"] + "\n").encode())
+            except (OSError, ValueError, KeyError, RecursionError) as erro:
+                # Não imprime mensagem/traceback da exceção: pode conter valores do arquivo.
+                motivo = type(erro).__name__
+                if config.is_file():
+                    print(f"[config] mescla falhou ({motivo}); mantendo config.json atual", file=sys.stderr)
+                else:
+                    sys.exit(f"[config] mescla falhou ({motivo}); config.json indisponível")
+        PY
         chmod 700 /data/segredos /data/config
-        chmod 600 /data/segredos/api-key /data/config/config.json
+        chmod 600 /data/segredos/api-key
         echo "init ok"
 
   # Proxy (roda como root, como a imagem oficial). Sem porta na LAN: o PR-Agent usa
@@ -68,7 +155,9 @@ services:
       - ${APP_DATA_DIR}/data/config:/config
       - ${APP_DATA_DIR}/data/gemini:/data
       - ${APP_DATA_DIR}/data/estado:/estado
+      - ${APP_DATA_DIR}/data/segredos:/segredos:ro
     environment:
+      VERSAO_PACOTE: "2026.11.26-r2"
       ADMIN_PASSWORD: ${APP_PASSWORD}
       GEMINI_PROXY_CONFIG: /config/config.json
       GEMINI_PROXY_LOG_LEVEL: INFO
@@ -85,4 +174,7 @@ services:
           sleep "$$D"
         fi
         date +%s > "$$P"
+        PYTHON=python3
+        command -v "$$PYTHON" >/dev/null 2>&1 || PYTHON=python
+        "$$PYTHON" /estado/mescla_config.py /config/config.json /estado/padrao.json /segredos/api-key || exit 1
         exec uvicorn app.main:app --host 0.0.0.0 --port 8085
