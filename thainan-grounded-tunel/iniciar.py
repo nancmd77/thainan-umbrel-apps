@@ -205,13 +205,20 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         if not isinstance(pedido, dict):
             return self._resp(400, json.dumps(erro_rpc(None, "lote não suportado", -32600)).encode())
         metodo = pedido.get("method")
-        if isinstance(metodo, str) and metodo.startswith("notifications/"):
+        notificacao = isinstance(metodo, str) and metodo.startswith("notifications/")
+        if notificacao:
             self._metodo = "notifications/*"
+            if "id" in pedido:
+                return self._resp(400, montar([erro_rpc(None, "notificação com id", -32600)], "json"))
         elif not isinstance(metodo, str) or metodo not in METODOS:
             log("método recusado")
             return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"método não liberado neste túnel: {str(metodo)[:60]}")).encode())
         else:
             self._metodo = metodo
+        if pedido.get("jsonrpc") != "2.0" or (not notificacao and type(pedido.get("id")) not in (str, int)):
+            return self._resp(400, montar([erro_rpc(None, "envelope JSON-RPC inválido", -32600)], "json"))
+        if notificacao and "params" in pedido and not isinstance(pedido["params"], dict):
+            return self._resp(400, montar([erro_rpc(None, "params inválidos para notificação", -32602)], "json"))
         if metodo == "tools/call":
             params = pedido.get("params")
             if not isinstance(params, dict) or not isinstance(params.get("name"), str):
