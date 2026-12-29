@@ -107,7 +107,7 @@ services:
                         atual[nome] = valor
 
             chave = arquivo_chave.read_text(encoding="utf-8").strip()
-            chaves = atual.get("api_keys", None if mesma_versao else [])
+            chaves = atual.get("api_keys", [])
             if not chave or not isinstance(chaves, list) or not all(isinstance(k, str) for k in chaves):
                 raise ValueError("api_keys ou arquivo da chave inválido")
             if mesma_versao and chave in chaves:

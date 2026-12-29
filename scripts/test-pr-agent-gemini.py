@@ -345,10 +345,24 @@ class GeminiTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         self.assertTrue([(arquivo.read_bytes(), arquivo.stat().st_ino) for arquivo in metadados] == antes)
 
+    def test_mesma_versao_cria_api_keys_ausente_sem_alterar_metadados(self):
+        self.mescla()
+        atual = {**self.ler(), 'max_concurrent_generations': 5, 'extra_do_usuario': 'preservar'}
+        del atual['api_keys']
+        self.escrever(atual)
+        metadados = (self.versao, self.registro)
+        antes = [(arquivo.read_bytes(), arquivo.stat().st_ino) for arquivo in metadados]
+        inode_config = self.config.stat().st_ino
+        self.mescla()  # Também verifica que a saída não contém a chave.
+        self.assertTrue(self.ler() == {**atual, 'api_keys': [self.CHAVE]})
+        self.assertNotEqual(self.config.stat().st_ino, inode_config)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertTrue([(arquivo.read_bytes(), arquivo.stat().st_ino) for arquivo in metadados] == antes)
+
     def test_mesma_versao_mantem_config_corrompida_ou_com_api_keys_invalidas(self):
         self.mescla()
         casos = [(f'{{"api_keys": ["{self.CHAVE}"'.encode(), 'JSONDecodeError'),
-                 (b'{}', 'ValueError'), (b'{"api_keys": [123]}', 'ValueError'),
+                 (b'{"api_keys": null}', 'ValueError'), (b'{"api_keys": [123]}', 'ValueError'),
                  (json.dumps({'api_keys': self.CHAVE}).encode(), 'ValueError')]
         arquivos = (self.config, self.versao, self.registro)
         for indice, (conteudo, erro) in enumerate(casos):
