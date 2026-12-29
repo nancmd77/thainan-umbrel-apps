@@ -60,7 +60,7 @@ out["recursos"] = {
 try:
     with open(f"{r}/replay/classificacao.json") as f:
         out["replay"] = json.load(f)["resumo"]
-except (OSError, ValueError, KeyError):
+except (OSError, ValueError, KeyError, TypeError):
     out["replay"] = None
 out["testes"] = sorted(os.path.basename(x) for x in glob.glob(f"{r}/web-agent-testers/tests/*"))
 json.dump(out, open(f"{r}/rodada.json", "w"), indent=1, ensure_ascii=False)
