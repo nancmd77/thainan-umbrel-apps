@@ -3,16 +3,47 @@
 # Explore: um Pi por persona (pi_agent.py) usando só o wat. Compile: o wat grava trace + teste Playwright por caminho.
 # Replay: os testes compilados rodam de novo SEM modelo. Depois um Pi coordenador junta os relatórios no REPORT.md.
 set -u
-JOB=$1; T=/testers; O=/opt/t/atual; B=/app-bin
+JOB=$1; T=${T:-/testers}; O=${O:-/opt/t/atual}; B=${B:-/app-bin}; PUB=${PUB:-/run-pub}
 j() { python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));v=d.get(sys.argv[2],sys.argv[3]);print(" ".join(v) if isinstance(v,list) else v)' "$JOB" "$1" "$2"; }
 ID=$(j id rodada); SHA=$(j sha ""); PERSONAS=$(j personas "visitante membro admin")
 FOCO=$(j foco "o caminho principal do clube"); MAXT=$(j max_turns 150); TO=$(j timeout_s 1800)
 MODEL=$(j model cliproxy/gpt-6.2-sol); THINK=$(j thinking medium)
-echo "$ID" | grep -Eq '^[A-Za-z0-9._-]+$' || { echo "id inválido"; exit 2; }
+[[ "$ID" =~ ^[A-Za-z0-9._-]+$ && "$ID" != . && "$ID" != .. ]] || { echo "id inválido"; exit 2; }
 R=$T/out/$ID; mkdir -p "$R" && cd "$R" || exit 2
+limpa_rodada() {
+  if [ -n "${MET:-}" ]; then kill "$MET" 2>/dev/null || :; fi
+  if [ -n "${FWD:-}" ]; then kill "$FWD" 2>/dev/null || :; fi
+  if [ "${WAT_ATIVO:-0}" -eq 1 ]; then $WAT stop --all >/dev/null 2>&1 || :; fi
+  rm -f "$T/RODANDO"
+}
+exec 9<"$PUB/rodada.lock" || exit 2
+flock -x 9 || exit 2
+MARCA=$(mktemp "$T/.rodando.XXXXXX") || exit 2
+if ! printf '%s %s\n' "$ID" "$(date -Iseconds)" > "$MARCA" || ! mv -fT "$MARCA" "$T/RODANDO"; then
+  rm -f "$MARCA"
+  exit 2
+fi
+trap limpa_rodada EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# O prep pode ter publicado um head entre a seleção do job e este lock.
+PRONTO=$(cut -d' ' -f1 "$PUB/pronto" 2>/dev/null)
+HEAD_ATUAL=$(cat "$PUB/head" 2>/dev/null || printf '%s' "$PRONTO")
+exec 9<&-
+if [ "$PRONTO" != "$SHA" ] || [ "$HEAD_ATUAL" != "$SHA" ]; then
+  python3 - "$ID" "$SHA" <<'PY'
+import json, sys
+msg = "clube local fora: head do job não está mais pronto"
+with open("rodada.json", "w") as f:
+    json.dump(dict(id=sys.argv[1], sha=sys.argv[2], erro=msg), f, ensure_ascii=False)
+print(msg, file=sys.stderr)
+PY
+  exit 3
+fi
 export PATH="$O/node/bin:$PATH" WAT_HOME="$R/.wat-home" WAT_PLAYWRIGHT="$O/wat-pw" PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 PLUGIN=$O/wat/plugins/web-agent-testers; WATJS=$PLUGIN/scripts/wat.ts; WAT="node $WATJS"
-set -a; . /run-pub/contas.env; set +a
+set -a; . "$PUB/contas.env"; set +a
 T0=$(date +%s); echo "rodada $ID head $SHA personas: $PERSONAS ($(date '+%F %T'))"
 
 # métricas do contêiner a cada 5 s (cgroup v2) e load do Nonve
@@ -21,8 +52,9 @@ T0=$(date +%s); echo "rodada $ID head $SHA personas: $PERSONAS ($(date '+%F %T')
 ) > metrics.csv & MET=$!
 
 node $B/fwd.mjs 8080 clube 8080 > fwd.log 2>&1 & FWD=$!
-trap 'kill $MET $FWD 2>/dev/null; $WAT stop --all >/dev/null 2>&1' EXIT
-for i in $(seq 1 30); do python3 -c 'import urllib.request;urllib.request.urlopen("http://localhost:8080/",timeout=3)' 2>/dev/null && break; sleep 2; done
+. "$B/saude.sh" || exit 2
+clube_ok "$ID" "$SHA" "$R/rodada.json" || exit "$?"
+WAT_ATIVO=1
 
 mkdir -p web-agent-testers/fixtures
 cat > web-agent-testers/accounts.json <<'JSON'
@@ -94,32 +126,5 @@ if ls web-agent-testers/tests/*.ts >/dev/null 2>&1; then
   echo "replay rc=$?"
 else echo "replay: nenhum teste compilado"; fi
 T3=$(date +%s)
-python3 - "$R" "$ID" "$SHA" "$T0" "$T1" "$T2" "$T3" <<'PY'
-import json, sys, os, glob, csv
-r, idr, sha, t0, t1, t2, t3 = sys.argv[1], sys.argv[2], sys.argv[3], *map(int, sys.argv[4:])
-out = {"id": idr, "sha": sha, "explorar_s": t1 - t0, "juntar_s": t2 - t1, "replay_s": t3 - t2, "total_s": t3 - t0, "personas": {}}
-for f in glob.glob(f"{r}/web-agent-testers/runs/*/agent-output.json"):
-    p = f.split("/")[-2]
-    try: d = json.loads(open(f).read().strip().splitlines()[-1])
-    except Exception as e: d = {"erro": str(e)}
-    out["personas"][p] = {k: d.get(k) for k in ("subtype", "num_turns", "duration_ms", "usage")}
-    out["personas"][p]["caminhos"] = len(glob.glob(f"{r}/web-agent-testers/traces/*{p}*")) or None
-rows = list(csv.DictReader(open(f"{r}/metrics.csv")))
-mem = [int(x["mem_bytes"]) for x in rows if x.get("mem_bytes", "").isdigit()]
-cpu = [(int(b["cpu_usec"]) - int(a["cpu_usec"])) / 1e6 / max(1, int(b["epoch"]) - int(a["epoch"]))
-       for a, b in zip(rows, rows[1:]) if a.get("cpu_usec", "").isdigit() and b.get("cpu_usec", "").isdigit()]
-load = [float(x["load1"]) for x in rows if x.get("load1")]
-try: peak = int(open("/sys/fs/cgroup/memory.peak").read())
-except Exception: peak = None
-out["recursos"] = {"mem_pico_mb": round(max(mem) / 2**20) if mem else None, "mem_peak_cgroup_mb": round(peak / 2**20) if peak else None,
-                   "cpu_pico_nucleos": round(max(cpu), 2) if cpu else None, "cpu_media_nucleos": round(sum(cpu) / len(cpu), 2) if cpu else None,
-                   "load_nonve_max": max(load) if load else None}
-try:
-    rep = json.load(open(f"{r}/replay.json")); st = rep.get("stats", {})
-    out["replay"] = {"ok": st.get("expected"), "falhou": st.get("unexpected"), "instavel": st.get("flaky"), "pulado": st.get("skipped")}
-except Exception: out["replay"] = None
-out["testes"] = sorted(os.path.basename(x) for x in glob.glob(f"{r}/web-agent-testers/tests/*"))
-json.dump(out, open(f"{r}/rodada.json", "w"), indent=1, ensure_ascii=False)
-print(json.dumps(out, ensure_ascii=False)[:1500])
-PY
+python3 "$B/resumo.py" "$R" "$ID" "$SHA" "$T0" "$T1" "$T2" "$T3" || exit 1
 echo "rodada $ID terminou em $(( $(date +%s) - T0 )) s"

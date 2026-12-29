@@ -1,16 +1,16 @@
 version: "3.7"
 
 # Testadores do clube: web-agent-testers (wat) dirigido pelo Pi contra uma cópia LOCAL e descartável do clube
-# (banco com dados fictícios, contas de teste por e-mail). Nunca toca a produção (thainan-clube-teste) nem o GitHub.
+# (banco com dados fictícios, contas de teste por e-mail). Nunca toca a produção (thainan-clube-teste).
 #
 # Redes:
 #   tnet (internal: true, sem saída pra internet): clube local (db, auth, rest, backend, gw, mail) + testers + llm.
-#   default (umbrel_main_network): só prep (baixa dependências e monta o clube), llm (fala com o CLIProxy) e a página.
+#   default (umbrel_main_network): init, prep, llm (saída para o CLIProxy), sonda e página.
 # Segredos: a chave do CLIProxy fica só no llm (data/segredos/cliproxy-key, 600) e o llm injeta o Authorization;
 #   o contêiner dos testadores não tem chave nenhuma. Senhas do banco/JWT do clube local são geradas no prep
-#   (data/run/env, nunca montado nos testadores). As senhas das contas fictícias ficam em data/run/contas.env.
-# Scripts: pasta bin/ do app (montada só leitura). Teto na rodada: testers 2,25 CPU/2,75 GB + clube 2 CPU/1,5 GB
-#   (soma 4,25 CPU, ~4,3 GB); prep 1,5 CPU/1,75 GB só quando monta um head novo (testadores parados nessa hora).
+#   (data/run/env, nunca montado nos testadores). Contas fictícias: data/run/pub/contas.env.
+# Scripts: data/bin (somente leitura nos serviços), provisionado pelo init. Teto da rodada sem build:
+#   testers 2,25 CPU/2,75 GB + clube 2 CPU/1,5 GB. Prep: 1,5 CPU/1,75 GB, sem publicar head durante a rodada.
 #   Soma de todos os mem_limit: ~6,1 GB.
 # Pausa: arquivo data/testers/PAUSA (ou load do Nonve acima de 12) segura a próxima rodada.
 
@@ -24,19 +24,115 @@ services:
     image: alpine:3.23
     restart: "no"
     mem_limit: 64m
+    networks: [default]
     volumes:
+      - ${APP_DATA_DIR}/bin:/bin-instalado:ro
       - ${APP_DATA_DIR}/data:/data
+    environment:
+      BIN_REF: PENDENTE
+      BIN_SHA256: |-
+        61a89c28a7bbb5fb58e0de37473e12579f689d401280ad1d51491121e42a7f0f  auth.sh
+        03d73ce80e03b976ac0c99b2ee8b08074e738e7332bc772cbe37095cfd3705e1  backend.sh
+        53be77716eda2b446f18fa3f308aee125ad142b97c7d3ff17f80027af64ed929  baixa.sh
+        361853b2aecbf08354ccfbd37bbcbab4337f87d5a08da16dd6e22346ad61ce81  db.sh
+        05a87959c773e5ffb97a62e5e083b9c27990f7f8b2d66f22e3e1f361e1e8fd6e  fwd.mjs
+        04e5ac51e41459db3db947769dee7686fcb55af7ba75d5fdcb1a78be5f46a5cd  gw.sh
+        5793b5ceaee74f94233d7b6a60a8243f4fc32af1aa8cfc346fb2b0bcf46ceee1  llm.sh
+        88cf143c87286ae2b3fea68a94b2c90993410eef49a508478d32cecd1ac7319d  personas.json
+        6b40e4c01c20f1e81b8f3441e1b641d380735416d48cda5fa704ddb5cf8e2cf4  pi_agent.py
+        4b171953f03297277ddf8b99a2c3f85f8103f8510df3c5ccb73a9deb4597af05  prep.sh
+        5bb95188c1870b911148f0e3e3fefc05ec9fb5bd1c130971af54bf234d0fe1e9  resumo.py
+        17d31b287decb3ede0d2f77d9f8e445116664144e14b50a4bf38fb792ab0893c  rodada.sh
+        96e75ec9b60e4de404c0f00b2281166260af9f8cd0f956f52e691a1e80f0deeb  saude.sh
+        8790f24a8b383416c236b4a981be7978fe65869dae1722dccb0b07d55d28d52b  seed.sh
+        a444c8dbdad732a3443a496f62f75e5150f8465f7c1fbf734e179d91d934d2b5  seed.sql
+        57ec02046ebb81681e16f12a0c47321afdaeb8a996a33118b57bd5e645e74782  segredos.mjs
+        a1964d60acf754429e201c9280c7e79f868c5b434515fc8298aec09fe96f4ea5  testers.sh
+        729fe43c144356dd2f82dc3fa971ed074ee303d993e5860a9060344af00be56d  wat-patch.mjs
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -e
-        mkdir -p /data/incoming /data/run/env /data/run/pub /data/run/build /data/opt /data/cache /data/segredos /data/www \
-                 /data/testers/jobs/feitos /data/testers/out /data/testers/fixtures
-        chown 1000:1000 /data/incoming /data/run /data/run/pub /data/run/build /data/opt /data/cache /data/www /data/segredos
-        chown -R 1000:1000 /data/testers
-        chown 1000:1000 /data/run/env && chmod 755 /data/run/env
-        chmod 700 /data/segredos
-        echo "init: ok"
+        D=$${D:-/data}
+        INSTALADO=$${BIN_INSTALADO:-/bin-instalado}
+        RAW_BASE=$${RAW_BASE:-https://raw.githubusercontent.com}
+        REF=$${BIN_REF:-PENDENTE}
+        mkdir -p "$${D}/incoming" "$${D}/run/env" "$${D}/run/pub" "$${D}/run/build" "$${D}/opt" "$${D}/cache" \
+                 "$${D}/segredos" "$${D}/www" "$${D}/testers/jobs/feitos" "$${D}/testers/out" "$${D}/testers/fixtures"
+        touch "$${D}/run/pub/rodada.lock"
+        chown -hR 1000:1000 "$${D}/incoming" "$${D}/run" "$${D}/opt" "$${D}/cache" "$${D}/www" "$${D}/testers"
+        chmod 755 "$${D}/run/env"
+        chown root:root "$${D}/segredos"
+        chmod 700 "$${D}/segredos"
+
+        destino=$$D/bin
+        anterior=$$D/.bin-anterior
+        # Recupera se uma parada interrompeu a promoção entre os dois mv.
+        if [ -d "$$anterior" ] && [ ! -f "$$destino/prep.sh" ]; then
+          if [ -d "$$destino" ]; then rmdir "$$destino"; fi
+          mv "$$anterior" "$$destino"
+        fi
+        atual=$$(cat "$$destino/.bin-ref" 2>/dev/null || :)
+
+        prepara_bin() (
+          set -e
+          ref=$$1
+          cd "$$novo" || exit 1
+          if [ "$$ref" = PENDENTE ]; then
+            for origem in "$$INSTALADO"/*; do
+              [ -f "$$origem" ] && [ ! -L "$$origem" ] || continue
+              cp "$$origem" . || exit 1
+            done
+          else
+            case "$$ref" in *[!a-f0-9]*) exit 1 ;; esac
+            [ "$${#ref}" -eq 40 ] || exit 1
+            while read -r soma nome sobra; do
+              [ -n "$$soma$$nome$$sobra" ] || continue
+              case "$$soma" in *[!a-f0-9]*) exit 1 ;; esac
+              case "$$nome" in ''|.*|-*|*[!A-Za-z0-9._-]*) exit 1 ;; esac
+              [ "$${#soma}" -eq 64 ] && [ -z "$$sobra" ] && [ ! -e "$$nome" ] || exit 1
+              url=$$RAW_BASE/nancmd77/thainan-umbrel-apps/$$ref/thainan-testadores-clube/bin/$$nome
+              wget -q -T 15 -O "$$nome" "$$url" || { echo "init: download falhou: $$nome" >&2; exit 1; }
+              printf '%s  %s\n' "$$soma" "$$nome" | sha256sum -c >/dev/null || {
+                echo "init: sha256 não confere: $$nome" >&2; exit 1;
+              }
+            done <<SUMAS
+        $${BIN_SHA256:-}
+        SUMAS
+          fi
+          [ -s prep.sh ] || exit 1
+          for arq in ./*; do
+            case "$$arq" in *.sh) modo=755 ;; *) modo=644 ;; esac
+            chmod "$$modo" "$$arq" || exit 1
+          done
+          printf '%s\n' "$$ref" > .bin-ref && chmod 644 .bin-ref && chmod 755 . && chown -R 1000:1000 .
+        )
+
+        if [ "$$atual" != "$$REF" ] || [ ! -s "$$destino/prep.sh" ]; then
+          novo=$$(mktemp -d "$$D/.bin-novo.XXXXXX")
+          trap 'rm -rf "$$novo"' EXIT
+          if ! prepara_bin "$$REF"; then
+            echo "init: bin recusado (ref $$REF)" >&2
+            if [ -s "$$destino/prep.sh" ]; then
+              echo 'init: mantendo /data/bin atual'
+              exit 0
+            fi
+            rm -rf "$$novo"
+            mkdir "$$novo"
+            prepara_bin PENDENTE || { echo 'init: cópia instalada inválida' >&2; exit 1; }
+            echo 'init: usando a cópia instalada'
+          fi
+          # Preserva a versão anterior enquanto os serviços refazem o bind mount.
+          rm -rf "$$anterior"
+          if [ -e "$$destino" ]; then mv "$$destino" "$$anterior"; fi
+          if ! mv "$$novo" "$$destino"; then
+            if [ -d "$$anterior" ]; then mv "$$anterior" "$$destino"; fi
+            echo 'init: não publicou bin; versão anterior preservada' >&2
+            exit 1
+          fi
+          echo "init: bin provisionado ($$(cat "$$destino/.bin-ref"))"
+        fi
+        echo 'init: ok'
 
   pagina:
     image: busybox:1.37
@@ -55,15 +151,23 @@ services:
     image: node:22-bookworm
     restart: unless-stopped
     init: true
+    user: "1000:1000"
     cpus: 1.5
     mem_limit: 1792m
     memswap_limit: 1792m
-    depends_on:
+    # Quando init muda, recria as montagens de data/bin ao reiniciar os consumidores.
+    depends_on: &bin_pronto
       init:
         condition: service_completed_successfully
+        restart: true
     volumes:
-      - ${APP_DATA_DIR}/data:/data
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/incoming:/data/incoming
+      - ${APP_DATA_DIR}/data/run:/data/run
+      - ${APP_DATA_DIR}/data/opt:/data/opt
+      - ${APP_DATA_DIR}/data/cache:/data/cache
+      - ${APP_DATA_DIR}/data/www:/data/www
+      - ${APP_DATA_DIR}/data/testers:/testers-ro:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     environment:
       TZ: America/Sao_Paulo
       npm_config_cache: /data/cache/npm
@@ -77,13 +181,11 @@ services:
     cpus: 0.5
     mem_limit: 640m
     shm_size: 128m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/bash", "-c", "while :; do if [ -f /app-bin/db.sh ]; then bash /app-bin/db.sh; else echo 'db: sem bin/db.sh'; fi; sleep 10; done"]
 
   # Uma passada por geração: migrações depois do schema.sql, contas fictícias pelo GoTrue e dados pt-BR.
@@ -92,13 +194,11 @@ services:
     restart: unless-stopped
     cpus: 0.25
     mem_limit: 128m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/seed.sh ]; then sh /app-bin/seed.sh; fi; sleep 10; done"]
 
   auth:
@@ -106,13 +206,11 @@ services:
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 128m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/auth.sh ]; then sh /app-bin/auth.sh; fi; sleep 5; done"]
 
   rest:
@@ -134,13 +232,11 @@ services:
     user: "1000:1000"
     cpus: 0.4
     mem_limit: 384m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/backend.sh ]; then sh /app-bin/backend.sh; fi; sleep 5; done"]
 
   mail:
@@ -158,15 +254,13 @@ services:
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 48m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks:
       tnet:
         aliases: [clube]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/gw.sh ]; then sh /app-bin/gw.sh; fi; sleep 5; done"]
 
   # Proxy do modelo: único caminho dos testadores pra fora. Injeta a chave e um User-Agent próprio.
@@ -175,17 +269,44 @@ services:
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 48m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks:
       default: {}
       tnet:
-        aliases: [llm]
+        aliases: [llm, llm-tnet]
     volumes:
       - ${APP_DATA_DIR}/data/segredos:/segredos:ro
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/llm.sh ]; then sh /app-bin/llm.sh; fi; sleep 10; done"]
+
+  # Prova negativa: na rede principal o nginx não deve nem aceitar a conexão.
+  sonda:
+    image: busybox:1.37
+    restart: "no"
+    mem_limit: 16m
+    networks: [default]
+    depends_on:
+      llm:
+        condition: service_started
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/data/www
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        resultado='INCONCLUSIVO (não confirmou recusa de conexão)'
+        for n in 1 2 3 4 5; do
+          if resposta=$$(wget -T 5 -O - http://thainan-testadores-clube_llm_1:8317/v1/models 2>&1); then
+            resultado='RESPONDEU (FALHA DE SEGURANÇA)'
+            break
+          fi
+          case "$$resposta" in
+            *'server returned error:'*) resultado='RESPONDEU (FALHA DE SEGURANÇA)'; break ;;
+            *'Connection refused'*) resultado='RECUSADO (ok)' ;;
+            *) resultado='INCONCLUSIVO (não confirmou recusa de conexão)' ;;
+          esac
+          [ "$$n" = 5 ] || sleep 5
+        done
+        printf 'sonda rede principal: %s\n' "$$resultado" > /data/www/sonda.txt
 
   # Testadores: wat + Chromium + Pi. Sem segredo, sem internet (só tnet), sem docker.sock.
   testers:
@@ -198,20 +319,18 @@ services:
     memswap_limit: 2816m
     pids_limit: 2048
     shm_size: 1g
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/testers:/testers
       - ${APP_DATA_DIR}/data/opt:/opt/t:ro
       - ${APP_DATA_DIR}/data/run/pub:/run-pub:ro
-      - ${APP_DATA_DIR}/bin:/app-bin:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     environment:
       TZ: America/Sao_Paulo
       HOME: /tmp/home
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
-    entrypoint: ["/bin/bash", "-c", "mkdir -p /tmp/home; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
+    entrypoint: ["/bin/bash", "-c", "mkdir -p /tmp/home; rm -f /testers/sonda.txt; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
 
 networks:
   tnet:
