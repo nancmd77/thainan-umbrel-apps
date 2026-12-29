@@ -36,7 +36,7 @@ services:
       # Igual ao padrão do código; explícito pra cota do Firecrawl (6/dia) não acabar nas primeiras rodadas.
       FIRECRAWL_POR_RODADA: "1"
       # SHA completo do commit desta loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).
-      REF: ""
+      REF: "674308ba5546fa56650c04c0998176df98ae6fb0"
       HORAS: "1,4,7,10,13,16,19,22"
       MINUTO: "35"
       TZ: America/Sao_Paulo
