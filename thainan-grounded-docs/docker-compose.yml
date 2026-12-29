@@ -90,10 +90,12 @@ services:
       DOCS_MCP_SERVER_PUBLIC_URL: https://grounded.thainancaldeira.com.br
       DOCS_MCP_SERVER_ALLOWED_ORIGINS: '["http://nonve.local:6280","http://umbrel.local:6280","http://nonve:6280","https://nonve.taila412b1.ts.net:6280"]'
       DOCS_MCP_SERVER_NAME: grounded-docs
+      # Retoma jobs interrompidos (troca dia/noite do Nonve, update) em vez de marcar como falha; 5 páginas/jobs ao mesmo tempo.
+      DOCS_MCP_SCRAPER_MAX_CONCURRENCY: "5"
       DOCS_MCP_SERVER_TITLE: Grounded Docs (Nonve)
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - 'if [ -s /run/segredos/litellm.key ]; then OPENAI_API_KEY="$$(cat /run/segredos/litellm.key)"; export OPENAI_API_KEY; else echo "[grounded] sem chave virtual do LiteLLM: veja o log do prep"; fi; exec node --enable-source-maps dist/index.js'
+      - 'if [ -s /run/segredos/litellm.key ]; then OPENAI_API_KEY="$$(cat /run/segredos/litellm.key)"; export OPENAI_API_KEY; else echo "[grounded] sem chave virtual do LiteLLM: veja o log do prep"; fi; exec node --enable-source-maps dist/index.js --resume'
     mem_limit: 3g
     logging:
       driver: json-file
