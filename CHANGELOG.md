@@ -4,6 +4,12 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-precos-setup
 
+### 0.1.2 - 2026-12-29
+
+- Tag: `thainan-precos-setup-v0.1.2` (a criar no merge).
+- O que mudou: o parser da Amazon não perde mais a cotação quando a página repete o mesmo preço. `a-offscreen`, inteiro/fração ou rótulo de acessibilidade repetidos e iguais (texto normalizado) passam a valer; repetidos e divergentes continuam falhando fechado. Código de pagina-bio `robos/precos-setup` da PR #255 (achado do PR Agent na #78; só `amazon.py` muda). `REF` fixado em `99a636587e67a2f1c857f873637b39564c04c644`.
+- Como desfazer: voltar à tag `thainan-precos-setup-v0.1.1` (update_app).
+
 ### 0.1.1 - 2026-12-28
 
 - Tag: `thainan-precos-setup-v0.1.1`.
