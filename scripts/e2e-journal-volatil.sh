@@ -61,7 +61,8 @@ rede=$(docker exec "$(cid)" nsenter -t 1 -m -- cat /proc/self/net/dev) || falha 
 grep -q 'Inter-' <<<"$rede" && [ "$(tail -n +3 <<<"$rede" | grep -vc '^ *lo:' || true)" = 0 ] || falha "nsenter -m vê interfaces do host"
 [ "$(tail -n +3 /proc/net/dev | grep -vc '^ *lo:' || true)" -gt 0 ] || falha "controle: host sem interface além de lo?"
 marca="hjv-e2e-$(date +%s%N)"; logger -t hjv-e2e "$marca"
-sleep 1; ! grep -q "$marca" <<<"$(journalctl -D "$VJ" -t hjv-e2e --no-pager 2>/dev/null)" || falha "mensagem foi ao disco no modo volátil"
+sleep 1; grep -q "$marca" <<<"$(journalctl -D /run/log/journal -t hjv-e2e --no-pager 2>/dev/null)" || falha "mensagem não está no journal em /run"
+! grep -q "$marca" <<<"$(journalctl -D /var/log/journal -t hjv-e2e --no-pager 2>/dev/null)" || falha "mensagem foi ao disco no modo volátil"
 
 cen="parada (SIGTERM): remove, reinicia, flush, volta ao modo de antes"
 dc stop -t 120
@@ -69,7 +70,13 @@ dc stop -t 120
 grep -q "parada ok" <<<"$(logs)" || falha "sem 'parada ok'"
 [ ! -e "$F" ] && [ ! -d "$D" ] && [ ! -e "$P" ] && [ ! -e "$R" ] || falha "sobrou drop-in, pasta, pendente ou responsabilidade"
 [ "$(estado)" = persistente ] || falha "journald $(estado)"
-grep -q "$marca" <<<"$(journalctl -D "$VJ" -t hjv-e2e --no-pager)" || falha "flush não levou a mensagem para /var/log/journal"
+for _ in $(seq 10); do grep -q "$marca" <<<"$(journalctl -D /var/log/journal -t hjv-e2e --no-pager 2>/dev/null)" && break; sleep 1; done
+if ! grep -q "$marca" <<<"$(journalctl -D /var/log/journal -t hjv-e2e --no-pager 2>/dev/null)"; then
+  echo "diagnóstico: machine-id $(cat /etc/machine-id)"; find /var/log/journal /run/log/journal /run/systemd/journal -maxdepth 2 -printf "%p %s %TT\n" 2>&1 | head -40
+  journalctl -t hjv-e2e --no-pager -o short-unix 2>&1 | tail -3; journalctl -D /run/log/journal -t hjv-e2e --no-pager 2>&1 | tail -3
+  journalctl -u systemd-journald --no-pager -n 15 2>&1
+  falha "flush não levou a mensagem para /var/log/journal"
+fi
 
 cen="idempotência: parada forçada e nova partida sem restart"
 dc start; espera "volátil ativo" || falha "não ativou"
