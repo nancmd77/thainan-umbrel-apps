@@ -85,7 +85,7 @@ Persona: $p
 What the user wants checked: $FOCO
 The wat command: node $WATJS"
   ( python3 $B/pi_agent.py --pi "$O/pi/node_modules/.bin/pi" --model "$MODEL" --thinking "$THINK" --base-url http://llm:8317/v1 \
-      --max-turns "$MAXT" --timeout "$TO" --allowed "$ALLOWED" --system-prompt-file brief-tester.md \
+      --results-root "$T/out" --max-turns "$MAXT" --timeout "$TO" --allowed "$ALLOWED" --system-prompt-file brief-tester.md \
       --events "web-agent-testers/runs/$p/agent-events.jsonl" --prompt "$PROMPT" \
       > "web-agent-testers/runs/$p/agent-output.json" 2> "web-agent-testers/runs/$p/agent-errors.txt"
     echo "persona $p terminou rc=$? em $(( $(date +%s) - T0 )) s" ) &
@@ -108,7 +108,7 @@ Você coordena testadores de um site. Eles já terminaram. Leia web-agent-tester
 5. Limites do ambiente citados pelos testadores, numa lista à parte (não são problemas do clube).
 TXT
 python3 $B/pi_agent.py --pi "$O/pi/node_modules/.bin/pi" --model "$MODEL" --thinking "$THINK" --base-url http://llm:8317/v1 \
-  --max-turns 60 --timeout 900 --allowed "Read(web-agent-testers/runs/**),Read(web-agent-testers/tests/**),Read(web-agent-testers/traces/**),Write(web-agent-testers/junta/**)" \
+  --results-root "$T/out" --max-turns 60 --timeout 900 --allowed "Read(web-agent-testers/runs/**),Read(web-agent-testers/tests/**),Read(web-agent-testers/traces/**),Write(web-agent-testers/junta/**)" \
   --system-prompt-file brief-coord.md --events web-agent-testers/junta/agent-events.jsonl \
   --prompt "Junte os relatórios das personas $PERSONAS no REPORT.md." > web-agent-testers/junta/agent-output.json 2> web-agent-testers/junta/agent-errors.txt
 cp -f web-agent-testers/junta/REPORT.md web-agent-testers/REPORT.md 2>/dev/null

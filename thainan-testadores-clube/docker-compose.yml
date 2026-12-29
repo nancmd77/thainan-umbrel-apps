@@ -375,7 +375,9 @@ services:
       TZ: America/Sao_Paulo
       HOME: /tmp/home
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
-    entrypoint: ["/bin/bash", "-c", "mkdir -p /tmp/home; rm -f /testers/sonda.txt; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
+      NO_PROXY: llm,clube,localhost,127.0.0.1
+      no_proxy: llm,clube,localhost,127.0.0.1
+    entrypoint: ["/bin/bash", "-c", "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; mkdir -p /tmp/home; rm -f /testers/sonda.txt; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
 
 networks:
   tnet:
