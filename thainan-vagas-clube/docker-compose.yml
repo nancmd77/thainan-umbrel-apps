@@ -1,0 +1,43 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-vagas-clube_pagina_1
+      APP_PORT: 8080
+
+  pagina:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: unless-stopped
+    mem_limit: 32m
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/data/www:ro
+    command: ["httpd", "-f", "-p", "8080", "-h", "/data/www"]
+
+  robo:
+    # Imagem fixa: índice multiarquitetura do Docker Hub (Python 3.12.16, conferido em 2026-12-29).
+    image: python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    working_dir: /app
+    volumes:
+      # /data persiste entre rodadas e updates: vagas.sqlite3 (posts vistos, cotas por motor e limites_429),
+      # estado.json, cache/ do código por SHA, logs/ e segredos/ (vagas-token, freellm-key, cliproxy-key, aviso-url).
+      # vagas-token = mesmo valor de VAGAS_TOKEN_COLETOR no backend.env do clube; nunca neste arquivo.
+      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/laco.py:/app/laco.py:ro
+      # O laço e o painel iniciam mesmo sem pacote no cache.
+      - ${APP_DATA_DIR}/robo/vagas_coletor:/app/vagas_coletor:ro
+    environment:
+      FREELLM_URL: http://thainan-freellmapi_web_1:3001/v1
+      CLIPROXY_URL: https://cliproxy.thainancaldeira.com.br/v1
+      CLUBE_URL: http://thainan-clube-teste_backend_1:3001
+      MODELO: "gpt-6.2-sol(low)"
+      # Igual ao padrão do código; explícito pra cota do Firecrawl (6/dia) não acabar nas primeiras rodadas.
+      FIRECRAWL_POR_RODADA: "1"
+      # SHA completo do commit desta loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).
+      REF: "674308ba5546fa56650c04c0998176df98ae6fb0"
+      HORAS: "1,4,7,10,13,16,19,22"
+      MINUTO: "35"
+      TZ: America/Sao_Paulo
+    entrypoint: ["python", "-E", "-s", "-B", "-u", "-X", "utf8", "/app/laco.py"]

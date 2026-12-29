@@ -2,6 +2,16 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-vagas-clube
+
+### 0.2.0 - (data da tag, no merge)
+
+- Tag: `thainan-vagas-clube-v0.2.0` (criar no merge, anotada). A versão `0.1.0` nunca foi publicada.
+- O que mudou: app novo. Coletor de vagas do clube: pacote `robo/` e `laco.py` idênticos a pagina-bio `robos/vagas-coletor` em `857370e7c7a38726215f3ee903cc1b0a5c77adab` (merge da PR #270 na clube/roost-base, coletor v2), montados por `montar-pacote.sh`. Busca posts de vagas de edição no X e no Threads pela busca do FreeLLMAPI do Nonve (sem abrir as redes), com no máximo 1 busca no Firecrawl por rodada (`FIRECRAWL_POR_RODADA`, cota local de 6 por dia), classifica com o `gpt-6.2-sol(low)` do CLIProxy e envia candidatos a `POST /api/vagas/entrada` do backend do clube pela rede interna do Umbrel, com o token de `data/segredos/vagas-token` (mesmo valor de `VAGAS_TOKEN_COLETOR` no backend; fora do repo; nunca `service_role`). Tudo entra como pendente na moderação. Horários 01:35, 04:35, 07:35, 10:35, 13:35, 16:35, 19:35 e 22:35 (São Paulo). Estado em `data/vagas.sqlite3` (posts vistos, cotas por motor e pausas por 429 na tabela `limites_429`), persistente entre rodadas e updates. Sem `vagas-token` o robô busca e deduplica, mas não chama a IA nem envia (modo ensaio). Página de status (porta 8701) atrás do login do Umbrel, sem porta publicada.
+- Imagem do robô fixada por digest: `python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76` (índice multiarquitetura do Docker Hub em 2026-12-29).
+- `REF` fixado em `674308ba5546fa56650c04c0998176df98ae6fb0` (commit do pacote nesta loja).
+- Como desfazer: parar o app (`stop_app`). Voltar ao modo ensaio sem parar: mover `data/segredos/vagas-token` para fora da pasta. Desinstalar apaga `data/` (estado, logs e segredos). Para fechar a entrada de vez, tirar também `VAGAS_TOKEN_COLETOR` do `backend.env` do clube.
+
 ## thainan-pr-agent
 
 ### 0.51.0-r2 - 2026-12-29
