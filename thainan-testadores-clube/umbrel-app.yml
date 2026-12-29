@@ -4,7 +4,7 @@ name: Testadores do clube
 tagline: Testadores com IA (web-agent-testers + Pi) numa cópia local e fictícia do clube
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
 category: developer
-version: "0.1.0"
+version: "0.1.1"
 port: 8711
 description: >-
   Roda o web-agent-testers (MIT) dirigido pelo Pi (pelo CLIProxy deste servidor) contra uma cópia LOCAL e
@@ -19,7 +19,9 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "primeira versão: clube local fictício + web-agent-testers com o Pi, rede isolada."
+releaseNotes: >-
+  Monte o clube local de qualquer head com dados e contas fictícias em @testadores.invalid.
+  Cada persona tem missão e foco no diff. O novo adaptador do Pi explora o clube, e os testes compilados rodam de novo sem modelo.
 dependencies: []
 path: ""
 defaultUsername: ""
