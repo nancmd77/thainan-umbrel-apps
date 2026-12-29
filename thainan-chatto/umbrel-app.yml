@@ -4,7 +4,7 @@ name: Chatto
 tagline: Self-hosted team & community chat
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-chatto/icon.png
 category: Social
-version: "1.0.2-r5"
+version: "1.0.2-r6"
 port: 4000
 description: >-
   Chatto is an open-source team and community chat app.
@@ -20,7 +20,7 @@ repo: https://github.com/chattocorp/chatto
 support: https://github.com/chattocorp/chatto/issues
 gallery: []
 releaseNotes: >-
-  Nova imagem latest publicada pelo projeto (sha256:7cff741ec273). (2026-12-24)
+  Nova imagem latest publicada pelo projeto (sha256:1ab85a99e00f). (2026-12-29)
 dependencies: []
 path: ""
 defaultUsername: ""
