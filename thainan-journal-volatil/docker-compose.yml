@@ -47,6 +47,10 @@ services:
           if nosso; then H "$$TC" rm -f "$$F" || { log "ERRO: rm de $$F falhou"; ok=1; }
           elif existe; then log "aviso: $$F não é do app; não apago"; alheio=1; fi
           H "$$TC" rmdir "$$D" 2>/dev/null || true
+          # Sem a marca "flushed", o journald reinicia no journal de /run e o --flush copia para /var e volta ao disco
+          # (o mesmo caminho do boot, systemd-journal-flush.service). Com a marca, o --flush não copia o que ficou na RAM
+          # (visto na VM do e2e, systemd 255). Se o flush falhar, a conferência abaixo pega e vira pendente.
+          if [ "$${anterior:-}" != volatil ]; then H "$$TC" rm -f /run/systemd/journal/flushed || true; fi
           H "$$TL" systemctl restart systemd-journald || { log "ERRO: systemctl restart systemd-journald falhou"; ok=1; }
           H "$$TL" journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
           e=$$(estado)
