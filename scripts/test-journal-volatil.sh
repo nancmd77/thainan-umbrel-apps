@@ -13,12 +13,12 @@ import sys, yaml
 c = yaml.safe_load(open(sys.argv[1]))['services']['journal']['command'][0].replace('$$', '$')
 assert 'nsenter -t 1 -m -- "$@"' in c, 'nsenter deve entrar só no mount namespace'
 c = c.replace('timeout "$t" nsenter -t 1 -m -- "$@"', 'timeout "$t" "$@"').replace('sleep 3600', 'sleep 1')
-c = c.replace('TC=5', 'TC=2').replace('TL=25', 'TL=3')
+c = c.replace('TC=3', 'TC=2').replace('TL=20', 'TL=3').replace('sleep 3\n', 'sleep 0.2\n')
 c = c.replace('trap parar TERM INT\n', 'trap parar TERM INT\n[ -n "${PAUSA_INICIO:-}" ] && sleep 1\n', 1)
 open(sys.argv[2], 'w').write(c)
 PY
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
-sed -i 's/timeout 25 /timeout 3 /g' "$T/hook"
+sed -i 's/timeout 25 /timeout 3 /g; s/^  sleep 3$/  sleep 0.2/' "$T/hook"
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$T/calls"
@@ -26,6 +26,7 @@ case "$1" in
   show) cat /run/fakej.pid 2>/dev/null || echo 0 ;;
   restart)
     [ -e "$T/falha-restart" ] && exit 1
+    [ -e "$T/falha-restart-1" ] && { rm -f "$T/falha-restart-1"; exit 1; }
     [ -e "$T/lento" ] && sleep "$(cat "$T/lento")"
     [ -e "$T/lento-1" ] && { rm -f "$T/lento-1"; sleep 2; }
     [ -s /run/fakej.pid ] && kill "$(cat /run/fakej.pid)" 2>/dev/null
@@ -124,6 +125,10 @@ sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 reset "falha de restart na parada"
 partir; touch "$T/falha-restart"; parar
 [ $rc != 0 ] && [ -e "$P" ] && grep -q "recuperação pendente registrada" "$T/o" || falha "rc=$rc"
+
+reset "restart recusado uma vez: reset-failed e 2ª tentativa"
+partir; touch "$T/falha-restart-1"; parar
+[ $rc = 0 ] && grep -q "systemctl reset-failed systemd-journald" "$T/calls" && [ "$(estado)" = persistente ] && [ ! -e "$P" ] || falha "rc=$rc"
 
 reset "falha de flush na parada"
 partir; touch "$T/falha-flush"; parar

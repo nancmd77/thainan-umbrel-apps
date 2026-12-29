@@ -29,7 +29,12 @@ elif [ -e "$F" ] || [ -L "$F" ]; then log "aviso: $F não é do app; não apago"
 rmdir "$D" 2>/dev/null || true
 # sem a marca "flushed", o --flush copia o journal da RAM para /var (mesmo caminho do boot)
 if [ "${anterior:-}" != volatil ]; then rm -f /run/systemd/journal/flushed || true; fi
-timeout 25 systemctl restart systemd-journald || { log "ERRO: restart do journald falhou"; ok=1; }
+if ! timeout 25 systemctl restart systemd-journald; then
+  log "aviso: restart falhou; reset-failed e nova tentativa em 3 s"
+  timeout 5 systemctl reset-failed systemd-journald || true
+  sleep 3
+  timeout 25 systemctl restart systemd-journald || { log "ERRO: restart do journald falhou"; ok=1; }
+fi
 timeout 25 journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
 e=$(estado)
 if [ "$alheio" = 1 ]; then log "aviso: arquivo alheio no caminho do app; modo '$e' não é conferido"
