@@ -20,8 +20,9 @@ gate.token, que gera um token novo) e reiniciar o app.
 receber (fica de pé até 60 min e sai):
 Se ainda não há data/segredos-web/github.token, abre na porta 8791 um caminho aleatório de 256 bits (aparece
 no log) que a portaria expõe em <PUBLIC_URL>/_github/<caminho>: um formulário com um campo de senha. O POST
-recebe o token (fine-grained, só leitura), confere o formato, testa no GitHub (GET /repos/<GITHUB_REPO>, 200)
-e só então grava data/segredos-web/github.token (400, uid 1000), com marcador O_EXCL (só um pedido grava).
+recebe o token (fine-grained, só leitura), confere o formato e testa no GitHub (GET /repos/<GITHUB_REPO>
+com 200 e sonda sem efeito em git/refs com 403). Só então grava data/segredos-web/github.token
+(400, uid 1000), com marcador O_EXCL (só um pedido grava).
 O valor nunca vai pro log nem volta na resposta. O servidor lê o arquivo como GITHUB_TOKEN ao subir, então
 depois de gravar é preciso reiniciar o app. Pra trocar: apagar github.token (e github.recebido) e reiniciar.
 """
@@ -32,7 +33,7 @@ WEB = D + "/segredos-web"; GATE = D + "/segredos-gate"
 K_WEB = WEB + "/litellm.key"; K_GATE = GATE + "/gate.token"; REVELADO = GATE + "/revelado"
 K_GH = WEB + "/github.token"; GH_RECEBIDO = GATE + "/github.recebido"
 GH_REPO = os.environ.get("GITHUB_REPO", "nancmd77/papaga")
-GH_FORMATO = re.compile(r"(github_pat_[A-Za-z0-9_]{40,255}|gh[pousr]_[A-Za-z0-9]{36,255})")
+GH_FORMATO = re.compile(r"github_pat_[A-Za-z0-9_]{40,255}")
 LITELLM = os.environ.get("LITELLM_URL", "http://thainan-litellm_web_1:4000").rstrip("/")
 MODELO = os.environ.get("EMBED_MODEL", "voyage-4-large")
 DIM = int(os.environ.get("EMBED_DIM", "1024"))
@@ -240,8 +241,22 @@ def revelar():
 
 
 def gh_testar(token):
-    """Devolve o status HTTP de GET /repos/<GH_REPO> com o token (0 = erro de rede). Nunca loga o token."""
+    """Devolve o status HTTP de GET /repos/<GH_REPO> com o token (0 = erro de rede)."""
     req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO)
+    return _gh_status(req, token)
+
+
+def gh_escreve(token) -> int:
+    """Sonda escrita em Contents sem criar ref: o SHA de zeros não existe."""
+    # Corpo bem formado: o GitHub pode devolver 422 antes de conferir a permissão.
+    corpo = {"ref": "refs/heads/hark-sonda-sem-efeito", "sha": "0000000000000000000000000000000000000000"}
+    req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO + "/git/refs",
+                                 data=json.dumps(corpo).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    return _gh_status(req, token)
+
+
+def _gh_status(req, token):
     req.add_header("Authorization", "Bearer " + token)
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
@@ -311,17 +326,20 @@ def receber():
             campos = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
             valor = (campos.get("token") or [""])[0].strip()
             if not GH_FORMATO.fullmatch(valor):
-                return self.responder(400, "formato de token não reconhecido; nada gravado")
+                return self.responder(400, "só token fine-grained (github_pat_) só leitura é aceito; nada gravado")
             with trava:
                 if fim.is_set():
                     return self.responder(404, "nada aqui")
                 tentativas["n"] += 1
                 st = gh_testar(valor)
                 if st != 200:
-                    log(f"token recusado no teste do GitHub (HTTP {st}); nada gravado; tentativa {tentativas['n']} de 5")
-                    if tentativas["n"] >= 5:
-                        fim.set(); log("5 tentativas recusadas; recebimento fechado")
-                    return self.responder(422, f"o GitHub respondeu HTTP {st} para {GH_REPO}; nada gravado")
+                    return self.recusar(f"token recusado no teste do GitHub (HTTP {st})",
+                                        f"o GitHub respondeu HTTP {st} para {GH_REPO}")
+                st2 = gh_escreve(valor)
+                if st2 != 403:
+                    return self.recusar(f"token recusado: tem escrita em Contents ou não deu pra conferir (HTTP {st2})",
+                                        f"o token tem escrita em Contents ou não deu pra conferir (HTTP {st2}). "
+                                        "Use um token fine-grained com Contents só leitura")
                 try:
                     fd = os.open(GH_RECEBIDO, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, "w") as f:
@@ -331,8 +349,14 @@ def receber():
                     return self.responder(404, "nada aqui")
                 gravar(K_GH, valor, 0o400, UID)
                 fim.set()
-            log(f"token do GitHub recebido, testado (HTTP 200 em {GH_REPO}) e gravado em data/segredos-web/github.token; reinicie o app pro servidor ler")
-            self.responder(200, f"gravado: o GitHub respondeu HTTP 200 para {GH_REPO}. Reinicie o app.")
+            log(f"token do GitHub recebido ({GH_REPO}: leitura ok (200) e sem escrita (403)) e gravado em data/segredos-web/github.token; reinicie o app pro servidor ler")
+            self.responder(200, f"gravado: {GH_REPO}: leitura ok (200) e sem escrita (403). Reinicie o app.")
+
+        def recusar(self, motivo, resposta):
+            log(f"{motivo}; nada gravado; tentativa {tentativas['n']} de 5")
+            if tentativas["n"] >= 5:
+                fim.set(); log("5 tentativas recusadas; recebimento fechado")
+            return self.responder(422, f"{resposta}; nada gravado")
 
     srv = socketserver.ThreadingTCPServer(("0.0.0.0", 8791), H); srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
