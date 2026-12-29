@@ -20,6 +20,7 @@ EOF2
 printf '#!/bin/sh\necho "journalctl $*" >> "%s/calls"\n' "$T" > "$T/bin/journalctl"
 chmod +x "$T/bin/"*
 US=(unshare -m); [ "$(id -u)" = 0 ] || US=(unshare -r -m)
+# shellcheck disable=SC2016 # o bloco roda dentro do namespace, expande lá
 "${US[@]}" env T="$T" PATH="$T/bin:$PATH" bash -euo pipefail -c '
 mount -t tmpfs t /run; mkdir -p /run/log; mount -t tmpfs t /etc/systemd
 F=/etc/systemd/journald.conf.d/volatile.conf
