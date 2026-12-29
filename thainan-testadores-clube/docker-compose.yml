@@ -29,15 +29,15 @@ services:
       - ${APP_DATA_DIR}/bin:/bin-instalado:ro
       - ${APP_DATA_DIR}/data:/data
     environment:
-      BIN_REF: 963e9438498652ba2821ecd2fbb4a189a337c4f3
+      BIN_REF: PENDENTE
       BIN_SHA256: |-
         22058b817a5605bc71d76ab057cb16e20b4b05a5509061a3e6b96e2b9c6ad377  auth.sh
         2034591c17fa4c64163a67e2b4e71081e43f26f629970513427f4d7fe827aadc  backend.sh
         53be77716eda2b446f18fa3f308aee125ad142b97c7d3ff17f80027af64ed929  baixa.sh
         61bee4749c8e616183818af684b7d39217106700f247019154adf489f15ffa26  build-head.sh
-        2fc5e7ab890804c0e85ebbfb8f33baaa02185e805858580fa5e111fd1938b857  classifica.py
-        640659f1863806f4c33dfc504855f11776a5cf88e0ced6430801763110476100  compilados.py
-        2430e30bbd08e267722693f93fdcfd91abb328510dd7cc0cf42a30f486f3e781  db.sh
+        46e3cf500bcb956908c2fc3badcc09bee0d1fcdfc972522f1c6ab188005dbc4d  classifica.py
+        649136fe8d6c402485cb1fda74cee0b499544dae94054c46af9043f0d8529409  compilados.py
+        ca8db55e5702536572e9ef99f6f5c920d7e7291f6e5a4433721a20dff3d1a2c7  db.sh
         bcfca00dbc9ee16602c359c9c6a34fbb6d82e0240c0adccbf6ae666d77b8641b  esperado.md
         8a4e1d0c015ea994c3761763ae63cf3058f58d57572f624b8d54014deff3bca5  fwd.mjs
         38c958fb6becfe1c7a1d2a672c078822dcfbf72704ded5b22b6a22c91c1ceedf  gw.sh
@@ -49,14 +49,14 @@ services:
         6c1763608790afde44d86d70d37b28f9d586ccc6e19e6bdbeef0d7730a8f2aa9  monta_foco.py
         ad208a73d01541391606cda0734c15e20bf398d7f53d9f9b670b77cb86a40824  nao-e-bug.md
         968c3b481132acb9bf0567e29441bb43b988229b039c3462de710097f8f0774f  personas.json
-        e4f96fdf06ffb171e228c3bf970cbf2a0bbb7857263bb9ee2ae40f08d13d82d9  pi_agent.py
+        5aaecabcb87740f48541b54cfd49a57560c204773778effdaa1b32d12fd1cc9e  pi_agent.py
         a0c952f40650f8fd150ead7d6233b86837fb30684cce2533352aa4d8afccdcdd  prep.sh
-        bd0964e34d1133536f328aa663ae0cfeaf15107a713bae59dd645d1a4e3c5d0b  pw-shim.index.js
+        7b97f2fa47d8ff2b20b96efe98f2333c57321dc218c83a1a2b0125bcb430c773  pw-shim.index.js
         0f90fac81fcd8c0285135f24fb95621feffcbf927c6e485f550b5a8662c90ec7  pw-shim.index.mjs
         c8267be496daad904b7b3835e032abfba498ef1b8a90f847665394e7c165b58b  pw-shim.package.json
-        dcc2cb55026a4d34664833500454dacd431f97efc3f851e049e7f301ed02fca1  replay.sh
+        baf3a3824443ce1daa17cb95b96d7b4601b796834944c211b33ff07dfc11e4ed  replay.sh
         20f789ab90868baf8ad94c7b3f6f387ce8961d959fae49c59f5de70ca3239f0f  reset.sh
-        16ac36bfe53075b61cad30363c06fca63e024d248ae1bfab9dca7f5d5281fd3d  resumo.py
+        e570861514a53ba1592700c5824fa26f2d6ea23777770a82d9e53662d252ccc1  resumo.py
         7c7632e07b4d170a1a63706cd911dde43adb74b1bf726502950a6f55f182eb40  rodada.sh
         cd9327a6cbe0d779e7de84398d1954de21cbc0e33d2345d31f6d3a361249971e  rotas.json
         96e75ec9b60e4de404c0f00b2281166260af9f8cd0f956f52e691a1e80f0deeb  saude.sh
