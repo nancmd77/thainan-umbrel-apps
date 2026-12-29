@@ -4,7 +4,7 @@ name: PR-Agent (GitHub App)
 tagline: Revisão automática de PRs do GitHub com o PR-Agent, LLM pelo proxy Gemini Web e fallback no CLIProxyAPI
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-pr-agent/icon.png
 category: developer
-version: "0.51.0-r1"
+version: "0.51.0-r2"
 port: 8724
 description: >-
   PR-Agent (the-pr-agent/pr-agent 0.51.0) rodando como GitHub App próprio no Nonve. Um GitHub App cobre
@@ -28,6 +28,8 @@ gallery: []
 releaseNotes: >-
   O token de setup não aparece mais no log e deve ser lido em data/segredos/setup-token.
   O state do callback do GitHub tem uso único, expira em 10 minutos por padrão e fica limitado a 20 pendências.
+  O setup sempre recusa token vazio ou ausente, e o receptor regenera o arquivo de forma atômica quando falta ou é inválido.
+  O receptor serializa os callbacks, limita code e state a 64 caracteres e publica github-app.json sem sobrescrever.
 dependencies: []
 path: ""
 defaultUsername: ""

@@ -157,7 +157,7 @@ services:
       - ${APP_DATA_DIR}/data/estado:/estado
       - ${APP_DATA_DIR}/data/segredos:/segredos:ro
     environment:
-      VERSAO_PACOTE: "2026.11.26-r1"
+      VERSAO_PACOTE: "2026.11.26-r2"
       ADMIN_PASSWORD: ${APP_PASSWORD}
       GEMINI_PROXY_CONFIG: /config/config.json
       GEMINI_PROXY_LOG_LEVEL: INFO

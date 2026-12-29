@@ -4,7 +4,7 @@ name: Gemini Web Proxy
 tagline: Gemini (conta Google AI Pro) como API compatível com OpenAI, para o PR-Agent
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-gemini-proxy/icon.png
 category: AI
-version: "2026.11.26-r1"
+version: "2026.11.26-r2"
 port: 8725
 description: >-
   Avasz/gemini-web-to-openai-proxy: usa a sessão do gemini.google.com (cookies de uma conta Google) e expõe
@@ -15,10 +15,10 @@ description: >-
   próprio app: usuário admin e a senha do app no Umbrel (mostrada nas credenciais do app). Cole lá os
   cookies exportados do Firefox em google.com. Chat temporário ligado por padrão, no máximo 2 gerações ao
   mesmo tempo. O app nunca religa em rajada: entre duas partidas espera no mínimo 10 minutos (o autor avisa
-  que partidas seguidas travam a conta). Não reinicie à toa. O config.json só é gravado pelo app na
-  criação ou na troca de versão: atualiza os padrões que não foram editados, inclui chaves novas e
-  preserva edições e chaves extras. Sem registro dos padrões antigos, só completa o que falta.
-  Ao gravar, inclui a api_key do pacote sem remover as chaves do usuário.
+  que partidas seguidas travam a conta). Não reinicie à toa. Ao criar o config.json ou trocar de versão,
+  o app atualiza padrões não editados, inclui chaves novas e preserva edições e chaves extras.
+  Sem registro dos padrões antigos, só completa o que falta. Na mesma versão, só grava o config.json
+  se precisar acrescentar a api_key do pacote, sem remover as chaves existentes.
 developer: Avasz
 website: https://github.com/Avasz/gemini-web-to-openai-proxy
 submitter: Thainan Caldeira
@@ -27,9 +27,10 @@ repo: https://github.com/Avasz/gemini-web-to-openai-proxy
 support: https://github.com/Avasz/gemini-web-to-openai-proxy/issues
 gallery: []
 releaseNotes: >-
-  O config.json só é criado se faltar ou mesclado na troca de versão: padrões não editados são
-  atualizados, chaves novas entram e edições e chaves extras são preservadas, incluindo as api_keys
-  do usuário junto à chave do pacote. Sem registro dos padrões antigos, só completa o que falta.
+  Na criação ou troca de versão, a mescla atualiza padrões não editados e preserva edições e chaves extras;
+  sem registro dos padrões antigos, só completa o que falta.
+  Na mesma versão, uma chave nova do pacote é acrescentada ao config.json sem remover as existentes nem alterar outros ajustes.
+  O marcador da versão é gravado por último, para a mescla ser retomada se a partida for interrompida.
 dependencies: []
 path: "/admin"
 deterministicPassword: true
