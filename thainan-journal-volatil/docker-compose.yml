@@ -42,13 +42,20 @@ services:
             elif printf "%s\n" "$$fds" | grep -q "^/var/log/journal/.*/system\.journal$$"; then echo persistente
             else echo desconhecido; fi' || echo desconhecido
         }
-        # Configuração efetiva do journald (todos os arquivos e drop-ins de /etc, /run e /usr na ordem do systemd; a
-        # última atribuição vence). Imprime "Storage RuntimeMaxUse"; leitura que falha = vazio.
+        # cat-config lista os arquivos na ordem do systemd; só a última atribuição em [Journal] vale.
+        # H lê no host; o awk do BusyBox roda no container Alpine. Recusa linhas continuadas em vez de adivinhar.
         efetiva() {
           cfg=$$(H 10 systemd-analyze cat-config systemd/journald.conf 2>/dev/null) || return 1
-          st=$$(printf '%s\n' "$$cfg" | sed -n 's/^[[:space:]]*Storage[[:space:]]*=[[:space:]]*//p' | tail -n 1)
-          rmu=$$(printf '%s\n' "$$cfg" | sed -n 's/^[[:space:]]*RuntimeMaxUse[[:space:]]*=[[:space:]]*//p' | tail -n 1)
-          echo "$${st:-auto} $${rmu:-padrao}"
+          printf '%s\n' "$$cfg" | awk '
+            /^# \/(etc|run|usr\/local\/lib|usr\/lib|lib)\/systemd\/journald\.conf(\.d\/[^\/]+\.conf)?$$/ { journal = 0; next }
+            { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$$/, "") }
+            /^[#;]/ { next }
+            /\\$$/ { exit 1 }
+            /^\[/ { journal = ($$0 == "[Journal]"); next }
+            journal && /^Storage[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); st = $$0 }
+            journal && /^RuntimeMaxUse[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); rmu = $$0 }
+            END { print (st == "" ? "auto" : st), (rmu == "" ? "padrao" : rmu) }
+          '
         }
         # Restart com uma 2ª tentativa: se o systemd recusar (ex. StartLimitBurst depois de partidas seguidas), zera o
         # contador de falha do journald e tenta de novo em 3 s, para nunca deixar o journald parado.

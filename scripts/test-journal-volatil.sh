@@ -19,6 +19,60 @@ assert c.count('g=$(geracao)\nif [ "$mudou" = 1 ]') == 1
 c = c.replace('g=$(geracao)\nif [ "$mudou" = 1 ]', '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\ng=$(geracao)\nif [ "$mudou" = 1 ]', 1)
 open(sys.argv[2], 'w').write(c)
 PY
+# Exercita a função do compose sem nsenter, antes dos cenários que exigem mount namespace.
+awk '/^efetiva\(\) \{/ { copia = 1 } copia { print } copia && /^}/ { exit }' "$T/run.sh" > "$T/efetiva.sh"
+cat >> "$T/efetiva.sh" <<'EOF'
+H() { printf '%s\n' "$entrada"; }
+caso() {
+  entrada=$3
+  saida=$(efetiva) || exit 1
+  printf 'parser — %s: %s\n' "$1" "$saida"
+  [ "$saida" = "$2" ] || { printf 'esperado: %s\n' "$2" >&2; exit 1; }
+}
+caso 'conflito entre seções' 'volatile 1G' '# /run/systemd/journald.conf.d/90-hark-journal-volatil.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+# /etc/systemd/journald.conf.d/99-admin.conf
+[Journal]
+RuntimeMaxUse=1G
+[Outra]
+RuntimeMaxUse=64M'
+caso 'atribuição antes do cabeçalho' 'auto 64M' '# /etc/systemd/journald.conf
+Storage=persistent
+  [Journal]
+  RuntimeMaxUse = 64M  '
+caso 'seção não vaza entre arquivos' 'volatile 64M' '# /run/systemd/journald.conf.d/90-hark-journal-volatil.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+# /etc/systemd/journald.conf.d/99-admin.conf
+Storage=persistent
+RuntimeMaxUse=1G'
+caso 'comentário com caminho dentro de [Journal] não é fronteira' 'volatile 1G' '# /run/systemd/journald.conf.d/90-hark-journal-volatil.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+# /etc/systemd/journald.conf.d/99-admin.conf
+[Journal]
+# /etc nota do admin
+RuntimeMaxUse=1G'
+caso 'comentário com ponto e vírgula' 'volatile 64M' '# /run/systemd/journald.conf.d/90-hark-journal-volatil.conf
+[Journal]
+Storage=volatile
+  ; [Outra]
+  ; Storage=persistent
+RuntimeMaxUse=64M'
+caso 'valores vazios retornam ao padrão' 'auto padrao' '# /run/systemd/journald.conf.d/90-hark-journal-volatil.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+# /etc/systemd/journald.conf.d/99-admin.conf
+[Journal]
+Storage=
+RuntimeMaxUse=   '
+EOF
+sh "$T/efetiva.sh"
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
 sed -i 's/timeout 25 /timeout 3 /g; s/^  sleep 3$/  sleep 0.2/' "$T/hook"
 cat > "$T/bin/systemctl" <<'EOF'
@@ -34,17 +88,29 @@ case "$1" in
     [ -s /run/fakej.pid ] && kill "$(cat /run/fakej.pid)" 2>/dev/null
     st=auto; mx=padrao
     for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
-      v=$(sed -n "s/^Storage=//p" "$f" | tail -n 1); [ -n "$v" ] && st=$v
-      v=$(sed -n "s/^RuntimeMaxUse=//p" "$f" | tail -n 1); [ -n "$v" ] && mx=$v
+      while IFS='=' read -r k v; do
+        case "$k" in Storage) st=${v:-auto} ;; RuntimeMaxUse) mx=${v:-padrao} ;; esac
+      done < <(awk '
+        { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+        /^\[/ { journal = ($0 == "[Journal]"); next }
+        journal && /^(Storage|RuntimeMaxUse)[[:space:]]*=/ {
+          sub(/[[:space:]]*=[[:space:]]*/, "="); print
+        }
+      ' "$f")
     done
     if [ "$st" = none ]; then
       setsid sleep 100000 </dev/null >/dev/null 2>&1 &
+      p=$!
     else
       if [ "$st" = volatile ]; then j=/run/log/journal/m; else j=/var/log/journal/m; fi
       mkdir -p "$j"
       setsid bash -c 'exec 3>>"$1"; exec sleep 100000' _ "$j/system.journal" </dev/null >/dev/null 2>&1 &
+      p=$!
+      # O restart só termina quando o processo falso já abriu o journal.
+      for _ in {1..50}; do [ -e "/proc/$p/fd/3" ] && break; sleep 0.02; done
+      [ -e "/proc/$p/fd/3" ] || { kill "$p" 2>/dev/null; exit 1; }
     fi
-    echo $! > /run/fakej.pid; echo "$mx" > /run/fakej.max; od -An -N8 -tx8 /dev/urandom | tr -d " " > /run/fakej.inv ;;
+    echo "$p" > /run/fakej.pid; echo "$mx" > /run/fakej.max; od -An -N8 -tx8 /dev/urandom | tr -d " " > /run/fakej.inv ;;
 esac
 EOF
 cat > "$T/bin/rm" <<'EOF'
@@ -54,7 +120,8 @@ exec /bin/rm "$@"
 EOF
 cat > "$T/bin/systemd-analyze" <<'EOF'
 #!/bin/bash
-# cat-config falso: arquivos na ordem do systemd (drop-ins de /etc e /run ordenados pelo nome)
+# cat-config falso: emite o marcador de cada arquivo e seu conteúdo integral, inclusive outras seções.
+# Drop-ins de /etc e /run são ordenados pelo nome.
 [ "$1 $2" = "cat-config systemd/journald.conf" ] || exit 1
 [ -e "$T/falha-analyze" ] && exit 1
 for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
@@ -157,6 +224,19 @@ reset "drop-in do admin com prioridade mudando só RuntimeMaxUse: desiste sem re
 mkdir -p "$ED"; printf "[Journal]\nRuntimeMaxUse=1G\n" > "$ED/99-admin.conf"; j0=$(cat /run/fakej.pid)
 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 [ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && [ -e "$ED/99-admin.conf" ] && grep -q "configuração efetiva" "$T/o" || falha "rc=$rc"
+
+reset "RuntimeMaxUse=64M em [Outra] não mascara 1G em [Journal]: recusa sem reiniciar"
+mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n[Outra]\nRuntimeMaxUse=64M\n' > "$ED/99-admin.conf"
+systemctl restart systemd-journald; j0=$(cat /run/fakej.pid); : > "$T/calls"
+[ "$(cat /run/fakej.max)" = 1G ] || falha "mock não respeitou [Journal]"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && [ -e "$ED/99-admin.conf" ] && grep -q "ERRO: configuração efetiva do journald é 'volatile 1G'" "$T/o" || falha "rc=$rc"
+
+reset "Storage=persistent em [Outra] não impede a ativação"
+mkdir -p "$ED"; printf '[Outra]\nStorage=persistent\n' > "$ED/99-admin.conf"
+partir
+[ "$(estado)" = volatil ] && [ "$(cat /run/fakej.max)" = 64M ] && grep -q "volátil ativo" "$T/o" || falha "não ativou"
+parar; [ "$rc" = 0 ] && [ "$(estado)" = persistente ] && [ -e "$ED/99-admin.conf" ] || falha "parada rc=$rc"
 
 reset "leitura da configuração efetiva falha: desiste sem reiniciar"
 touch "$T/falha-analyze"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?

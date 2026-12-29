@@ -143,14 +143,19 @@ respira; rm -f "$ED/50-hjv-e2e-admin1g.conf"; rm -f /run/systemd/journal/flushed
 [ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
 
 respira
-cen="drop-in do admin com prioridade mudando só RuntimeMaxUse: desiste sem reiniciar"
-mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-hjv-e2e-admin.conf"; j0=$(jpid)
-dc up -d
-st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
-[ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
-grep -q "configuração efetiva do journald é 'volatile 1G'" <<<"$(logs)" || falha "não detectou o RuntimeMaxUse do admin"
-[ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ -e "$ED/99-hjv-e2e-admin.conf" ] && [ "$(estado)" = persistente ] || falha "mexeu no journald ou sobrou rastro"
-dc down -t 5; rm -f "$ED/99-hjv-e2e-admin.conf"
+for outra in sem com; do
+  cen="drop-in do admin com RuntimeMaxUse=1G em [Journal], $outra 64M em [Outra]: desiste sem reiniciar"
+  admin=$ED/99-hjv-e2e-admin.conf
+  mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$admin"
+  if [ "$outra" = com ]; then printf '[Outra]\nRuntimeMaxUse=64M\n' >> "$admin"; fi
+  j0=$(jpid)
+  dc up -d
+  st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
+  [ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+  grep -q "ERRO: configuração efetiva do journald é 'volatile 1G'" <<<"$(logs)" || falha "não detectou o RuntimeMaxUse do admin"
+  [ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && [ -e "$admin" ] && [ "$(estado)" = persistente ] || falha "mexeu no journald ou sobrou rastro"
+  dc down -t 5; rm -f "$admin"
+done
 
 respira
 cen="modo atual não reconhecido (Storage=none): recusa sem alterar nada"
