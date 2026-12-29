@@ -18,8 +18,12 @@ FINE = "github_pat_" + "a" * 40
 CLASSICO = "ghp_" + "b" * 36
 CAMINHO = "/_github/" + "c" * 64
 REPO = "https://api.github.com/repos/teste/repositorio"
+BRANCH = "docs/versao+atual&teste"
+CONTEUDO = REPO + "/contents/?ref=docs%2Fversao%2Batual%26teste"
 REFS = REPO + "/git/refs"
+LEITURAS = (("GET", REPO), ("GET", CONTEUDO))
 SEM_ESCRITA = "Resource not accessible by personal access token"
+ARQUIVO_FICTICIO = "arquivo-ficticio.md"
 
 
 def resposta_gh(url, status, dados=None, headers=None):
@@ -27,6 +31,11 @@ def resposta_gh(url, status, dados=None, headers=None):
     if status >= 400:
         return HTTPError(url, status, "erro HTTP fictício", headers or {}, corpo)
     return addinfourl(corpo, headers or {}, url, status)
+
+
+def leitura_gh():
+    return (resposta_gh(REPO, 200, {"default_branch": BRANCH}),
+            resposta_gh(CONTEUDO, 200, [{"name": ARQUIVO_FICTICIO}]))
 
 
 class TokenGitHubTest(unittest.TestCase):
@@ -89,23 +98,25 @@ class TokenGitHubTest(unittest.TestCase):
         self.abrir.assert_not_called()
         self.assert_nada_gravado()
 
-    def test_grava_token_fine_grained_com_get_200_e_post_403_de_permissao(self):
-        [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200),
-                                        resposta_gh(REFS, 403, {"message": SEM_ESCRITA}))
+    def test_grava_token_fine_grained_com_conteudo_200_e_post_403_de_permissao(self):
+        [(status, texto)] = self.postar([FINE], *leitura_gh(), resposta_gh(REFS, 403, {"message": SEM_ESCRITA}))
         self.assertEqual(status, 200)
-        self.assertIn("leitura ok (200) e sem escrita (403)", texto)
-        self.assert_consultas_gh(("GET", REPO), ("POST", REFS))
+        self.assertIn("leitura de conteúdo ok e sonda de escrita bloqueada", texto)
+        self.assert_consultas_gh(*LEITURAS, ("POST", REFS))
+        exibido = texto + str(self.log.call_args_list)
+        for material in (FINE, ARQUIVO_FICTICIO, SEM_ESCRITA):
+            self.assertFalse(material in exibido)
         self.assertTrue(self.token.read_text() == FINE)
         self.assertTrue(self.marcador.exists())
 
     def test_recusa_sonda_com_escrita(self):
         for st in (201, 422):
             with self.subTest(st=st):
-                [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200), resposta_gh(REFS, st))
+                [(status, texto)] = self.postar([FINE], *leitura_gh(), resposta_gh(REFS, st))
                 self.assertEqual(status, 422)
                 self.assertIn("tem escrita em Contents", texto)
                 self.log.assert_any_call(f"token recusado: tem escrita em Contents (HTTP {st}); nada gravado; tentativa 1 de 5")
-                self.assert_consultas_gh(("GET", REPO), ("POST", REFS))
+                self.assert_consultas_gh(*LEITURAS, ("POST", REFS))
                 self.assert_nada_gravado()
 
     def test_recusa_rate_limit_e_403_desconhecido(self):
@@ -122,11 +133,11 @@ class TokenGitHubTest(unittest.TestCase):
         )
         for caso, st, headers, dados in casos:
             with self.subTest(caso=caso):
-                [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200), resposta_gh(REFS, st, dados, headers))
+                [(status, texto)] = self.postar([FINE], *leitura_gh(), resposta_gh(REFS, st, dados, headers))
                 self.assertEqual(status, 422)
                 self.assertIn(f"inconclusivo (rate limit ou resposta desconhecida) (HTTP {st}), tente depois", texto)
                 self.log.assert_any_call(f"sonda de escrita inconclusiva (rate limit ou resposta desconhecida) (HTTP {st}); nada gravado; tentativa 1 de 5")
-                self.assert_consultas_gh(("GET", REPO), ("POST", REFS))
+                self.assert_consultas_gh(*LEITURAS, ("POST", REFS))
                 self.assert_nada_gravado()
 
     def test_recusa_get_404_sem_sondar_escrita(self):
@@ -136,11 +147,31 @@ class TokenGitHubTest(unittest.TestCase):
         self.assert_consultas_gh(("GET", REPO))
         self.assert_nada_gravado()
 
+    def test_recusa_metadados_sem_branch_padrao(self):
+        for dados in ({}, {"default_branch": ""}, {"default_branch": []}, b"nao-json"):
+            [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200, dados))
+            self.assertEqual(status, 422)
+            self.assertIn("token sem leitura de conteúdo", texto)
+            self.assert_consultas_gh(("GET", REPO))
+            self.assert_nada_gravado()
+
+    def test_recusa_conteudo_sem_200_com_lista_nao_vazia(self):
+        itens = [{"name": ARQUIVO_FICTICIO}]
+        for caso, st, dados in (("403", 403, itens), ("404", 404, itens), ("vazio", 200, []),
+                                ("objeto", 200, {"items": itens}), ("não JSON", 200, b"nao-json")):
+            with self.subTest(caso=caso):
+                [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200, {"default_branch": BRANCH}),
+                                                resposta_gh(CONTEUDO, st, dados))
+                self.assertEqual(status, 422)
+                self.assertIn("token sem leitura de conteúdo", texto)
+                self.assert_consultas_gh(*LEITURAS)
+                self.assert_nada_gravado()
+
     def test_falhas_da_sonda_contam_no_limite_de_cinco_tentativas(self):
-        github = [r for _ in range(5) for r in (resposta_gh(REPO, 200), resposta_gh(REFS, 429))]
+        github = [r for _ in range(5) for r in (*leitura_gh(), resposta_gh(REFS, 429))]
         respostas = self.postar([FINE] * 6, *github)
         self.assertEqual([status for status, _ in respostas], [422] * 5 + [404])
-        self.assert_consultas_gh(*(("GET", REPO), ("POST", REFS)) * 5)
+        self.assert_consultas_gh(*(*LEITURAS, ("POST", REFS)) * 5)
         self.assert_nada_gravado()
 
     def test_sonda_envia_post_bem_formado_e_reconhece_frase_sem_distinguir_caixa(self):
@@ -161,7 +192,7 @@ class TokenGitHubTest(unittest.TestCase):
         self.log.assert_not_called()
 
     def test_erro_de_rede_na_sonda_recusa_e_so_loga_tipo_do_erro(self):
-        [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200), URLError(FINE))
+        [(status, texto)] = self.postar([FINE], *leitura_gh(), URLError(FINE))
         self.assertEqual(status, 422)
         self.assertIn("inconclusivo (HTTP 0), tente depois", texto)
         self.log.assert_any_call("teste no GitHub falhou na rede:", "URLError")

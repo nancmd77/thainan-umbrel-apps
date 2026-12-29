@@ -20,9 +20,9 @@ gate.token, que gera um token novo) e reiniciar o app.
 receber (fica de pé até 60 min e sai):
 Se ainda não há data/segredos-web/github.token, abre na porta 8791 um caminho aleatório de 256 bits (aparece
 no log) que a portaria expõe em <PUBLIC_URL>/_github/<caminho>: um formulário com um campo de senha. O POST
-recebe o token (fine-grained, só leitura), confere o formato e testa no GitHub (GET /repos/<GITHUB_REPO>
-com 200 e sonda sem efeito em git/refs com 403 específico de falta de permissão, sem sinal de rate limit).
-Só então grava data/segredos-web/github.token
+recebe o token (fine-grained, só leitura), confere o formato e testa no GitHub: acesso aos metadados do
+repositório, leitura do conteúdo da branch padrão e sonda sem efeito em git/refs com 403 específico de
+falta de permissão, sem sinal de rate limit. Só então grava data/segredos-web/github.token
 (400, uid 1000), com marcador O_EXCL (só um pedido grava).
 O valor nunca vai pro log nem volta na resposta. O servidor lê o arquivo como GITHUB_TOKEN ao subir, então
 depois de gravar é preciso reiniciar o app. Pra trocar: apagar github.token (e github.recebido) e reiniciar.
@@ -242,10 +242,20 @@ def revelar():
 
 
 def gh_testar(token):
-    """Devolve o status HTTP de GET /repos/<GH_REPO> com o token (0 = erro de rede)."""
-    req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO)
-    st, _, _ = _gh_resposta(req, token)
-    return st
+    """Devolve o status dos metadados (0 = erro de rede) e se o conteúdo é legível."""
+    repo = "https://api.github.com/repos/" + GH_REPO
+    st, _, dados = _gh_resposta(urllib.request.Request(repo), token)
+    if st != 200:
+        return st, False
+    branch = dados.get("default_branch") if isinstance(dados, dict) else None
+    if not isinstance(branch, str) or not branch.strip():
+        return st, False
+    try:
+        ref = urllib.parse.urlencode({"ref": branch})
+    except UnicodeError:
+        return st, False
+    st_conteudo, _, itens = _gh_resposta(urllib.request.Request(repo + "/contents/?" + ref), token)
+    return st, st_conteudo == 200 and isinstance(itens, list) and bool(itens)
 
 
 def gh_escreve(token) -> tuple[str, int]:
@@ -283,7 +293,7 @@ def _gh_resposta(req, token):
             headers = {k.lower(): v for k, v in (r.headers or {}).items()
                        if k.lower() in ("x-ratelimit-remaining", "retry-after")}
             dados = None
-            if st in (403, 429):
+            if st in (403, 429) or (st == 200 and req.get_method() == "GET"):
                 limite = 8 * 1024 * 1024
                 corpo = r.read(limite + 1)
                 if len(corpo) <= limite:
@@ -357,10 +367,12 @@ def receber():
                 if fim.is_set():
                     return self.responder(404, "nada aqui")
                 tentativas["n"] += 1
-                st = gh_testar(valor)
+                st, leitura = gh_testar(valor)
                 if st != 200:
                     return self.recusar(f"token recusado no teste do GitHub (HTTP {st})",
                                         f"o GitHub respondeu HTTP {st} para {GH_REPO}")
+                if not leitura:
+                    return self.recusar("token sem leitura de conteúdo", "token sem leitura de conteúdo")
                 escrita, st = gh_escreve(valor)
                 if escrita == "tem_escrita":
                     return self.recusar(f"token recusado: tem escrita em Contents (HTTP {st})",
@@ -378,8 +390,8 @@ def receber():
                     return self.responder(404, "nada aqui")
                 gravar(K_GH, valor, 0o400, UID)
                 fim.set()
-            log(f"token do GitHub recebido ({GH_REPO}: leitura ok (200) e sem escrita (403)) e gravado em data/segredos-web/github.token; reinicie o app pro servidor ler")
-            self.responder(200, f"gravado: {GH_REPO}: leitura ok (200) e sem escrita (403). Reinicie o app.")
+            log(f"token do GitHub recebido ({GH_REPO}: leitura de conteúdo ok e sonda de escrita bloqueada) e gravado em data/segredos-web/github.token; reinicie o app pro servidor ler")
+            self.responder(200, f"gravado: {GH_REPO}: leitura de conteúdo ok e sonda de escrita bloqueada. Reinicie o app.")
 
         def recusar(self, motivo, resposta):
             log(f"{motivo}; nada gravado; tentativa {tentativas['n']} de 5")
