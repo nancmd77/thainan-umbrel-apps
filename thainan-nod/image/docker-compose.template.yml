@@ -1,0 +1,182 @@
+version: "3.7"
+
+# Nod (n8n-io/nod) no Nonve. Baseado em deployment/self-host/compose.yaml do upstream.
+# GERADO pelo robô .github/workflows/thainan-nod.yml a partir de thainan-nod/image/docker-compose.template.yml:
+# edite o modelo, não este arquivo (o próximo bump sobrescreve).
+# O Nod só aceita abrir pela origem HTTPS de NOD_PUBLIC_URL (confere o Host), então o acesso é
+# https://nod.thainancaldeira.com.br (Cloudflare Tunnel "nonve" -> host.docker.internal:4310).
+# O tile do Umbrel (porta 4312) cai no 403 do Nod por causa do Host; use o endereço do túnel.
+# runtime: o docker-proxy.mjs do upstream vai dentro da imagem runtime-<commit> (sempre na mesma
+# versão do server), não mais montado de APP_DATA_DIR.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-nod_server_1
+      APP_PORT: 4310
+      PROXY_AUTH_ADD: "false"
+
+  server:
+    image: __IMG_SERVER__
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      NOD_ENVIRONMENT: production
+      NOD_HOST: 0.0.0.0
+      PORT: 4310
+      NOD_DATA_ROOT: /var/lib/nod
+      NOD_PUBLIC_URL: https://nod.thainancaldeira.com.br
+      NOD_AUTH_TOKEN: ${APP_PASSWORD}
+      NOD_VAULT_KEY: ${APP_THAINAN_NOD_VAULT_KEY}
+      NOD_ANALYTICS_ENABLED: "false"
+      DATABASE_URL: postgresql://nod:${APP_THAINAN_NOD_POSTGRES_PASSWORD}@thainan-nod_postgres_1:5432/nod
+      DOCKER_HOST: tcp://thainan-nod_runtime_1:2375
+      WORKSPACE_CONTAINER: nod-workspace-thainan
+      BROWSER_CONTAINER: nod-browser-thainan
+    ports:
+      - "4310:4310"
+    volumes:
+      - server-data:/var/lib/nod
+      - workspace-data:/var/lib/nod/workspaces
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=1777,size=256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: 2g
+    networks: [default, backend, control, outbound]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      runtime:
+        condition: service_started
+      browser:
+        condition: service_healthy
+      workspace:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.mjs"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 60s
+
+  postgres:
+    image: postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nod
+      POSTGRES_PASSWORD: ${APP_THAINAN_NOD_POSTGRES_PASSWORD}
+      POSTGRES_DB: nod
+    volumes:
+      - ${APP_DATA_DIR}/data/postgres:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nod -d nod"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  runtime:
+    image: __IMG_RUNTIME__
+    restart: unless-stopped
+    init: true
+    command: ["node", "/app/docker-proxy.mjs"]
+    environment:
+      WORKSPACE_CONTAINER: nod-workspace-thainan
+      BROWSER_CONTAINER: nod-browser-thainan
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [control]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 128m
+
+  browser:
+    image: __IMG_BROWSER__
+    container_name: nod-browser-thainan
+    hostname: nod-browser
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    pids_limit: 1024
+    mem_limit: 3g
+    shm_size: 512m
+    volumes:
+      - browser-data:/data
+    tmpfs:
+      - /tmp:size=512m
+      - /home/node:uid=1000,gid=1000,mode=700,size=256m
+    networks: [browser]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          'const s=require("node:net").connect("/data/control.sock");s.on("connect",()=>{s.end();process.exit(0)});s.on("error",()=>process.exit(1))',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  workspace:
+    image: __IMG_WORKSPACE__
+    container_name: nod-workspace-thainan
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: 2g
+    volumes:
+      - workspace-data:/workspace
+      - workspace-tools:/home/node
+    network_mode: service:workspace-network
+    depends_on:
+      workspace-network:
+        condition: service_healthy
+    command: ["sleep", "infinity"]
+
+  workspace-network:
+    image: __IMG_WORKSPACE__
+    dns: [1.1.1.1, 8.8.8.8]
+    user: root
+    restart: unless-stopped
+    init: true
+    entrypoint: /usr/local/bin/nod-workspace-network
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
+    pids_limit: 32
+    mem_limit: 64m
+    networks: [workspace]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/network-ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+networks:
+  backend:
+    internal: true
+  control:
+    internal: true
+  outbound:
+  browser:
+  workspace:
+
+volumes:
+  server-data:
+  workspace-data:
+  workspace-tools:
+  browser-data:

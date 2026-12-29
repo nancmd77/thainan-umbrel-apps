@@ -93,3 +93,5 @@ thainan-openbot:
 # último release do agy (google-antigravity/antigravity-cli) a cada reinício (AGY_VERSION=latest).
 # thainan-orca: fora do bump.py de propósito (imagem node:22-bookworm fixa). O próprio app baixa o
 # último orca-server-linux-x64 (stablyai/orca, sha256 conferido) e o agy a cada reinício (ORCA_VERSION=latest).
+# thainan-nod: fora do bump.py de propósito (imagens próprias buildadas do código). Robô próprio em
+# .github/workflows/thainan-nod.yml: segue só releases estáveis nod-vX.Y.Z do n8n-io/nod.
