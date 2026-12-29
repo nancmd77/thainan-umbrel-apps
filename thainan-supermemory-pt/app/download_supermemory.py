@@ -84,13 +84,14 @@ def apply_dump_patch(content: bytes) -> tuple[bytes, bool]:
     return new, True
 
 
-def patch_binary(bin_path: str) -> bool:
+def patch_binary(bin_path: str, expected_sha256: str | None = None) -> bool:
     """
     Aplica os patches de mesmo tamanho no binário (cada alvo uma vez).
     Idempotente se o binário já estiver patchado.
     Escreve via arquivo temporário + os.replace e mantém chmod 755.
     noSleep ausente: aviso alto e retorna False.
     Despejo fora do esperado (0 ou 2+ ocorrências): levanta DumpPatchError sem tocar no arquivo.
+    Com expected_sha256: o resultado só é gravado se tiver esse sha256; senão retorna False sem escrever.
     """
     if not os.path.exists(bin_path):
         print(f"[download_supermemory] AVISO: Arquivo {bin_path} não encontrado para aplicação de patch.", file=sys.stderr, flush=True)
@@ -130,6 +131,17 @@ def patch_binary(bin_path: str) -> bool:
 
     nosleep_ok = (PATCHED_TARGET in content or ORIGINAL_TARGET not in content) and PATCHED_CALLER_TARGET in content
 
+    if expected_sha256 is not None:
+        got = hashlib.sha256(content).hexdigest()
+        if got != expected_sha256:
+            print(
+                f"[download_supermemory] AVISO: resultado do patch em {bin_path} com sha256 {got[:16]}..., "
+                f"esperado {expected_sha256[:16]}...; nada gravado.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+
     if modified:
         tmp_path = bin_path + ".patch.tmp"
         with open(tmp_path, "wb") as f:
@@ -168,8 +180,10 @@ def _sha256_file(path: str) -> str:
 def check_cache_and_patch(bin_path: str) -> bool:
     """
     Verifica se o binário já existe em cache e é válido.
-    Aplica os patches que faltarem (original ou patchado só com noSleep).
-    Retorna True se o binário estiver pronto para uso em cache.
+    Só aceita sha256 conhecidos: final (pronto), oficial ou 1.0.12 (recebem os patches que faltam,
+    conferidos contra PATCHED_SHA256 antes de gravar). Qualquer outro = False (o main baixa de novo),
+    sem reescrever o arquivo.
+    Retorna True só se o binário em cache terminar com o sha256 final.
     Pode levantar DumpPatchError.
     """
     if not os.path.exists(bin_path) or os.path.getsize(bin_path) == 0:
@@ -184,21 +198,13 @@ def check_cache_and_patch(bin_path: str) -> bool:
 
     if digest == EXPECTED_SHA256:
         print(f"[download_supermemory] Binário oficial supermemory-server já presente em cache em {bin_path}.", flush=True)
-        return patch_binary(bin_path)
+        return patch_binary(bin_path, PATCHED_SHA256)
 
     if digest == LEGACY_PATCHED_SHA256:
         print(f"[download_supermemory] Binário com patches antigos (sem o do despejo) em {bin_path}. Aplicando o patch do despejo...", flush=True)
-        return patch_binary(bin_path)
+        return patch_binary(bin_path, PATCHED_SHA256)
 
-    try:
-        with open(bin_path, "rb") as f:
-            content = f.read()
-    except Exception:
-        return False
-    if ORIGINAL_TARGET in content or ORIGINAL_CALLER_TARGET in content or PATCHED_CALLER_TARGET in content:
-        print(f"[download_supermemory] Binário supermemory-server detectado em {bin_path}. Verificando patch...", flush=True)
-        return patch_binary(bin_path)
-
+    print(f"[download_supermemory] AVISO: binário em cache em {bin_path} com sha256 desconhecido ({digest[:16]}...); será baixado de novo.", file=sys.stderr, flush=True)
     return False
 
 
@@ -225,10 +231,8 @@ def main():
     os.makedirs(bin_dir, exist_ok=True)
 
     try:
+        # True só com o sha256 final já conferido (sem reler o arquivo depois).
         ready = check_cache_and_patch(bin_path)
-        if ready and _sha256_file(bin_path) != PATCHED_SHA256:
-            print(f"[download_supermemory] AVISO: binário em cache em {bin_path} não bate com o sha256 esperado; baixando de novo.", file=sys.stderr, flush=True)
-            ready = False
     except DumpPatchError as e:
         # Cache estranho: descarta e baixa o oficial. Só aborta se o oficial também falhar.
         print(f"[download_supermemory] AVISO: cache descartado ({e}).", file=sys.stderr, flush=True)
@@ -258,14 +262,19 @@ def main():
         os.chmod(bin_path, 0o755)
         print(f"[download_supermemory] Download concluído com sucesso ({total_bytes} bytes). SHA256 verificado: {digest}", flush=True)
 
-        patch_binary(bin_path)
+        patch_binary(bin_path, PATCHED_SHA256)
+        verify_final(bin_path)
 
-    verify_final(bin_path)
 
-
-if __name__ == "__main__":
+def cli() -> int:
+    """Ponto de entrada: 0 pronto; 3 se o patch do despejo não puder ser aplicado (o servidor não sobe)."""
     try:
         main()
     except DumpPatchError as e:
         print(f"[download_supermemory] ERRO: {e}", file=sys.stderr, flush=True)
-        sys.exit(3)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

@@ -114,6 +114,8 @@ class TestSupermemoryPatch(unittest.TestCase):
         self.assertFalse(res)
 
     def test_check_cache_and_patch_with_existing_unpatched_and_patched(self):
+        import hashlib
+        import download_supermemory as d
         # 1. Arquivo não existente -> False
         self.assertFalse(check_cache_and_patch(self.fake_bin))
 
@@ -122,27 +124,41 @@ class TestSupermemoryPatch(unittest.TestCase):
             pass
         self.assertFalse(check_cache_and_patch(self.fake_bin))
 
-        # 3. Arquivo com o alvo não patchado -> aplica patch e retorna True
-        with open(self.fake_bin, "wb") as f:
-            f.write(b"ABC_" + ORIGINAL_TARGET + b"_MID_" + ORIGINAL_CALLER_TARGET + b"_D_" + DUMP_ORIGINAL_TARGET + b"_XYZ")
-        self.assertTrue(check_cache_and_patch(self.fake_bin))
-        with open(self.fake_bin, "rb") as f:
-            content = f.read()
-        self.assertIn(PATCHED_TARGET, content)
+        oficial = b"ABC_" + ORIGINAL_TARGET + b"_MID_" + ORIGINAL_CALLER_TARGET + b"_D_" + DUMP_ORIGINAL_TARGET + b"_XYZ"
+        final = oficial.replace(ORIGINAL_TARGET, PATCHED_TARGET).replace(ORIGINAL_CALLER_TARGET, PATCHED_CALLER_TARGET).replace(DUMP_ORIGINAL_TARGET, DUMP_PATCHED_TARGET)
 
-        # 4. Arquivo já patchado em cache -> retorna True
-        self.assertTrue(check_cache_and_patch(self.fake_bin))
+        # 3. sha256 desconhecido (mesmo com os alvos) -> False, sem reescrever o arquivo
+        with open(self.fake_bin, "wb") as f:
+            f.write(oficial)
+        self.assertFalse(check_cache_and_patch(self.fake_bin))
+        with open(self.fake_bin, "rb") as f:
+            self.assertEqual(f.read(), oficial)
+
+        # 4. sha256 do oficial -> aplica patch, confere o final e retorna True; 5. final em cache -> True
+        h = lambda b: hashlib.sha256(b).hexdigest()
+        with patch.object(d, "EXPECTED_SHA256", h(oficial)), patch.object(d, "PATCHED_SHA256", h(final)):
+            self.assertTrue(check_cache_and_patch(self.fake_bin))
+            with open(self.fake_bin, "rb") as f:
+                self.assertEqual(f.read(), final)
+            self.assertTrue(check_cache_and_patch(self.fake_bin))
+
+        # 6. oficial cujo resultado não bate com o sha final esperado -> False, nada gravado
+        with open(self.fake_bin, "wb") as f:
+            f.write(oficial)
+        with patch.object(d, "EXPECTED_SHA256", h(oficial)), patch.object(d, "PATCHED_SHA256", "0" * 64):
+            self.assertFalse(check_cache_and_patch(self.fake_bin))
+        with open(self.fake_bin, "rb") as f:
+            self.assertEqual(f.read(), oficial)
 
     def test_patch_partially_patched_v1_0_3_state(self):
-        # Conteúdo já com PATCHED_TARGET mas com ORIGINAL_CALLER_TARGET ainda presente
+        # Estado parcial antigo (sha desconhecido): descartado (o main baixa de novo), sem reescrever.
+        data = b"ABC_" + PATCHED_TARGET + b"_MID_" + ORIGINAL_CALLER_TARGET + b"_D_" + DUMP_ORIGINAL_TARGET + b"_XYZ"
         with open(self.fake_bin, "wb") as f:
-            f.write(b"ABC_" + PATCHED_TARGET + b"_MID_" + ORIGINAL_CALLER_TARGET + b"_D_" + DUMP_ORIGINAL_TARGET + b"_XYZ")
-        self.assertTrue(check_cache_and_patch(self.fake_bin))
+            f.write(data)
+        self.assertFalse(check_cache_and_patch(self.fake_bin))
         with open(self.fake_bin, "rb") as f:
-            content = f.read()
-        self.assertIn(PATCHED_TARGET, content)
-        self.assertIn(PATCHED_CALLER_TARGET, content)
-        self.assertNotIn(ORIGINAL_CALLER_TARGET, content)
+            self.assertEqual(f.read(), data)
+
 
 class TestDumpIntervalPatch(unittest.TestCase):
     """Patch do intervalo de despejo do banco (oq5=1e4 -> oq5=6e5, 1.0.13). Falha se o patch não aplicar."""
@@ -186,8 +202,14 @@ class TestDumpIntervalPatch(unittest.TestCase):
 
     def test_legacy_nosleep_only_gets_dump_patch(self):
         # Estado do binário em cache até a 1.0.12: noSleep patchado, despejo ainda 10 s.
-        self._write(b"A_" + PATCHED_TARGET + b"_B_" + PATCHED_CALLER_TARGET + b"_C_" + DUMP_ORIGINAL_TARGET)
-        self.assertTrue(check_cache_and_patch(self.fake_bin))
+        import hashlib
+        import download_supermemory as d
+        legado = b"A_" + PATCHED_TARGET + b"_B_" + PATCHED_CALLER_TARGET + b"_C_" + DUMP_ORIGINAL_TARGET
+        final = legado.replace(DUMP_ORIGINAL_TARGET, DUMP_PATCHED_TARGET)
+        self._write(legado)
+        with patch.object(d, "LEGACY_PATCHED_SHA256", hashlib.sha256(legado).hexdigest()), \
+                patch.object(d, "PATCHED_SHA256", hashlib.sha256(final).hexdigest()):
+            self.assertTrue(check_cache_and_patch(self.fake_bin))
         data = self._read()
         self.assertIn(DUMP_PATCHED_TARGET, data)
         self.assertNotIn(DUMP_SEQ_ORIGINAL, data)
@@ -222,18 +244,27 @@ class TestDumpIntervalPatch(unittest.TestCase):
         self.assertEqual(data, self._read())
 
     def test_script_exits_nonzero_when_patch_cannot_apply(self):
-        # O entrypoint roda com set -e: saída != 0 aqui impede o servidor de subir com 10 s.
-        import subprocess, sys as _sys
-        self._write(b"A_" + PATCHED_TARGET + b"_B_" + PATCHED_CALLER_TARGET + b"_C_oq5=2e4;")
+        # Ponto de entrada real (cli): cache corrompido, download de um "oficial" com o sha aceito mas sem
+        # o alvo do despejo -> código 3 e o servidor não sobe (o entrypoint roda com set -e).
+        import hashlib, subprocess, sys as _sys
+        srv = os.path.join(self.temp_dir.name, "srv")
+        os.makedirs(srv)
+        ruim = b"A_" + ORIGINAL_TARGET + b"_B_" + ORIGINAL_CALLER_TARGET + b"_C_oq5=2e4;"
+        with open(os.path.join(srv, "bin"), "wb") as f:
+            f.write(ruim)
+        self._write(b"corrompido")
         code = (
-            "import download_supermemory as d, sys\n"
-            "try:\n"
-            "    d.patch_binary(sys.argv[1])\n"
-            "except d.DumpPatchError:\n"
-            "    sys.exit(3)\n"
+            "import sys, download_supermemory as d\n"
+            "d.EXPECTED_SHA256 = sys.argv[1]\n"
+            "d.DOWNLOAD_URL = sys.argv[2]\n"
+            "raise SystemExit(d.cli())\n"
         )
-        r = subprocess.run([_sys.executable, "-c", code, self.fake_bin], cwd=os.path.dirname(os.path.abspath(__file__)))
-        self.assertEqual(r.returncode, 3)
+        env = dict(os.environ, SUPERMEMORY_BIN_PATH=self.fake_bin)
+        with _Srv(srv) as s:
+            r = subprocess.run([_sys.executable, "-c", code, hashlib.sha256(ruim).hexdigest(), s.url + "bin"],
+                               cwd=os.path.dirname(os.path.abspath(__file__)), env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("ERRO", r.stderr)
 
 
 @unittest.skipUnless(os.environ.get("SM_BIN_REAL"), "defina SM_BIN_REAL=<binário oficial v0.0.9> pra rodar no binário real")

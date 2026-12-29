@@ -201,6 +201,34 @@ class TestBootstrap(unittest.TestCase):
         self.assertNotIn('" || true', self.texto)
         self.assertIn('exec bash "$$D/entrypoint.sh"', self.texto)
         self.assertNotIn('exec bash "/app/entrypoint.sh"', self.texto)
+        # O diretório conferido pelo bootstrap é o mesmo do exec (APP_BOOT_DIR exportado de D).
+        self.assertIn('D="$${APP_BOOT_DIR:-/data/app}"', self.texto)
+        self.assertIn('export APP_BOOT_DIR="$$D"', self.texto)
+        self.assertIn("app_dir = os.environ['APP_BOOT_DIR']", self.codigo)
+
+    def test_shell_do_compose_confere_e_executa_no_mesmo_lugar(self):
+        # Roda o shell inteiro do compose trocando só o exec final por um eco do caminho executado.
+        import re
+        linhas = self.texto.split("\n")
+        ini = next(n for n, l in enumerate(linhas) if l.strip() == "set -e")
+        fim = next(n for n, l in enumerate(linhas) if l.strip() == 'exec bash "$$D/entrypoint.sh"')
+        corpo = linhas[ini:fim + 1]
+        recuo = len(corpo[0]) - len(corpo[0].lstrip())
+        sh = "\n".join(l[recuo:] for l in corpo).replace("$$", "$")
+        sh = re.sub(r"\( for i in .*\) &\n", "", sh)
+        sh = sh.replace('exec bash "$D/entrypoint.sh"', 'echo "EXEC=$D/entrypoint.sh"; sha256sum "$D/entrypoint.sh"')
+        self.copiar_atuais(self.app)
+        env = dict(os.environ, REF="teste", APP_RAW_BASE=f"http://127.0.0.1:{porta_fechada()}/", APP_BOOT_DIR=self.app,
+                   APP_FALLBACK_DIR=self.fb, APP_BOOT_TRIES="1", APP_SHA256=self.manifesto)
+        r = subprocess.run(["sh", "-c", sh], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"EXEC={self.app}/entrypoint.sh", r.stdout)
+        self.assertIn(sha(os.path.join(AQUI, "entrypoint.sh")), r.stdout)
+        # cache antigo: o shell para antes do exec
+        self.antigo(self.app)
+        r = subprocess.run(["sh", "-c", sh], env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("EXEC=", r.stdout)
 
 
 @unittest.skipUnless(os.environ.get("SM_BIN_REAL"), "defina SM_BIN_REAL=<binário oficial v0.0.9>")
