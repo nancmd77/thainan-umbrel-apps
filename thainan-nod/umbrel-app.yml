@@ -4,7 +4,7 @@ name: Nod
 tagline: Assistente pessoal da n8n, rodando no seu servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-nod/icon.png
 category: AI
-version: "0.0.0-0a16aa4-r3"
+version: "0.11.4"
 port: 4312
 description: >-
   Nod (n8n-io/nod) é um assistente pessoal com chat, tarefas, agendamentos, navegador próprio, workspace isolado, memória, cofre e canais Telegram e WhatsApp.
@@ -18,7 +18,7 @@ repo: https://github.com/n8n-io/nod
 support: https://github.com/n8n-io/nod/issues
 gallery: []
 releaseNotes: >-
-  r3: endereço público passa a ser https://nod.thainancaldeira.com.br (Cloudflare Tunnel, mais rápido que o proxy NetBird na Europa). Base: commit 0a16aa4 do upstream.
+  Nod 0.11.4: release nod-v0.11.4 do n8n-io/nod (commit 06ac45b), publicada pelo robô diário da loja. Notas da release: https://github.com/n8n-io/nod/releases/tag/nod-v0.11.4
 dependencies: []
 path: ""
 defaultUsername: ""

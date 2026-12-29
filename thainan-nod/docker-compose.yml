@@ -1,9 +1,13 @@
 version: "3.7"
 
 # Nod (n8n-io/nod) no Nonve. Baseado em deployment/self-host/compose.yaml do upstream.
+# GERADO pelo robô .github/workflows/thainan-nod.yml a partir de thainan-nod/image/docker-compose.template.yml:
+# edite o modelo, não este arquivo (o próximo bump sobrescreve).
 # O Nod só aceita abrir pela origem HTTPS de NOD_PUBLIC_URL (confere o Host), então o acesso é
-# https://nod.thainancaldeira.com.br (Cloudflare Tunnel "nonve" -> 192.168.18.171:4310).
+# https://nod.thainancaldeira.com.br (Cloudflare Tunnel "nonve" -> host.docker.internal:4310).
 # O tile do Umbrel (porta 4312) cai no 403 do Nod por causa do Host; use o endereço do túnel.
+# runtime: o docker-proxy.mjs do upstream vai dentro da imagem runtime-<commit> (sempre na mesma
+# versão do server), não mais montado de APP_DATA_DIR.
 
 services:
   app_proxy:
@@ -13,7 +17,7 @@ services:
       PROXY_AUTH_ADD: "false"
 
   server:
-    image: ghcr.io/nancmd77/thainan-nod:server-0a16aa4@sha256:611f978441861bfc2a147a0acc63caacd9b23abc9cfc98b3384916ff152c5c27
+    image: ghcr.io/nancmd77/thainan-nod:server-06ac45b@sha256:c8883bc70a8eb8d545a3b5b5b7d9c89b69ef3776bcddb229a65b3fe6f5eb752a
     restart: unless-stopped
     init: true
     environment:
@@ -44,10 +48,20 @@ services:
     mem_limit: 2g
     networks: [default, backend, control, outbound]
     depends_on:
-      - postgres
-      - runtime
-      - browser
-      - workspace
+      postgres:
+        condition: service_healthy
+      runtime:
+        condition: service_started
+      browser:
+        condition: service_healthy
+      workspace:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.mjs"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 60s
 
   postgres:
     image: postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb
@@ -59,9 +73,14 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/postgres:/var/lib/postgresql/data
     networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nod -d nod"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
 
   runtime:
-    image: node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+    image: ghcr.io/nancmd77/thainan-nod:runtime-06ac45b@sha256:52d09d59b632b27ad70a03f98f46455e61dd3ff28417eecf48646b1092e055fe
     restart: unless-stopped
     init: true
     command: ["node", "/app/docker-proxy.mjs"]
@@ -70,7 +89,6 @@ services:
       BROWSER_CONTAINER: nod-browser-thainan
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${APP_DATA_DIR}/docker-proxy.mjs:/app/docker-proxy.mjs:ro
     networks: [control]
     read_only: true
     cap_drop: [ALL]
@@ -79,7 +97,7 @@ services:
     mem_limit: 128m
 
   browser:
-    image: ghcr.io/nancmd77/thainan-nod:browser-0a16aa4@sha256:9fddadadbbaaf80901bbc4b6b842a3903bca88f7700e16b1b12f09fba86db770
+    image: ghcr.io/nancmd77/thainan-nod:browser-06ac45b@sha256:a52c18054fa59aa18c5d55736b7008d1c0e9dd6a91dd116f663ce9ba938a3a66
     container_name: nod-browser-thainan
     hostname: nod-browser
     restart: unless-stopped
@@ -96,9 +114,20 @@ services:
       - /tmp:size=512m
       - /home/node:uid=1000,gid=1000,mode=700,size=256m
     networks: [browser]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          'const s=require("node:net").connect("/data/control.sock");s.on("connect",()=>{s.end();process.exit(0)});s.on("error",()=>process.exit(1))',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 30
 
   workspace:
-    image: ghcr.io/nancmd77/thainan-nod:workspace-0a16aa4@sha256:bbdc53957872e14943ccca576f6762808fbf1232b7977889829d7b47faf2cf75
+    image: ghcr.io/nancmd77/thainan-nod:workspace-06ac45b@sha256:dde3d487625a1498622218a1aa2557dbbde0d26e3a84604b8b39067ab680c087
     container_name: nod-workspace-thainan
     restart: unless-stopped
     init: true
@@ -111,11 +140,12 @@ services:
       - workspace-tools:/home/node
     network_mode: service:workspace-network
     depends_on:
-      - workspace-network
+      workspace-network:
+        condition: service_healthy
     command: ["sleep", "infinity"]
 
   workspace-network:
-    image: ghcr.io/nancmd77/thainan-nod:workspace-0a16aa4@sha256:bbdc53957872e14943ccca576f6762808fbf1232b7977889829d7b47faf2cf75
+    image: ghcr.io/nancmd77/thainan-nod:workspace-06ac45b@sha256:dde3d487625a1498622218a1aa2557dbbde0d26e3a84604b8b39067ab680c087
     dns: [1.1.1.1, 8.8.8.8]
     user: root
     restart: unless-stopped
@@ -130,6 +160,11 @@ services:
     pids_limit: 32
     mem_limit: 64m
     networks: [workspace]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/network-ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
 
 networks:
   backend:
