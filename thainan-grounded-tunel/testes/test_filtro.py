@@ -258,6 +258,16 @@ class TestFramingChunked(BaseFiltro):
                 linha = formato % len(self.corpo)
                 self.assertRecusado(linha + self.corpo + b"\r\n0\r\n\r\n")
 
+    def test_tamanho_com_espaco_ou_tab_no_fim_sem_extensao(self):
+        corpo = json.dumps(self.pedido, separators=(",", ":")).encode()
+        for linha in (b"28 \r\n", b"28\t\r\n"):
+            with self.subTest(linha=linha):
+                self.vistos.clear()
+                self.assertRecusado(linha + corpo + b"\r\n0\r\n\r\n")
+
+    def test_chunk_final_com_espaco_sem_extensao(self):
+        self.assertRecusado(self.chunk + b"0 \r\n\r\n")
+
     def test_linha_de_tamanho_so_com_lf(self):
         self.assertRecusado(b"%x\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo))
 
@@ -353,13 +363,20 @@ class TestFramingChunked(BaseFiltro):
         self.assertEqual((status, self.vistos), (200, [corpo]))
 
     def test_extensao_de_chunk(self):
-        dados = b"%x;ext=1\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
+        dados = b"%x;ext\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
         status, _, _ = self.enviar_chunked(dados)
         self.assertEqual((status, self.vistos), (200, [self.corpo]))
 
-    def test_espaco_antes_da_extensao_de_chunk(self):
-        dados = b"%x ;ext=1\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
-        status, _, _ = self.enviar_chunked(dados)
+    def test_espaco_ou_tab_antes_da_extensao_de_chunk(self):
+        corpo = json.dumps(self.pedido, separators=(",", ":")).encode()
+        for linha in (b"28 ;ext\r\n", b"28\t;ext=1\r\n"):
+            with self.subTest(linha=linha):
+                self.vistos.clear()
+                status, _, _ = self.enviar_chunked(linha + corpo + b"\r\n0\r\n\r\n")
+                self.assertEqual((status, self.vistos), (200, [corpo]))
+
+    def test_espaco_antes_da_extensao_do_chunk_final(self):
+        status, _, _ = self.enviar_chunked(self.chunk + b"0 ;x\r\n\r\n")
         self.assertEqual((status, self.vistos), (200, [self.corpo]))
 
     def test_trailer_valido_descartado(self):

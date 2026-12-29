@@ -32,6 +32,12 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-grounded-tunel
 
+### 1.0.4 - 2026-12-29
+
+- Tag: `thainan-grounded-tunel-v1.0.4`.
+- O que mudou: o filtro recusa com 400 espaço ou tab no fim do tamanho do chunk quando não há extensão, inclusive no chunk final. Com extensão, espaço ou tab continua permitido antes do `;` (RFC 9112 §7.1).
+- Como desfazer: voltar à versão 1.0.3 (commit `96516d0`).
+
 ### 1.0.1 - 2026-12-28
 
 - Tag: `thainan-grounded-tunel-v1.0.1`.
