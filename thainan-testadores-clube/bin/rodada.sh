@@ -73,7 +73,7 @@ cat >> brief-tester.md <<'TXT'
   clube: cite numa linha "limites do ambiente" no fim do relatório.
 - O clube escreve tudo em minúsculas e fala na 1ª pessoa do dono: isso é intencional.
 - Assinatura: pare antes de qualquer pagamento (o checkout é de teste e não completa aqui).
-- Criar conta: só com e-mail inventado @example.com. A confirmação vai pra uma caixa de teste que você não lê: pare ali.
+- Criar conta: só com e-mail inventado @testadores.invalid. A confirmação chega no Mailpit local (/__mail/).
 TXT
 
 pids=()

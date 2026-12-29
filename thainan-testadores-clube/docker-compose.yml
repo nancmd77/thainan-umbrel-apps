@@ -4,14 +4,14 @@ version: "3.7"
 # (banco com dados fictícios, contas de teste por e-mail). Nunca toca a produção (thainan-clube-teste).
 #
 # Redes:
-#   tnet (internal: true, sem saída pra internet): clube local (db, auth, rest, backend, gw, mail) + testers + llm.
+#   tnet (internal: true, sem saída pra internet): clube local (db, migra, auth, rest, backend, gw, mail) + testers + llm.
 #   default (umbrel_main_network): init, prep, llm (saída para o CLIProxy), sonda e página.
 # Segredos: a chave do CLIProxy fica só no llm (data/segredos/cliproxy-key, 600) e o llm injeta o Authorization;
 #   o contêiner dos testadores não tem chave nenhuma. Senhas do banco/JWT do clube local são geradas no prep
 #   (data/run/env, nunca montado nos testadores). Contas fictícias: data/run/pub/contas.env.
 # Scripts: data/bin (somente leitura nos serviços), provisionado pelo init. Teto da rodada sem build:
 #   testers 2,25 CPU/2,75 GB + clube 2 CPU/1,5 GB. Prep: 1,5 CPU/1,75 GB, sem publicar head durante a rodada.
-#   Soma de todos os mem_limit: ~6,1 GB.
+#   Soma de todos os mem_limit: 6288 MiB (~6,14 GiB).
 # Pausa: arquivo data/testers/PAUSA (ou load do Nonve acima de 12) segura a próxima rodada.
 
 services:
@@ -44,7 +44,6 @@ services:
         5bb95188c1870b911148f0e3e3fefc05ec9fb5bd1c130971af54bf234d0fe1e9  resumo.py
         17d31b287decb3ede0d2f77d9f8e445116664144e14b50a4bf38fb792ab0893c  rodada.sh
         96e75ec9b60e4de404c0f00b2281166260af9f8cd0f956f52e691a1e80f0deeb  saude.sh
-        8790f24a8b383416c236b4a981be7978fe65869dae1722dccb0b07d55d28d52b  seed.sh
         a444c8dbdad732a3443a496f62f75e5150f8465f7c1fbf734e179d91d934d2b5  seed.sql
         57ec02046ebb81681e16f12a0c47321afdaeb8a996a33118b57bd5e645e74782  segredos.mjs
         a1964d60acf754429e201c9280c7e79f868c5b434515fc8298aec09fe96f4ea5  testers.sh
@@ -59,6 +58,7 @@ services:
         REF=$${BIN_REF:-PENDENTE}
         mkdir -p "$${D}/incoming" "$${D}/run/env" "$${D}/run/pub" "$${D}/run/build" "$${D}/opt" "$${D}/cache" \
                  "$${D}/segredos" "$${D}/www" "$${D}/testers/jobs/feitos" "$${D}/testers/out" "$${D}/testers/fixtures"
+        mkdir -p "$${D}/pgdata"
         touch "$${D}/run/pub/rodada.lock"
         chown -hR 1000:1000 "$${D}/incoming" "$${D}/run" "$${D}/opt" "$${D}/cache" "$${D}/www" "$${D}/testers"
         chmod 755 "$${D}/run/env"
@@ -108,7 +108,8 @@ services:
           printf '%s\n' "$$ref" > .bin-ref && chmod 644 .bin-ref && chmod 755 . && chown -R 1000:1000 .
         )
 
-        if [ "$$atual" != "$$REF" ] || [ ! -s "$$destino/prep.sh" ]; then
+        if [ "$$atual" != "$$REF" ] || [ ! -s "$$destino/prep.sh" ] ||
+           { [ "$$REF" = PENDENTE ] && ! cmp -s "$$INSTALADO/prep.sh" "$$destino/prep.sh"; }; then
           novo=$$(mktemp -d "$$D/.bin-novo.XXXXXX")
           trap 'rm -rf "$$novo"' EXIT
           if ! prepara_bin "$$REF"; then
@@ -131,6 +132,12 @@ services:
             exit 1
           fi
           echo "init: bin provisionado ($$(cat "$$destino/.bin-ref"))"
+        fi
+        # Na atualização da 0.1.0, o prep conserva as chaves dos builds existentes.
+        # DB e PostgREST só podem iniciar com os arquivos novos.
+        if [ -f "$$destino/migra.sh" ] && [ ! -s "$$D/run/env/senhas.env" ]; then
+          rm -f "$$D/run/env/db.env" "$$D/run/env/postgrest.conf" \
+                "$$D/run/db-pronto" "$$D/run/pub/pronto"
         fi
         echo 'init: ok'
 
@@ -180,47 +187,63 @@ services:
     stop_grace_period: 20s
     cpus: 0.5
     mem_limit: 640m
+    memswap_limit: 640m
     shm_size: 128m
     depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data
+      - ${APP_DATA_DIR}/data/pgdata:/var/lib/postgresql/data
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/bash", "-c", "while :; do if [ -f /app-bin/db.sh ]; then bash /app-bin/db.sh; else echo 'db: sem bin/db.sh'; fi; sleep 10; done"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "supabase_admin", "-d", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
 
-  # Uma passada por geração: migrações depois do schema.sql, contas fictícias pelo GoTrue e dados pt-BR.
-  seed:
+  migra:
     image: postgres:15-alpine
     restart: unless-stopped
     cpus: 0.25
     mem_limit: 128m
+    memswap_limit: 128m
     depends_on: *bin_pronto
     networks: [tnet]
+    environment:
+      MIG_DESDE: "20261224150000"
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
-    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/seed.sh ]; then sh /app-bin/seed.sh; fi; sleep 10; done"]
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/migra.sh ]; then sh /app-bin/migra.sh; fi; sleep 10; done"]
 
   auth:
     image: supabase/gotrue:v2.172.1
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 128m
+    memswap_limit: 128m
     depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/auth.sh ]; then sh /app-bin/auth.sh; fi; sleep 5; done"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9999/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
 
   rest:
     image: postgrest/postgrest:v12.2.11
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 128m
-    depends_on:
-      init:
-        condition: service_completed_successfully
+    memswap_limit: 128m
+    depends_on: *bin_pronto
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/run/env:/run-env:ro
@@ -232,28 +255,44 @@ services:
     user: "1000:1000"
     cpus: 0.4
     mem_limit: 384m
+    memswap_limit: 384m
     depends_on: *bin_pronto
     networks: [tnet]
+    environment:
+      NODE_OPTIONS: --max-old-space-size=320
     volumes:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/backend.sh ]; then sh /app-bin/backend.sh; fi; sleep 5; done"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3001/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 300s
 
   mail:
     image: axllent/mailpit:v1.35.1
     restart: unless-stopped
     cpus: 0.05
     mem_limit: 64m
+    memswap_limit: 64m
     networks: [tnet]
     environment:
       MP_MAX_MESSAGES: "500"
+      MP_WEBROOT: "__mail"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
 
-  # Porta única do clube local (como o kong + nginx da produção): /auth/v1, /rest/v1, /api e o front.
   gw:
     image: nginx:1.29-alpine
     restart: unless-stopped
     cpus: 0.2
     mem_limit: 48m
+    memswap_limit: 48m
     depends_on: *bin_pronto
     networks:
       tnet:
@@ -262,6 +301,12 @@ services:
       - ${APP_DATA_DIR}/data/run:/run-data:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/gw.sh ]; then sh /app-bin/gw.sh; fi; sleep 5; done"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 20
+      start_period: 300s
 
   # Proxy do modelo: único caminho dos testadores pra fora. Injeta a chave e um User-Agent próprio.
   llm:
