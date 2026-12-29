@@ -42,6 +42,7 @@ explicando por que passa do esperado.
 36. Player que não toca (sem Mux, playback ids inventados) não é bug pra nenhum papel, inclusive admin e clubista. Bloqueio errado em volta do player continua sendo achado.
 37. Aula marcada "processando" visível pro admin (ou moderador do espaço) é esperado. Só é achado se aparecer pra visitante, conta grátis ou clubista.
 38. A conta `novo.cadastro` não confirmou a idade: não ver aulas e cair em /confirmar-idade é o portão de idade funcionando. Só é achado se ela abrir aula sem confirmar.
+39. Tela de PR cujo backend está em OUTRA PR (conferido nos heads de 29/12): /ajuda e /admin/chamados (#200, head 14bc73b) chamam /api/suporte, que só existe na #198; denunciar e /admin/moderacao (#209, head 7746418) chamam /api/moderacao, que é da #205. Se a rodada subiu só o head da tela, "não consegui carregar as perguntas comuns.", "não consegui carregar os chamados.", "não consegui carregar a moderação." ou "não consegui enviar agora. tente de novo." são limite do ambiente (anote em "limites"). Só viram achado quando o clube local tiver as duas PRs juntas.
 
 ## Armadilhas de medida (já geraram alarme falso)
 30. `text-xs` no clube é 14 px, não 12. Não chame texto de "12 px" sem medida.

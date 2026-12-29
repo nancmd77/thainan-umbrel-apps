@@ -33,6 +33,9 @@ atrás de rolagem lateral) é achado.
 Se o head tiver moderação (/admin/moderacao): `moderacao`: abra a fila, abra um item; esconder e
 restaurar só item do seed e só se o foco pedir. Nunca banir.
 
+Se o head tiver chamados (/admin/chamados): `chamados`: filtre por status, abra um chamado e troque o status
+só de um chamado de teste aberto pelos testadores. Nunca responda a ninguém por e-mail.
+
 Aulas (se o foco passar por elas): o admin abre tudo; aula marcada "processando" aparece só pra ele e é esperada,
 e o player não toca aqui (sem Mux). Não reporte nenhum dos dois.
 

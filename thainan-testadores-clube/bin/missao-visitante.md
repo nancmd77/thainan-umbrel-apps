@@ -33,7 +33,8 @@ botão que parece útil. Nunca usa google nem tiktok pra entrar.
 
 Se sobrar tempo (nesta ordem): comunidade (ler um post; tocar em comentar deve abrir o cadastro), radar de
 notícias (o convite "pra comentar, crie sua conta e assine o clube."), radar de preços (só ler), tutoriais &
-vídeos, termos pelo fim do menu, e tentar abrir /admin direto pela barra (esperado: volta pro início; se abrir
+vídeos, termos pelo fim do menu, /ajuda e /regras se existirem no head (ajuda: pergunte "como cancelo" e abra
+um chamado com o e-mail inventado; regras: só ler; "denunciar" não pode aparecer pra você), e tentar abrir /admin direto pela barra (esperado: volta pro início; se abrir
 o painel, P0).
 
 Limites do ambiente: o player não toca aqui (sem Mux) e aula "processando" não deve aparecer pra você (se

@@ -37,7 +37,8 @@ e o que é exclusivo. Beco sem saída (bloqueio sem caminho de volta, botão que
 Se sobrar tempo: radar de preços (coluna de 640 px, preço agora, antes riscado, %), tutoriais & vídeos,
 perfil (abrir, não salvar mudança), mensagens (esperado: vai pra /upgrade), "anuncie sua vaga" se existir no
 head (preencha com dados inventados e pare antes de enviar se pedir confirmação de e-mail), botão denunciar e
-/regras se existirem no head, e /admin pela barra (esperado: volta pro início; abrir o painel é P0).
+/regras se existirem no head (denuncie UM post de outra pessoa do seed, nunca o seu), /ajuda se existir (uma
+pergunta e um chamado; depois confira "seus chamados"), e /admin pela barra (esperado: volta pro início; abrir o painel é P0).
 
 Limites do ambiente nesta missão: nenhuma aula toca (sem Mux), e aula "processando" não deve aparecer pra você
 (se aparecer, é achado P2). Sua conta é grátis: "minha assinatura" em configurações mostra que você não assina.

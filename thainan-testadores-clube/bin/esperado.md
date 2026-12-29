@@ -31,7 +31,7 @@ Contas do banco local (work/seed/contas.md; senhas nunca aparecem): `membro.grat
 início (/) · comunidade (/comunidade) · aulas (/classrooms) · tutoriais & vídeos (/tutoriais) · radar de preços
 (/radar-precos) · setup (/setup) · downloads (/downloads) · radar de notícias (/radar) · clientes de edição (/mercado).
 Admin e moderador veem também "painel do admin" (/admin) e "membros" (/members). Termos, privacidade e contato
-ficam no fim do menu. No topo: um botão só, "entrar" (nome acessível "entrar ou criar conta"); logado vê o avatar.
+ficam no fim do menu (com as PRs #200 e #209: "ajuda · regras · termos · privacidade · contato", espaçamento igual). No topo: um botão só, "entrar" (nome acessível "entrar ou criar conta"); logado vê o avatar.
 Busca: campo "pesquisar".
 - /feed e /explore levam pra /comunidade; /ofertas leva pra /radar-precos (redirecionamento esperado).
 - A aba se chama "aulas", mas lá dentro continua "curso": "11 aulas", "/02 de 11", "curso concluído". Isso é certo.
@@ -52,6 +52,15 @@ Busca: campo "pesquisar".
 | perfil, configurações /profile, /settings | levam ao login e voltam pro mesmo ponto depois | abrem | abrem |
 | mensagens /messages | login | vai pra /upgrade (só assinante) | conforme assinatura da conta |
 | painel /admin/* | volta pro início | volta pro início | abre |
+| ajuda /ajuda (PR #200) | aberta: pergunta com resposta automática, "perguntas comuns", "abrir chamado" pedindo o e-mail | igual, chamado com o e-mail da conta e lista "seus chamados" | abre |
+| regras /regras (PR #209) | aberta, no fim do menu ("ajuda · regras · termos · privacidade · contato") | aberta | aberta |
+| denunciar (PR #209, em post e comentário da comunidade e do radar) | NÃO aparece | aparece só em conteúdo de outra pessoa; modal com motivo fixo; "recebi. vou dar uma olhada."; depois "denunciado" | aparece; item escondido mostra "escondido. só o autor e a moderação veem isso." |
+| /admin/moderacao (#209) e /admin/chamados (#200) | volta pro início | volta pro início | abre; moderação nunca bane sozinha ("banir é com o admin.") |
+| cortesia em /admin/users (PR #202) | - | "minha assinatura" mostra a cortesia e a data de fim (ou "sem data pra acabar") se o admin der | "dar cortesia": por 30 dias, por 1 ano ou sem fim |
+| configurações de curso /classrooms/:slug/settings | login ou "você não tem permissão pra editar esta sala" | "você não tem permissão pra editar esta sala" | abre (só ler) |
+| showcase /showcase/* | desligado: página não encontrada | idem | idem |
+- Telas marcadas com PR só existem no head daquela PR. Se o clube local foi montado de outro head e a rota não
+  existe, não é bug.
 - Depois de entrar ou criar conta a partir de um bloqueio, o clube volta pro mesmo ponto (só destinos internos).
 - Conta nova pode passar por /confirmar-idade (18+). É esperado; confirme e siga.
 - Admin pode cair no pedido do código do autenticador (2FA). Se pedir código, pare: é limite do ambiente.
