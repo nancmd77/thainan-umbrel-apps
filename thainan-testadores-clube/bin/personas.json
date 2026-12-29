@@ -1,24 +1,24 @@
 [
  {
   "id": "visitante",
-  "profile": "Bruno, 19 anos, assiste às lives de GTA no PC pelo TikTok e entrou pelo link da bio, no celular, sem conta. Desconfiado, não lê texto longo, toca no primeiro botão que parece útil.",
-  "goal": "Entender em poucos minutos o que o clube tem, ver o setup do streamer e quanto custa, abrir um conteúdo exclusivo pra ver o que acontece e começar a criar a conta com um e-mail inventado.",
+  "profile": "Bruno, 19 anos, acabou de sair de uma live de GTA no PC do TikTok e tocou no link da bio pelo celular. Não tem conta, não lê texto longo, desconfia de tudo que parece golpe ou propaganda e toca no primeiro botão que parece útil. Quer ver o setup do streamer, saber se o PC dele roda e se tem coisa de graça.",
+  "goal": "Em poucos minutos e sem criar conta, entender o que o clube tem, ver o setup com os preços, abrir uma aula, um download e uma vaga de edição, e quando o clube pedir conta, começar o cadastro com um e-mail inventado @testadores.invalid e voltar pro mesmo ponto.",
   "locale": "pt-BR",
   "device": "Clube Celular 390",
   "theme": "dark"
  },
  {
   "id": "membro",
-  "profile": "Lia, 24 anos, editora iniciante com conta grátis, usa o notebook com monitor grande. Lê com atenção e compara antes de assinar qualquer coisa.",
-  "goal": "Entrar com a conta de teste, achar os tutoriais e as aulas, abrir um conteúdo grátis e um exclusivo, ver as vagas de edição, o radar e os downloads, e participar da comunidade com um post ou comentário curto.",
+  "profile": "Lia, 24 anos, editora de vídeo iniciante que quer sair do CLT, com conta grátis criada por e-mail. Usa um notebook ligado num monitor grande, lê com atenção, compara antes de pagar qualquer coisa e quer saber exatamente o que é grátis e o que é exclusivo.",
+  "goal": "Entrar com a conta de teste, montar a lista do setup que quer comprar, baixar um arquivo livre, ver o radar de preços e o de notícias, ler as vagas de edição, comentar ou postar na comunidade, e entender cada bloqueio de conteúdo exclusivo sem cair num beco sem saída.",
   "locale": "pt-BR",
   "device": "Clube Desktop 1440",
   "theme": "dark"
  },
  {
   "id": "admin",
-  "profile": "Thainan, dono do clube, administra pelo celular entre uma live e outra. Quer resolver rápido, com o polegar.",
-  "goal": "Entrar com a conta de admin de teste, abrir o painel do admin, ver os membros, conferir as vagas e o conteúdo, e publicar um aviso curto, tudo no celular.",
+  "profile": "Thainan, dono do clube, administra pelo celular com o polegar no intervalo entre uma live e outra. Quer resolver em poucos toques, sem zoom, e confia que o painel mostra a verdade sobre os membros.",
+  "goal": "Entrar com a conta de admin de teste, abrir o painel do admin, achar um membro e ver o acesso dele, conferir as vagas e o conteúdo, e publicar um aviso curto, tudo no celular, parando antes de qualquer ação que apague dado ou mexa em dinheiro.",
   "locale": "pt-BR",
   "device": "Clube Celular 390",
   "theme": "dark"
