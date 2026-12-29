@@ -1,0 +1,6 @@
+[
+  "site:x.com (procuro OR contratando OR \"preciso de\" OR vaga OR \"procura-se\") \"editor de vídeo\"",
+  "site:threads.com (procuro OR \"procura-se\" OR vaga OR freela) (\"editor de vídeo\" OR \"editor de cortes\" OR \"editor de reels\" OR \"editor de shorts\" OR \"motion designer\" OR videomaker)",
+  "site:x.com (procuro OR contratando OR vaga OR freela) (\"editor de cortes\" OR \"editor de reels\" OR \"editor de shorts\" OR \"motion designer\" OR videomaker)",
+  "site:x.com (\"hiring a video editor\" OR \"looking for a video editor\")"
+]

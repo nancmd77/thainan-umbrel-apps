@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-vagas-clube
+
+### 0.1.0 - (data da tag, no merge)
+
+- Tag: `thainan-vagas-clube-v0.1.0` (criar no merge, anotada).
+- O que mudou: app novo. Coletor de vagas do clube (pagina-bio `robos/vagas-coletor`, PR #167; pacote montado por `montar-pacote.sh` do head revisado `121c7b77bb4ef40d0caea5c27ba83a515ca08032`, com `robos/` idêntico a `0abd22d`; conferir contra o merge commit da #167 antes do merge desta PR). Busca posts de vagas de edição no X e no Threads pela busca do FreeLLMAPI do Nonve (sem abrir as redes), classifica com o `gpt-6.2-sol(low)` do CLIProxy e envia candidatos a `POST /api/vagas/entrada` do backend do clube pela rede interna do Umbrel (`thainan-clube-teste_backend_1:3001`), com o token de `data/segredos/vagas-token` (fora do repo; nunca `service_role`). Tudo entra como pendente na moderação. Horários 01:35, 04:35, 07:35, 10:35, 13:35, 16:35, 19:35 e 22:35 (São Paulo). Chaves `freellm-key` e `cliproxy-key` em `data/segredos/`, copiadas dentro do Nonve. Sem `vagas-token` o robô busca e deduplica, mas não chama a IA nem envia (modo ensaio). `REF` fixado no SHA do commit do pacote nesta loja. Página de status (porta 8701) atrás do login do Umbrel, sem porta publicada.
+- Como desfazer: parar o app (`stop_app`). Voltar ao modo ensaio sem parar: mover `data/segredos/vagas-token` para fora da pasta. Desinstalar apaga `data/` (estado, logs e segredos). Para fechar a entrada de vez, tirar também `VAGAS_TOKEN_COLETOR` do `backend.env` do clube.
+
 ## thainan-precos-setup
 
 ### 0.1.1 - 2026-12-28

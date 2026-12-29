@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: thainan-vagas-clube
+name: coletor de vagas
+category: developer
+version: "0.1.0"
+port: 8701
+tagline: busca vagas de edição e envia para revisão no clube
+description: >-
+  Consulta resultados de busca sobre vagas de edição no x e no threads, sem abrir
+  as redes. Classifica os anúncios e envia candidatos para a fila de moderação do
+  clube. Mostra o resultado da última rodada e o que falta configurar.
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-radar-clube/icon.png
+developer: Thainan Caldeira
+website: https://github.com/nancmd77/thainan-umbrel-apps
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

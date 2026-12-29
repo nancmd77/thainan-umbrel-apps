@@ -1,0 +1,42 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-vagas-clube_pagina_1
+      APP_PORT: 8080
+
+  pagina:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: unless-stopped
+    mem_limit: 32m
+    volumes:
+      - ${APP_DATA_DIR}/data/www:/data/www:ro
+    command: ["httpd", "-f", "-p", "8080", "-h", "/data/www"]
+
+  robo:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    working_dir: /app
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/laco.py:/app/laco.py:ro
+      # O laço e o painel iniciam mesmo sem pacote no cache.
+      - ${APP_DATA_DIR}/robo/vagas_coletor:/app/vagas_coletor:ro
+    environment:
+      FREELLM_URL: http://thainan-freellmapi_web_1:3001/v1
+      CLIPROXY_URL: https://cliproxy.thainancaldeira.com.br/v1
+      CLUBE_URL: http://thainan-clube-teste_backend_1:3001
+      # Modelo da IA no CLIProxy: gpt-6.2-sol, esforço low, nunca os -fast (cota em cooldown).
+      MODELO: "gpt-6.2-sol(low)"
+      # TROCAR ANTES DA INSTALAÇÃO: REF = SHA de 40 dígitos do commit DESTA LOJA que contém
+      # thainan-vagas-clube/robo/ montado de nancmd77/pagina-bio robos/vagas-coletor no merge
+      # commit da PR #167 (o laço baixa o código daqui, raw.githubusercontent.com/nancmd77/
+      # thainan-umbrel-apps/<REF>/thainan-vagas-clube/robo/). Vazio = o robô não roda (código 1,
+      # "configure o sha fixo").
+      REF: ""
+      HORAS: "1,4,7,10,13,16,19,22"
+      MINUTO: "35"
+      TZ: America/Sao_Paulo
+    entrypoint: ["python", "-E", "-s", "-B", "-u", "-X", "utf8", "/app/laco.py"]
