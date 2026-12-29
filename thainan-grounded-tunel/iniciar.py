@@ -27,6 +27,8 @@ K_RUNTIME = SEC + "/runtime.key"; K_GATE = SEC + "/gate.token"
 LIBERADAS = frozenset(os.environ.get(
     "FERRAMENTAS", "search_docs,read_page,list_pages,list_libraries,find_version,list_jobs,get_job_info").split(","))
 MAX_CORPO = 1 << 20
+# Métodos que o túnel repassa (o resto volta -32601 aqui). resources/* e prompts/* ficam de fora.
+METODOS = frozenset(("initialize", "ping", "tools/list", "tools/call"))
 # Cabeçalhos do pedido que seguem pro servidor: estes + todo mcp-* (Mcp-Method, Mcp-Session-Id,
 # MCP-Protocol-Version...; o servidor confere Mcp-Method contra o corpo). O resto, inclusive Authorization
 # vindo de fora, fica.
@@ -125,7 +127,7 @@ def erro_rpc(id_, msg, codigo=-32601):
 
 class Filtro(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = 180
+    timeout = 30  # só leitura/escrita no socket do cliente; a espera pelo servidor usa o timeout=170 do urlopen
 
     def log_message(self, *a):
         pass
@@ -162,19 +164,21 @@ class Filtro(http.server.BaseHTTPRequestHandler):
             partes, total = [], 0
             while True:
                 try:
-                    tam = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    tam = int(self.rfile.readline(1024).split(b";")[0].strip() or b"0", 16)
+                    if tam < 0:
+                        raise ValueError
                 except ValueError:
                     self.close_connection = True
                     return self._resp(400)
                 if tam == 0:
-                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
                         pass
                     break
                 total += tam
                 if total > MAX_CORPO:
                     self.close_connection = True
                     return self._resp(413)
-                partes.append(self.rfile.read(tam)); self.rfile.readline()
+                partes.append(self.rfile.read(tam)); self.rfile.readline(1024)
             bruto = b"".join(partes)
         else:
             try:
@@ -185,18 +189,29 @@ class Filtro(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._resp(413 if n > MAX_CORPO else 400)
             bruto = self.rfile.read(n) if n else b""
+            if len(bruto) < n:  # cliente fechou ou estourou o timeout no meio do corpo
+                self.close_connection = True
+                return self._resp(400)
         try:
             pedido = json.loads(bruto) if bruto else {}
         except ValueError:
-            self._metodo = "json-inválido:" + bruto[:80].decode("utf-8", "replace")
+            self._metodo = f"json-inválido ({len(bruto)} bytes)"
             return self._resp(400, json.dumps(erro_rpc(None, "JSON inválido", -32700)).encode())
         if not isinstance(pedido, dict):
             self._metodo = "lote:" + ",".join(str(m.get("method")) for m in pedido if isinstance(m, dict))[:200] if isinstance(pedido, list) else type(pedido).__name__
             return self._resp(400, json.dumps(erro_rpc(None, "lote não suportado", -32600)).encode())
         metodo = pedido.get("method")
-        self._metodo = metodo
+        self._metodo = str(metodo)[:60]
+        if isinstance(metodo, str) and metodo.startswith("notifications/"):
+            pass  # notificação não tem resposta nem efeito no servidor sem estado
+        elif not isinstance(metodo, str) or metodo not in METODOS:
+            log(f"método recusado: {str(metodo)[:60]}")
+            return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"método não liberado neste túnel: {str(metodo)[:60]}")).encode())
         if metodo == "tools/call":
-            nome = (pedido.get("params") or {}).get("name")
+            params = pedido.get("params")
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), "params inválidos para tools/call", -32602)).encode())
+            nome = params["name"]
             if nome not in LIBERADAS:
                 log(f"tools/call recusado: {str(nome)[:60]}")
                 return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"ferramenta não liberada neste túnel: {nome}")).encode())
