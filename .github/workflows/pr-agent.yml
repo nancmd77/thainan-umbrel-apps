@@ -54,7 +54,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # CLIProxy do Nonve (OpenAI-compatível). Alias clube-ia = só contas Team (gpt-6.2-sol).
-          # O agente recebe só o diff deste repo pela API.
+          # Vai ao modelo: título, descrição, diff e comentários do PR deste repo.
           OPENAI__KEY: ${{ secrets.CLIPROXY_API_KEY }}
           OPENAI__API_BASE: https://cliproxy.thainancaldeira.com.br/v1
           config.model: openai/clube-ia
