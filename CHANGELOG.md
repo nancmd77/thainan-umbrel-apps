@@ -4,6 +4,11 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-nod
 
+### Robô do workflow (sem versão nova do app) - correção pós-#97
+
+- O que mudou: `.github/workflows/thainan-nod.yml` com `permissions: contents: read` no topo e checkouts sem credencial persistida. Jobs: `detect` (read), `build` (read + `packages: write`, um job sequencial com as 4 imagens, passa os digests como outputs), `publish` (`contents: write`, sem packages) e `aviso` (`issues: write` + `actions: read`). A `main` é reconferida contra o SHA lido pelo `detect` antes do build, no início do publish e logo antes do push; o publish faz checkout desse SHA exato, o `apply` valida os digests e `.github/scripts/thainan_nod_publish.sh` empurra main + tag com `--atomic --force-with-lease=refs/heads/main:<sha>`, sem rebase, e recusa tag já existente. O GHCR não é atômico com a loja: se algo recusar, a loja não muda, mas imagens já enviadas podem sobrar no GHCR (sem rollback). A trava passa a fixar também `deployment/self-host/docker-proxy.mjs`, e o aviso da trava cita esse arquivo. Testes sem rede e sem push real em `scripts/test-thainan-nod.py` (workflow `thainan-nod-testes.yml`).
+- Como desfazer: reverter o merge desta PR na main.
+
 ### 0.11.4 - publicada pelo robô (tag `thainan-nod-v0.11.4`)
 
 - O que mudou: o app passa a seguir as releases estáveis do Nod (`nod-vX.Y.Z` de n8n-io/nod) sozinho. O workflow `.github/workflows/thainan-nod.yml` roda todo dia 05:07 (SP), builda server, browser, workspace e runtime no commit da release, gera `thainan-nod/docker-compose.yml` a partir de `thainan-nod/image/docker-compose.template.yml` com digests fixos, sobe `version` e cria a tag anotada `thainan-nod-v<versão>` num push atômico. Sem release nova não faz nada. Trava: se `deployment/self-host/compose.yaml` ou `.env.example` do upstream mudarem (`thainan-nod/image/upstream-pins.sha256`), não publica e abre issue `nod-robo`. O `docker-proxy.mjs` vai dentro da imagem `runtime-<commit>` (sempre igual ao do server) em vez de montado de `APP_DATA_DIR`; healthchecks do compose upstream (postgres, browser, workspace-network, server) entram no modelo. `NOD_PUBLIC_URL` segue `https://nod.thainancaldeira.com.br` e a porta 4310 segue publicada.
