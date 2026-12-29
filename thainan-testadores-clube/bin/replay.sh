@@ -87,14 +87,17 @@ except Exception:
     sys.exit(1)
 PY
 }
+trap 'if [ -n "$FWD" ]; then kill "$FWD" 2>/dev/null || :; fi; rm -rf -- "$W/node_modules"' EXIT
 if ! saude; then
   if [ "$CLUBE_URL" = "http://localhost:8080" ] && [ -f "$APP_BIN/fwd.mjs" ]; then
-    node "$APP_BIN/fwd.mjs" 8080 clube 8080 > "$W/fwd.log" 2>&1 & FWD=$!
+    # A rodada já pode ter aberto a porta mesmo quando o clube ainda não responde com 200.
+    if ! ( : > /dev/tcp/127.0.0.1/8080 ) 2>/dev/null; then
+      node "$APP_BIN/fwd.mjs" 8080 clube 8080 > "$W/fwd.log" 2>&1 & FWD=$!
+    fi
     for _ in $(seq 1 20); do saude && break; sleep 1; done
   fi
+  saude || { log "clube local não responde em $CLUBE_URL"; exit 4; }
 fi
-trap 'if [ -n "$FWD" ]; then kill "$FWD" 2>/dev/null || :; fi; rm -rf -- "$W/node_modules"' EXIT
-saude || { log "clube local não responde em $CLUBE_URL"; exit 4; }
 
 # ---- monta a seleção (uma versão por caminho) a partir dos compilados guardados
 MARGS=(--para "$W" --sha-novo "$SHA" --de "$DE")
