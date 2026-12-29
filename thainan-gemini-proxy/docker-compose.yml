@@ -1,0 +1,88 @@
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-gemini-proxy_web_1
+      APP_PORT: 8085
+
+  # Gera a api_key do PR-Agent (só na 1a vez, data/segredos/api-key, nunca no repo) e o config.json.
+  # Não toca em data/config/cookies.json (o painel /admin grava lá) nem em data/gemini (sessão rotacionada).
+  init:
+    image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    restart: "no"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        umask 077
+        mkdir -p /data/segredos /data/config /data/gemini /data/estado
+        if [ ! -s /data/segredos/api-key ]; then
+          printf 'sk-pragent-%s' "$$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48)" > /data/segredos/api-key
+          echo "api_key nova gerada em data/segredos/api-key"
+        fi
+        K="$$(cat /data/segredos/api-key)"
+        cat > /data/config/config.json.tmp <<JSON
+        {
+          "host": "0.0.0.0",
+          "port": 8085,
+          "default_model": "gemini-auto",
+          "api_keys": ["$$K"],
+          "cookie_file": "/config/cookies.json",
+          "temporary_chat_default": true,
+          "force_anonymous": false,
+          "auto_refresh": true,
+          "self_heal_interval": 600.0,
+          "max_concurrent_generations": 2,
+          "slot_wait_timeout": 120.0,
+          "request_timeout": 280.0,
+          "connection_timeout": 60.0,
+          "zombie_stream_timeout": 120.0,
+          "cookie_refresh_interval": 600.0,
+          "activity_log_retention_days": 3,
+          "admin_username": "admin",
+          "docs_access": "admin",
+          "status_access": "admin",
+          "cookie_watch_interval": 15.0,
+          "data_dir": "/data"
+        }
+        JSON
+        mv /data/config/config.json.tmp /data/config/config.json
+        chmod 700 /data/segredos /data/config
+        chmod 600 /data/segredos/api-key /data/config/config.json
+        echo "init ok"
+
+  # Proxy (roda como root, como a imagem oficial). Sem porta na LAN: o PR-Agent usa
+  # http://thainan-gemini-proxy_web_1:8085/v1 (com api_key) e o túnel Cloudflare publica só /admin.
+  # Trava anti-rajada: entre duas partidas espera no mínimo 10 min (partidas seguidas travam a conta Google).
+  web:
+    image: ghcr.io/avasz/gemini-web-to-openai-proxy:sha-9e20a76@sha256:8ba4accd26a014ccbb7336d1a43ac93298e9128616722f9ab5cb385558a2c5dc
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ${APP_DATA_DIR}/data/config:/config
+      - ${APP_DATA_DIR}/data/gemini:/data
+      - ${APP_DATA_DIR}/data/estado:/estado
+    environment:
+      ADMIN_PASSWORD: ${APP_PASSWORD}
+      GEMINI_PROXY_CONFIG: /config/config.json
+      GEMINI_PROXY_LOG_LEVEL: INFO
+      INTERVALO_MINIMO: "600"
+      TZ: America/Sao_Paulo
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        P=/estado/ultima-partida
+        A=$$(date +%s); U=$$(cat "$$P" 2>/dev/null || echo 0)
+        D=$$(( INTERVALO_MINIMO - (A - U) ))
+        if [ "$$D" -gt 0 ] && [ "$$U" -gt 0 ]; then
+          echo "trava anti-rajada: última partida há $$((A - U)) s, esperando $$D s antes de subir"
+          sleep "$$D"
+        fi
+        date +%s > "$$P"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8085

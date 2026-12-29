@@ -1,0 +1,32 @@
+manifestVersion: 1
+id: thainan-pr-agent
+name: PR-Agent (GitHub App)
+tagline: Revisão automática de PRs do GitHub com o PR-Agent, LLM pelo proxy Gemini Web e fallback no CLIProxyAPI
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-pr-agent/icon.png
+category: developer
+version: "0.51.0"
+port: 8724
+description: >-
+  PR-Agent (the-pr-agent/pr-agent 0.51.0) rodando como GitHub App próprio no Nonve. Um GitHub App cobre
+  todos os repositórios da conta nancmd77 onde for instalado (inclusive os novos). Webhook público:
+  https://pr-agent.thainancaldeira.com.br/api/v1/github_webhooks pelo túnel Cloudflare "nonve" (rota direto
+  pro container, só esse caminho; sem porta na LAN). Modelo principal pelo proxy Gemini Web (app
+  thainan-gemini-proxy, data/config/modelo.txt) e fallback pelo CLIProxyAPI (data/config/fallback.txt).
+  Ajustes extras em data/config/extra.toml. Trocar qualquer um desses arquivos recarrega o servidor
+  sozinho em até 20 s; modelo vazio = PR-Agent parado. Segredos (chave privada e webhook secret do GitHub
+  App, chaves dos proxies) só em data/segredos, nunca no repositório. O GitHub App é criado pelo fluxo de
+  manifesto em /setup (serviço receptor): a troca do código acontece aqui dentro e a chave privada nunca
+  sai do Nonve. A página do app mostra o estado, sem segredos. Depende dos apps thainan-gemini-proxy e
+  thainan-cliproxyapi instalados.
+developer: Thainan Caldeira
+website: https://docs.pr-agent.ai
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/the-pr-agent/pr-agent
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "Primeira versão: PR-Agent 0.51.0 (imagem github_app fixada por digest)."
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
