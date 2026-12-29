@@ -29,7 +29,7 @@ services:
       - ${APP_DATA_DIR}/bin:/bin-instalado:ro
       - ${APP_DATA_DIR}/data:/data
     environment:
-      BIN_REF: PENDENTE
+      BIN_REF: 3b05a6f092cdae94d2cbdf02650d21e6277558dd
       BIN_SHA256: |-
         22058b817a5605bc71d76ab057cb16e20b4b05a5509061a3e6b96e2b9c6ad377  auth.sh
         2034591c17fa4c64163a67e2b4e71081e43f26f629970513427f4d7fe827aadc  backend.sh
