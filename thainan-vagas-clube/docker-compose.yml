@@ -35,8 +35,9 @@ services:
       MODELO: "clube-ia(low)"
       # Igual ao padrão do código; explícito pra cota do Firecrawl (6/dia) não acabar nas primeiras rodadas.
       FIRECRAWL_POR_RODADA: "1"
-      # Na loja: SHA completo do commit da loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).
-      REF: "" # Preencher na loja antes de ligar a coleta.
+      # SHA completo do commit desta loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).
+      # Pacote 0.2.1, montado de nancmd77/pagina-bio 02bc0980c204ca184e11b981fc38f5108ea48a5d.
+      REF: "dbb677f81d4622947f18516d636188dcdfb2edab"
       HORAS: "1,4,7,10,13,16,19,22"
       MINUTO: "35"
       TZ: America/Sao_Paulo
