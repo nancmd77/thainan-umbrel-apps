@@ -13,8 +13,10 @@ G=$(cat $R/geracao); SHA=$(cat $R/atual); S=$R/build/$SHA/sql
 [ -f $S/00-supabase-roles.sql ] || { echo "db: sem $S/00-supabase-roles.sql"; sleep 10; exit 1; }
 set -a; . $R/env/db.env; set +a
 rm -f $R/db-pronto $R/schema-pronto $R/pub/pronto $R/pub/ambiente.json || exit 1
-# apaga o banco anterior (pasta própria do app, nunca outra); o entrypoint da imagem recria e acerta o dono
+# Apaga o banco anterior (pasta própria do app, nunca outra).
 case "$PGD" in /var/lib/postgresql/data) find "$PGD" -mindepth 1 -delete || exit 1 ;; *) echo "db: PGDATA inesperado"; exit 1 ;; esac
+# O init cria a pasta no host; aqui vale o usuário postgres da imagem, antes de baixar privilégio.
+chown postgres:postgres "$PGD" && chmod 700 "$PGD" || { echo "db: ajustar permissões do PGDATA" >&2; exit 1; }
 I=/docker-entrypoint-initdb.d/init-scripts
 rm -f $I/zz-roost-schema.sql
 cp $S/00-supabase-roles.sql $I/99-roost-roles.sql && chmod 644 $I/99-roost-roles.sql || { echo "db: copiar roles"; exit 1; }
