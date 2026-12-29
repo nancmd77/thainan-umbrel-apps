@@ -296,6 +296,15 @@ def versao_para(c: dict, alvo: str | None, de: str) -> str | None:
 def cmd_montar(a) -> int:
     para = Path(a.para)
     ind = ler_json(RAIZ / "indice.json") or {"caminhos": {}}
+    if any(p.is_symlink() for p in (para, *para.parents)):
+        print("montar: --para não pode passar por link simbólico", file=sys.stderr)
+        return 2
+    for sub in ("tests", "traces", "fixtures"):
+        destino = para / sub
+        if destino.is_symlink() or not destino.is_dir():
+            destino.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(destino)
     sel = []
     for nome, c in sorted(ind["caminhos"].items()):
         if c.get("estado") == "descartado":
@@ -388,6 +397,9 @@ def cmd_estabilizar(a) -> int:
             if not c or c.get("estado") != "estagio":
                 continue
             tent = t.get("tentativas") or []
+            if not tent:
+                print(f"{t['nome']}: sem tentativas registradas")
+                continue
             if len(tent) >= n_exig and all(x == "passed" for x in tent):
                 c["estado"] = "ativo"
                 print(f"{t['nome']}: ativo ({len(tent)}/{len(tent)})")
