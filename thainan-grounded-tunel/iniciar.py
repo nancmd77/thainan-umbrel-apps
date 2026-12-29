@@ -124,6 +124,10 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         pass
 
     def _resp(self, cod, corpo=b"", tipo="application/json", extra=None):
+        if cod >= 400 and not (cod == 405 and self.command in ("GET", "DELETE")):
+            nomes_cab = ",".join(sorted(k.lower() for k in self.headers.keys() if k.lower() != "authorization"))
+            log(f"{self.command} {self.path[:40]} -> {cod}; cabeçalhos: {nomes_cab}; método: {getattr(self, '_metodo', '-')}; "
+                f"resposta: {corpo[:300].decode('utf-8', 'replace')!r}")
         self.send_response(cod)
         if corpo:
             self.send_header("Content-Type", tipo)
@@ -174,14 +178,17 @@ class Filtro(http.server.BaseHTTPRequestHandler):
                 return self._resp(413 if n > MAX_CORPO else 400)
             bruto = self.rfile.read(n)
         if not bruto:
-            return self._resp(400)
+            return self._resp(400, json.dumps(erro_rpc(None, "corpo vazio", -32600)).encode())
         try:
             pedido = json.loads(bruto)
         except ValueError:
+            self._metodo = "json-inválido:" + bruto[:80].decode("utf-8", "replace")
             return self._resp(400, json.dumps(erro_rpc(None, "JSON inválido", -32700)).encode())
         if not isinstance(pedido, dict):
+            self._metodo = "lote:" + ",".join(str(m.get("method")) for m in pedido if isinstance(m, dict))[:200] if isinstance(pedido, list) else type(pedido).__name__
             return self._resp(400, json.dumps(erro_rpc(None, "lote não suportado", -32600)).encode())
         metodo = pedido.get("method")
+        self._metodo = metodo
         if metodo == "tools/call":
             nome = (pedido.get("params") or {}).get("name")
             if nome not in LIBERADAS:

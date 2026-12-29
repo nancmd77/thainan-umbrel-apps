@@ -34,7 +34,7 @@ services:
       FERRAMENTAS: search_docs,read_page,list_pages,list_libraries,find_version,list_jobs,get_job_info
       HEALTH_ADDR: 0.0.0.0:8080
       FILTRO_PORTA: "8766"
-      INICIAR_SHA256: 94a34df00d59ff7b6ed2479e312a67e2c0e755fe3e0f3daeba507161a039afb0
+      INICIAR_SHA256: e82495e155e6b775de86596ccde6d5b74e6588874729beb9b891f8c3c1c5f17c
     # O iniciar.py vem do repo (REF) e só roda se o SHA256 bater com INICIAR_SHA256 (o cache também é conferido).
     entrypoint: ["python3", "-u", "-c"]
     command:

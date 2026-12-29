@@ -32,6 +32,12 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-grounded-tunel
 
+### 1.0.1 - 2026-12-28
+
+- Tag: `thainan-grounded-tunel-v1.0.1`.
+- O que mudou: o filtro passa a registrar no log cada resposta 4xx/5xx (método JSON-RPC, nomes dos cabeçalhos sem valores, início da resposta), pra diagnosticar o 400 que o ChatGPT recebeu ao criar o plugin. Sem mudança de comportamento.
+- Como desfazer: voltar à tag `thainan-grounded-tunel-v1.0.0`.
+
 ### 1.0.0 - 2026-12-28
 
 - Tag: `thainan-grounded-tunel-v1.0.0`.
