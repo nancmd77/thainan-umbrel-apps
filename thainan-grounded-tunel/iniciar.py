@@ -34,6 +34,9 @@ METODOS = frozenset(("initialize", "ping", "tools/list", "tools/call"))
 # vindo de fora, fica.
 CAB_IDA = ("content-type", "accept", "last-event-id")
 CAB_VOLTA = ("cache-control",)
+# Só nomes conhecidos entram no log: até um nome de cabeçalho pode carregar dados livres.
+CAB_LOG = frozenset(CAB_IDA + ("host", "content-length", "transfer-encoding", "connection",
+                               "mcp-method", "mcp-session-id", "mcp-protocol-version"))
 
 
 def _passa(nome, fixos):
@@ -134,9 +137,12 @@ class Filtro(http.server.BaseHTTPRequestHandler):
 
     def _resp(self, cod, corpo=b"", tipo="application/json", extra=None):
         if cod >= 400 and not (cod == 405 and self.command in ("GET", "DELETE")):
-            nomes_cab = ",".join(sorted(k.lower() for k in self.headers.keys() if k.lower() != "authorization"))
-            log(f"{self.command} {self.path[:40]} -> {cod}; cabeçalhos: {nomes_cab}; método: {getattr(self, '_metodo', '-')}; "
-                f"resposta: {corpo[:300].decode('utf-8', 'replace')!r}")
+            nomes_cab = ",".join(sorted(CAB_LOG.intersection(k.lower() for k in self.headers.keys())))
+            comando = self.command if self.command in ("POST", "GET", "DELETE") else "-"
+            caminho = self.path.split("?", 1)[0]
+            caminho = caminho if caminho in ("/mcp", "/saude") else "-"
+            log(f"{comando} {caminho[:40]} -> {cod}; cabeçalhos: {nomes_cab}; "
+                f"método: {getattr(self, '_metodo', '-')}; resposta: {len(corpo)} bytes")
         self.send_response(cod)
         if corpo:
             self.send_header("Content-Type", tipo)
@@ -157,7 +163,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         self._resp(405, extra={"Allow": "POST"})
 
     def do_POST(self):
-        self._metodo = None
+        self._metodo = "-"
         if self.path.split("?")[0] != "/mcp":
             return self._resp(404)
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -195,25 +201,24 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         try:
             pedido = json.loads(bruto) if bruto else {}
         except ValueError:
-            self._metodo = f"json-inválido ({len(bruto)} bytes)"
             return self._resp(400, json.dumps(erro_rpc(None, "JSON inválido", -32700)).encode())
         if not isinstance(pedido, dict):
-            self._metodo = "lote:" + ",".join(str(m.get("method")) for m in pedido if isinstance(m, dict))[:200] if isinstance(pedido, list) else type(pedido).__name__
             return self._resp(400, json.dumps(erro_rpc(None, "lote não suportado", -32600)).encode())
         metodo = pedido.get("method")
-        self._metodo = str(metodo)[:60]
         if isinstance(metodo, str) and metodo.startswith("notifications/"):
-            pass  # notificação não tem resposta nem efeito no servidor sem estado
+            self._metodo = "notifications/*"
         elif not isinstance(metodo, str) or metodo not in METODOS:
-            log(f"método recusado: {str(metodo)[:60]}")
+            log("método recusado")
             return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"método não liberado neste túnel: {str(metodo)[:60]}")).encode())
+        else:
+            self._metodo = metodo
         if metodo == "tools/call":
             params = pedido.get("params")
             if not isinstance(params, dict) or not isinstance(params.get("name"), str):
                 return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), "params inválidos para tools/call", -32602)).encode())
             nome = params["name"]
             if nome not in LIBERADAS:
-                log(f"tools/call recusado: {str(nome)[:60]}")
+                log("tools/call recusado")
                 return self._resp(200, json.dumps(erro_rpc(pedido.get("id"), f"ferramenta não liberada neste túnel: {nome}")).encode())
         cab = {k: v for k, v in self.headers.items() if _passa(k, CAB_IDA)}
         cab["Authorization"] = bearer()
