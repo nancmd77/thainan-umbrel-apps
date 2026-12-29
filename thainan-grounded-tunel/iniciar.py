@@ -155,6 +155,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         self._resp(405, extra={"Allow": "POST"})
 
     def do_POST(self):
+        self._metodo = None
         if self.path.split("?")[0] != "/mcp":
             return self._resp(404)
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -179,7 +180,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
-                n = 0
+                n = -1  # inválido: 400 e fecha a conexão (nada fica no buffer do keep-alive)
             if n < 0 or n > MAX_CORPO:
                 self.close_connection = True
                 return self._resp(413 if n > MAX_CORPO else 400)
