@@ -167,6 +167,27 @@ class TokenGitHubTest(unittest.TestCase):
                 self.assert_consultas_gh(*LEITURAS)
                 self.assert_nada_gravado()
 
+    def test_recusa_leitura_inconclusiva_sem_sondar_escrita(self):
+        casos = (
+            ("rede", 0, URLError(FINE)),
+            ("429", 429, resposta_gh(CONTEUDO, 429, {"message": ARQUIVO_FICTICIO})),
+            ("restantes zero", 403, resposta_gh(CONTEUDO, 403, {"message": ARQUIVO_FICTICIO},
+                                                {"X-RateLimit-Remaining": "0"})),
+            ("retry-after presente", 403, resposta_gh(CONTEUDO, 403, {"message": ARQUIVO_FICTICIO},
+                                                      {"Retry-After": "60"})),
+            ("mensagem de rate limit", 403, resposta_gh(CONTEUDO, 403, {"message": "RATE LIMIT: " + ARQUIVO_FICTICIO})),
+        )
+        for caso, st, conteudo in casos:
+            with self.subTest(caso=caso):
+                [(status, texto)] = self.postar([FINE], resposta_gh(REPO, 200, {"default_branch": BRANCH}), conteudo)
+                self.assertEqual(status, 422)
+                self.assertIn(f"teste de leitura inconclusivo (rede ou rate limit) (HTTP {st}), tente depois", texto)
+                self.log.assert_any_call(f"leitura de conteúdo inconclusiva (HTTP {st}); nada gravado; tentativa 1 de 5")
+                exibido = texto + str(self.log.call_args_list)
+                self.assertFalse(FINE in exibido or ARQUIVO_FICTICIO in exibido)
+                self.assert_consultas_gh(*LEITURAS)
+                self.assert_nada_gravado()
+
     def test_falhas_da_sonda_contam_no_limite_de_cinco_tentativas(self):
         github = [r for _ in range(5) for r in (*leitura_gh(), resposta_gh(REFS, 429))]
         respostas = self.postar([FINE] * 6, *github)

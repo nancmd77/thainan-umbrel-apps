@@ -241,21 +241,31 @@ def revelar():
         log("revelação expirou sem visita; reinicie o app pra abrir outra")
 
 
-def gh_testar(token):
-    """Devolve o status dos metadados (0 = erro de rede) e se o conteúdo é legível."""
+def gh_testar(token) -> tuple[int, str]:
+    """Devolve o status dos metadados (ou do conteúdo se inconclusivo) e o resultado da leitura."""
     repo = "https://api.github.com/repos/" + GH_REPO
     st, _, dados = _gh_resposta(urllib.request.Request(repo), token)
     if st != 200:
-        return st, False
+        return st, "sem_leitura"
     branch = dados.get("default_branch") if isinstance(dados, dict) else None
     if not isinstance(branch, str) or not branch.strip():
-        return st, False
+        return st, "sem_leitura"
     try:
         ref = urllib.parse.urlencode({"ref": branch})
     except UnicodeError:
-        return st, False
-    st_conteudo, _, itens = _gh_resposta(urllib.request.Request(repo + "/contents/?" + ref), token)
-    return st, st_conteudo == 200 and isinstance(itens, list) and bool(itens)
+        return st, "sem_leitura"
+    st_conteudo, headers, itens = _gh_resposta(urllib.request.Request(repo + "/contents/?" + ref), token)
+    if st_conteudo == 200 and isinstance(itens, list) and itens:
+        return st, "ok"
+    mensagem = itens.get("message") if isinstance(itens, dict) else None
+    if st_conteudo in (0, 429) or (st_conteudo == 403 and _gh_rate_limit(headers, mensagem)):
+        return st_conteudo, "inconclusivo"
+    return st, "sem_leitura"
+
+
+def _gh_rate_limit(headers, mensagem):
+    return (headers.get("x-ratelimit-remaining", "").strip() == "0" or "retry-after" in headers
+            or (isinstance(mensagem, str) and "rate limit" in mensagem.casefold()))
 
 
 def gh_escreve(token) -> tuple[str, int]:
@@ -269,8 +279,7 @@ def gh_escreve(token) -> tuple[str, int]:
     mensagem = dados.get("message") if isinstance(dados, dict) else None
     mensagem = mensagem.casefold() if isinstance(mensagem, str) else ""
     if (st == 403 and "resource not accessible by personal access token" in mensagem
-            and headers.get("x-ratelimit-remaining", "").strip() != "0"
-            and "retry-after" not in headers and "rate limit" not in mensagem):
+            and not _gh_rate_limit(headers, mensagem)):
         return "sem_escrita", st
     if st in (201, 422):
         return "tem_escrita", st
@@ -371,10 +380,13 @@ def receber():
                     return self.responder(404, "nada aqui")
                 tentativas["n"] += 1
                 st, leitura = gh_testar(valor)
+                if leitura == "inconclusivo":
+                    return self.recusar(f"leitura de conteúdo inconclusiva (HTTP {st})",
+                                        f"teste de leitura inconclusivo (rede ou rate limit) (HTTP {st}), tente depois")
                 if st != 200:
                     return self.recusar(f"token recusado no teste do GitHub (HTTP {st})",
                                         f"o GitHub respondeu HTTP {st} para {GH_REPO}")
-                if not leitura:
+                if leitura != "ok":
                     return self.recusar("token sem leitura de conteúdo", "token sem leitura de conteúdo")
                 escrita, st = gh_escreve(valor)
                 if escrita == "tem_escrita":
