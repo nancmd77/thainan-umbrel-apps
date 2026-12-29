@@ -22,6 +22,17 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-precos-setup
 
+### 0.1.2 - 2026-12-29
+
+- Tag: `thainan-precos-setup-v0.1.2` (a criar no merge). Primeira publicação da 0.1.2 (a versão nunca foi para a `main` nem ganhou tag).
+- O que mudou: pacote `robo/` idêntico a pagina-bio `robos/precos-setup` em `a961af4ca65acacbec6db1cb8a7bd7ac18cd67f1` (clube/roost-base), que reúne três PRs:
+  - #255 (merge `76b4b2b`): a Amazon não perde mais a cotação quando a página repete o mesmo preço. Repetidos e iguais valem como um; repetidos e divergentes no mesmo preço dão sem preço (None), sem recuo.
+  - #265 (merge `cf818b8`, head `9aeee3b`): no priceToPay da Amazon, `a-offscreen` e inteiro/fração válidos e diferentes dão sem preço (None), sem recuo para o rótulo.
+  - #274 (merge `6ff6dc5`, head `01e6a9f`): limite de chamadas de uma loja (HTTP 429, `ApiCallLimit`/App Call Limited do AliExpress) vira `Limite` só daquela fonte até o fim da rodada; as outras lojas seguem, o lote é enviado e a coleta não pausa 24 h. 403, 503, captcha e página sem dados continuam bloqueio.
+- Imagem do robô fixada por digest: `python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76` (índice multiarquitetura do Docker Hub em 2026-12-29, Python 3.12.16). Antes era `python:3.12-slim` sem fixar.
+- `REF` fixado em `f8c46f2fc033ea55b9bf3e44f5cc6eda12cfcc14` (commit do pacote nesta loja).
+- Como desfazer: voltar à tag `thainan-precos-setup-v0.1.1` (update_app).
+
 ### 0.1.1 - 2026-12-28
 
 - Tag: `thainan-precos-setup-v0.1.1`.

@@ -36,18 +36,19 @@ class Elemento:
     def achar(self, *marcas):
         return (no for no in self.descendentes() if isinstance(no, Elemento) and no.marcas.intersection(marcas))
 
-    def unico(self, *marcas):
-        encontrados = self.achar(*marcas)
-        primeiro = next(encontrados, None)
-        return primeiro if next(encontrados, None) is None else None
-
     def texto(self):
         return "".join(no for no in self.descendentes() if isinstance(no, str)).strip()
 
 
+def textos_de(elemento, *marcas):
+    # A Amazon pode repetir o mesmo preço em mais de um nó; repetição igual não é ambiguidade.
+    # Nó vazio conta: vazio ao lado de um valor é conflito, não confirmação.
+    return {" ".join(no.texto().split()) for no in elemento.achar(*marcas)}
+
+
 def texto_de(elemento, *marcas):
-    no = elemento.unico(*marcas)
-    return no.texto() if no else ""
+    textos = textos_de(elemento, *marcas)
+    return textos.pop() if len(textos) == 1 else ""
 
 
 def preco_a_pagar(bloco):
@@ -56,15 +57,22 @@ def preco_a_pagar(bloco):
     if next(candidatos, None) is not None:
         return None  # Mais de um preço principal no bloco.
     if candidato:
-        if m := VALOR.fullmatch(texto_de(candidato, "a-offscreen")):
-            if valor := centavos(m[1]):
-                return valor
+        if any(len(textos_de(candidato, marca)) > 1 for marca in ("a-offscreen", "a-price-whole", "a-price-fraction")):
+            return None  # Valores diferentes no mesmo preço: falha sem preço, nunca com o errado.
+        m = VALOR.fullmatch(texto_de(candidato, "a-offscreen"))
+        offscreen = centavos(m[1]) if m else None
         inteiro = texto_de(candidato, "a-price-whole").removesuffix(",").strip()
         fracao = texto_de(candidato, "a-price-fraction")
+        visual = None
         if re.fullmatch(r"[0-9]{2}", fracao) and BRL.fullmatch(f"{inteiro},{fracao}"):
-            if valor := centavos(f"{inteiro},{fracao}"):
-                return valor
-    if m := ROTULO_PRECO.fullmatch(" ".join(texto_de(bloco, "apex-pricetopay-accessibility-label").split())):
+            visual = centavos(f"{inteiro},{fracao}")
+        if offscreen and visual and offscreen != visual:
+            return None  # O rótulo não desempata preços válidos que discordam.
+        if offscreen or visual:
+            return offscreen or visual
+    if len(textos_de(bloco, "apex-pricetopay-accessibility-label")) > 1:
+        return None
+    if m := ROTULO_PRECO.fullmatch(texto_de(bloco, "apex-pricetopay-accessibility-label")):
         return centavos(m[1])
     return None
 

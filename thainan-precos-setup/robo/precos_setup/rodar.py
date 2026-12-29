@@ -27,6 +27,7 @@ def rodada(data, selecionados=None, *, simular=False, falha=None, inicio_anterio
     codigo, bloqueios, total, enviados = SUCESSO, 0, 0, 0
     indeterminados = None
     precos, lidos = [], []
+    cliente = None
     arquivo_confirmar = data / "confirmar.json"
     usadas = {}
     try:
@@ -53,15 +54,25 @@ def rodada(data, selecionados=None, *, simular=False, falha=None, inicio_anterio
                 print("coleta pausada", flush=True)
             else:
                 est["pausa_ate"] = None
-                leituras = coleta.coletar(data, itens, set(cadastro["afiliadas"]), est["referencias"], simular=simular)
+                cliente = rede.Cliente()
+                leituras = coleta.coletar(data, itens, set(cadastro["afiliadas"]), est["referencias"],
+                                           cliente=cliente, simular=simular)
                 for item, obtidos in zip(itens, leituras, strict=True):
                     if obtidos:
                         lidos.append(item["id"])
                         precos.extend(obtidos)
                 base = len(ids.intersection(est["itens_lidos"]))
-                if len(lidos) * 5 < base * 3:
+                if not lidos and cliente.limitadas and cliente.limitadas == cliente.tentadas:
+                    # Sem leituras, limite em todas as fontes é falha para o aviso, não pausa global.
+                    codigo = ERRO
+                    print("limite de chamadas em todas as fontes", flush=True)
+                # Com leituras aproveitáveis, a fonte limitada explica a queda de cobertura.
+                elif not (cliente.limitadas and lidos) and len(lidos) * 5 < base * 3:
                     codigo = SUSPEITO
                     print(f"cobertura abaixo de 60% da referência ({base} itens lidos)", flush=True)
+                elif not lidos and cliente.limitadas:
+                    codigo = ERRO
+                    print("nenhuma leitura com fonte limitada", flush=True)
     except rede.Bloqueio as exc:
         codigo, bloqueios = BLOQUEIO, 1
         est["pausa_ate"] = validade.iso(validade.agora() + DIA)
@@ -73,10 +84,14 @@ def rodada(data, selecionados=None, *, simular=False, falha=None, inicio_anterio
         codigo = ERRO
         print(f"erro de script ({type(exc).__name__})", flush=True)
 
+    limites = sorted(cliente.limitadas) if cliente is not None else []
+    fontes_limitadas = f" ({', '.join(limites)})" if limites else ""
+
     def resumo(n):
         resultado = f"; resultado indeterminado em {indeterminados}" if indeterminados is not None else ""
         return (f"itens lidos {len(lidos)}/{total}; preços enviados {n}{resultado}; "
-                f"bloqueios {bloqueios}; tempo {int(tempo_anterior + time.monotonic() - relogio)} s")
+                f"bloqueios {bloqueios}; limites {len(limites)}{fontes_limitadas}; "
+                f"tempo {int(tempo_anterior + time.monotonic() - relogio)} s")
 
     if simular:
         print(resumo(0), flush=True)
@@ -163,8 +178,8 @@ def rodada(data, selecionados=None, *, simular=False, falha=None, inicio_anterio
     fim = validade.agora()
     linha = resumo(enviados)
     est.update(ultima_rodada=validade.iso(fim), ultimo_codigo=codigo,
-               falhas_seguidas=contagem(anteriores, codigo), resumo=linha)
-    if codigo == SUCESSO and selecionados is None:
+               falhas_seguidas=contagem(anteriores, codigo), resumo=linha, limites=limites)
+    if codigo == SUCESSO and selecionados is None and not limites:
         est["itens_lidos"] = lidos
     ultimo_aviso = validade.ler_data(est["ultimo_aviso"])
     avisa = (aviso_url and codigo in FALHAS and est["falhas_seguidas"] == 2
