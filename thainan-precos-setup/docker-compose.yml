@@ -27,7 +27,7 @@ services:
       TOKEN_FILE: /data/segredos/setup-precos-token
       ALI_APPKEY_FILE: /data/segredos/ali-appkey
       ALI_SECRET_FILE: /data/segredos/ali-secret
-      REF: 99a636587e67a2f1c857f873637b39564c04c644
+      REF: a1e5a7d2af698fb7c2a1f38d89334180658b9030
       HORAS: "0,6,12,18"
       MINUTO: "17"
       TZ: America/Sao_Paulo
