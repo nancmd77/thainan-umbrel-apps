@@ -58,9 +58,9 @@ services:
         REF=$${BIN_REF:-PENDENTE}
         mkdir -p "$${D}/incoming" "$${D}/run/env" "$${D}/run/pub" "$${D}/run/build" "$${D}/opt" "$${D}/cache" \
                  "$${D}/segredos" "$${D}/www" "$${D}/testers/jobs/feitos" "$${D}/testers/out" "$${D}/testers/fixtures"
-        mkdir -p "$${D}/pgdata"
+        mkdir -p "$${D}/pgdata" "$${D}/compilados"
         touch "$${D}/run/pub/rodada.lock"
-        chown -hR 1000:1000 "$${D}/incoming" "$${D}/run" "$${D}/opt" "$${D}/cache" "$${D}/www" "$${D}/testers"
+        chown -hR 1000:1000 "$${D}/incoming" "$${D}/run" "$${D}/opt" "$${D}/cache" "$${D}/www" "$${D}/testers" "$${D}/compilados"
         chmod 755 "$${D}/run/env"
         chown root:root "$${D}/segredos"
         chmod 700 "$${D}/segredos"
@@ -368,6 +368,7 @@ services:
     networks: [tnet]
     volumes:
       - ${APP_DATA_DIR}/data/testers:/testers
+      - ${APP_DATA_DIR}/data/compilados:/compilados
       - ${APP_DATA_DIR}/data/opt:/opt/t:ro
       - ${APP_DATA_DIR}/data/run/pub:/run-pub:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
@@ -377,6 +378,16 @@ services:
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       NO_PROXY: llm,clube,localhost,127.0.0.1
       no_proxy: llm,clube,localhost,127.0.0.1
+      CLUBE_URL: http://localhost:8080
+      RESULTADOS: /testers/out
+      COMPILADOS: /compilados
+      ROTAS_JSON: /app-bin/rotas.json
+      CONTAS_ENV: /run-pub/contas.env
+      PRONTO: /run-pub/pronto
+      PW_CLI: /opt/t/atual/wat-pw/node_modules/@playwright/test/cli.js
+      OPT: /opt/t/atual
+      LOAD_MAX: "12"
+      REPLAY_WORKERS: "1"
     entrypoint: ["/bin/bash", "-c", "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; mkdir -p /tmp/home; rm -f /testers/sonda.txt; while :; do if [ -f /app-bin/testers.sh ]; then bash /app-bin/testers.sh; fi; sleep 15; done"]
 
 networks:

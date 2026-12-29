@@ -1,0 +1,8 @@
+{
+  "name": "@playwright/test",
+  "version": "0.0.0-replay-shim",
+  "private": true,
+  "description": "Calço do replay dos testadores do clube: reexporta o @playwright/test real (REPLAY_PW_REAL) com page que anota a URL na falha.",
+  "main": "index.js",
+  "exports": { ".": { "import": "./index.mjs", "require": "./index.js" } }
+}

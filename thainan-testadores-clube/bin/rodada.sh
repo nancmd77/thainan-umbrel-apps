@@ -2,7 +2,8 @@
 # Uma rodada de testadores (Explore-Compile-Replay) contra o clube local. Chamado pelo testers.sh com o JSON do job.
 # Explore: um Pi por persona (pi_agent.py) usando só o wat. Compile: o wat grava trace + teste Playwright por caminho.
 # Replay: os testes compilados rodam de novo SEM modelo. Um Pi coordenador junta os relatórios no REPORT.md.
-# Job em /testers/jobs/<id>.json: pr (número opcional), alvo (base ou pr-<N>; padrão: pr-<pr> se houver, senão base),
+# Job em /testers/jobs/<id>.json: sha completo (40 hex), pr (número opcional),
+# alvo (base ou pr-<N>; padrão: pr-<pr> se houver, senão base),
 # diff (opcional): caminhos do git diff --name-only, como lista JSON, texto com um por linha ou arquivo em /testers.
 set -u
 JOB=$(realpath -- "$1") || exit 2
@@ -52,6 +53,7 @@ print(msg, file=sys.stderr)
 PY
   exit 3
 fi
+[[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "o job precisa do SHA completo (40 hex)" >&2; exit 2; }
 DIFF=$(mktemp "$R/.diff.XXXXXX") || exit 2
 python3 - "$JOB" "$T" > "$DIFF" <<'PY' || exit 2
 import json, os, stat, sys
@@ -169,16 +171,10 @@ cp -f web-agent-testers/junta/REPORT.md web-agent-testers/REPORT.md 2>/dev/null
 $WAT report > report.txt 2>&1; echo "wat report rc=$?"
 T2=$(date +%s)
 
-# Replay sem modelo dos testes compilados
-ln -sfn "$O/wat-pw/node_modules" node_modules
-cat > replay.config.mjs <<'CFG'
-export default { testDir: "web-agent-testers/tests", workers: 1, retries: 0, timeout: 120000,
-  reporter: [["list"], ["json", { outputFile: "replay.json" }]], use: { trace: "off", baseURL: "http://localhost:8080" } };
-CFG
-if ls web-agent-testers/tests/*.ts >/dev/null 2>&1; then
-  BASE_URL=http://localhost:8080 timeout 1500 node "$O/wat-pw/node_modules/@playwright/test/cli.js" test -c replay.config.mjs > replay.txt 2>&1
-  echo "replay rc=$?"
-else echo "replay: nenhum teste compilado"; fi
+# Replay sem modelo dos testes compilados. Regressão candidata e ausência de testes não abortam o resumo.
+python3 "$B/compilados.py" guardar --rodada "$R" --alvo "$ALVO" --sha "$SHA" --rodada-id "$ID" || echo "guardar compilados rc=$?"
+RESULTADOS="$T/out" PRONTO="$PUB/pronto" bash "$B/replay.sh" --sha-novo "$SHA" --alvo "$ALVO" --de "$ALVO/$SHA" --estabilidade 5 --id "$ID-estab" || echo "estabilidade rc=$?"
+RESULTADOS="$T/out" PRONTO="$PUB/pronto" bash "$B/replay.sh" --sha-novo "$SHA" --alvo "$ALVO" ${DIFF:+--diff "$DIFF"} --id "$ID" || echo "replay rc=$?"
 T3=$(date +%s)
 python3 "$B/resumo.py" "$R" "$ID" "$SHA" "$T0" "$T1" "$T2" "$T3" || exit 1
 echo "rodada $ID terminou em $(( $(date +%s) - T0 )) s"

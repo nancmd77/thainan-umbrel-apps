@@ -32,9 +32,9 @@ JOB=$(ls $T/jobs/*.json 2>/dev/null | sort | head -1)
 LOAD=$(cut -d' ' -f1 /proc/loadavg)
 if awk "BEGIN{exit !($LOAD > 12)}"; then st "esperando: load do Nonve $LOAD acima de 12"; exit 0; fi
 SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha"])' "$JOB") || { mv "$JOB" "$JOB.invalido"; exit 0; }
-PRONTO=$(cut -d' ' -f1 "$PUB/pronto" 2>/dev/null)
-HEAD_ATUAL=$(cat "$PUB/head" 2>/dev/null || printf '%s' "$PRONTO")
-if [ "$PRONTO" != "$SHA" ] || [ "$HEAD_ATUAL" != "$SHA" ]; then
+SHA_PRONTO=$(cut -d' ' -f1 "$PUB/pronto" 2>/dev/null)
+HEAD_ATUAL=$(cat "$PUB/head" 2>/dev/null || printf '%s' "$SHA_PRONTO")
+if [ "$SHA_PRONTO" != "$SHA" ] || [ "$HEAD_ATUAL" != "$SHA" ]; then
   st "esperando o clube local em $SHA (está em ${HEAD_ATUAL:-nada})"
   exit 0
 fi
