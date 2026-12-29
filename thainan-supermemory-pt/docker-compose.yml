@@ -31,6 +31,14 @@ services:
       - ${APP_DATA_DIR}/../tailscale/data:/ts
     environment:
       REF: thainan-supermemory-pt-v1.0.13
+      # sha256 de cada arquivo de app/ que o bootstrap aceita (1.0.13). Mudou um arquivo de app/, muda aqui:
+      # python3 app/test_bootstrap.py --manifesto imprime a linha nova; o CI falha se divergir.
+      APP_SHA256: >-
+        llmproxy.py=84fcc63172bf6b508301a5ecce12f4e86827a27c2498bd918e55e091319ffabe
+        filter_stream.py=b9171068307f767a02759758ec36721f1c6b6e4e0ee4e8fbe6b007fc39f364c0
+        download_supermemory.py=9f30c6fe0ae4753fd3faaf64982d4810d7a65f1065940c6a5d258e89c5f5e700
+        read_key.sh=f4d786d05968b4516eb2bb5ae36dd4158f239366fec05b219ccf16a61c5ccf2a
+        entrypoint.sh=b816e47b9196b11f255386d5ef02636700d84e3e7bfefcb790df9c4c0a3b96bb
       DATA_DIR: /data
       APP_DIR: /data/app
       SUPERMEMORY_DATA_DIR: /data
@@ -71,47 +79,79 @@ services:
         set -e
         D=/data/app
         mkdir -p "$$D"
+        # Bootstrap (1.0.13): cada arquivo de app/ so roda se bater com o sha256 de APP_SHA256.
+        # Ordem: cache em /data/app conferido -> download do REF conferido -> /app conferido.
+        # Nada conferido = sai com erro (o Docker tenta de novo); nunca sobe com script antigo.
         python -c "
-        import os, urllib.request, shutil
+        import hashlib, os, shutil, sys, time, urllib.request
 
         ref = os.environ.get('REF', 'main')
-        base_url = f'https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/{ref}/thainan-supermemory-pt/app/'
+        base_url = os.environ.get('APP_RAW_BASE') or f'https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/{ref}/thainan-supermemory-pt/app/'
+        app_dir = os.environ.get('APP_BOOT_DIR', '/data/app')
+        fb_dir = os.environ.get('APP_FALLBACK_DIR', '/app')
+        tries = int(os.environ.get('APP_BOOT_TRIES', '5'))
+        want = {}
+        for item in os.environ.get('APP_SHA256', '').split():
+            name, _, digest = item.partition('=')
+            if name and len(digest) == 64:
+                want[name] = digest.lower()
         files = ['llmproxy.py', 'filter_stream.py', 'download_supermemory.py', 'read_key.sh', 'entrypoint.sh']
+        missing = [f for f in files if f not in want]
+        if missing:
+            print(f'[boot] ERRO: APP_SHA256 sem sha256 de {missing}.', file=sys.stderr, flush=True)
+            sys.exit(1)
+
+        def sha(path):
+            h = hashlib.sha256()
+            with open(path, 'rb') as fh:
+                for chunk in iter(lambda: fh.read(65536), b''):
+                    h.update(chunk)
+            return h.hexdigest()
+
+        def ok(path, f):
+            return os.path.isfile(path) and sha(path) == want[f]
+
+        os.makedirs(app_dir, exist_ok=True)
+        bad = []
         for f in files:
-            dst = os.path.join('/data/app', f)
-            url = base_url + f
-            downloaded = False
-            for attempt in range(5):
+            dst = os.path.join(app_dir, f)
+            if ok(dst, f):
+                os.chmod(dst, 0o755)
+                print(f'[boot] {f}: cache conferido.', flush=True)
+                continue
+            got = False
+            for attempt in range(tries):
                 try:
-                    data = urllib.request.urlopen(url, timeout=30).read()
+                    data = urllib.request.urlopen(base_url + f, timeout=30).read()
+                    if hashlib.sha256(data).hexdigest() != want[f]:
+                        print(f'[boot] AVISO: {f} do REF {ref} com sha256 diferente do esperado; descartado.', file=sys.stderr, flush=True)
+                        break
                     with open(dst + '.tmp', 'wb') as out:
                         out.write(data)
                     os.replace(dst + '.tmp', dst)
                     os.chmod(dst, 0o755)
-                    downloaded = True
+                    got = True
+                    print(f'[boot] {f}: baixado do REF {ref} e conferido.', flush=True)
                     break
-                except Exception:
-                    pass
-            if not downloaded:
-                src_fb = os.path.join('/app', f)
-                if os.path.exists(src_fb) and not os.path.exists(dst):
-                    shutil.copy2(src_fb, dst)
-                    os.chmod(dst, 0o755)
-                    print(f'[boot] Usando versao local de /app para {f}.')
-                elif not os.path.exists(dst):
-                    print(f'[boot] Aviso: nao foi possivel baixar {f} e nao ha versao em cache.')
-        " || true
+                except Exception as e:
+                    print(f'[boot] AVISO: download de {f} falhou ({type(e).__name__}).', file=sys.stderr, flush=True)
+                    if attempt + 1 < tries:
+                        time.sleep(2)
+            if got:
+                continue
+            src_fb = os.path.join(fb_dir, f)
+            if ok(src_fb, f):
+                shutil.copyfile(src_fb, dst + '.tmp')
+                os.replace(dst + '.tmp', dst)
+                os.chmod(dst, 0o755)
+                print(f'[boot] {f}: copia de {fb_dir} conferida.', flush=True)
+                continue
+            bad.append(f)
+        if bad:
+            print(f'[boot] ERRO: sem versao conferida de {bad} (cache, REF {ref} e {fb_dir}). Nao vou subir com script antigo.', file=sys.stderr, flush=True)
+            sys.exit(1)
+        "
 
         ( for i in $$(seq 1 900); do if [ -s /data/local_key ]; then cp /data/local_key /ts/smpt_local_key.tmp && chmod 600 /ts/smpt_local_key.tmp && mv /ts/smpt_local_key.tmp /ts/smpt_local_key; break; fi; sleep 2; done ) &
 
-        if [ -x "$$D/entrypoint.sh" ]; then
-            exec bash "$$D/entrypoint.sh"
-        elif [ -f "$$D/entrypoint.sh" ]; then
-            chmod +x "$$D/entrypoint.sh"
-            exec bash "$$D/entrypoint.sh"
-        elif [ -f "/app/entrypoint.sh" ]; then
-            exec bash "/app/entrypoint.sh"
-        else
-            echo "[boot] ERRO: entrypoint.sh nao encontrado em $$D nem em /app." >&2
-            exit 1
-        fi
+        exec bash "$$D/entrypoint.sh"

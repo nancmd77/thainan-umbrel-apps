@@ -10,6 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+# Servidores de teste em 127.0.0.1 não podem passar por proxy do ambiente.
+for _k in ("NO_PROXY", "no_proxy"):
+    os.environ[_k] = ",".join(x for x in (os.environ.get(_k, ""), "127.0.0.1", "localhost") if x)
+
 from download_supermemory import (
     DUMP_ORIGINAL_TARGET,
     DUMP_PATCHED_TARGET,
@@ -251,6 +255,151 @@ class TestRealBinary(unittest.TestCase):
             self.assertEqual(data.count(DUMP_SEQ_ORIGINAL), 0)
             self.assertEqual(hashlib.sha256(data).hexdigest(), PATCHED_SHA256)
             verify_final(dst)
+
+
+
+class _Srv:
+    """Serve uma pasta por HTTP numa thread (download falso do binário)."""
+
+    def __init__(self, pasta):
+        import functools, http.server, threading
+        h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=pasta)
+        h.log_message = lambda *a, **k: None
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
+        self.t = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _url_morta():
+    import socket
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+    return f"http://127.0.0.1:{p}/bin"
+
+
+class TestMainFake(unittest.TestCase):
+    """main() de ponta a ponta com binários falsos e os sha256 trocados pelos dos falsos."""
+
+    def setUp(self):
+        import hashlib
+        import download_supermemory as d
+        self.d = d
+        self.td = tempfile.TemporaryDirectory()
+        self.bin = os.path.join(self.td.name, "bin", "supermemory-server")
+        self.oficial = b"OFICIAL_" + ORIGINAL_TARGET + b"_" + ORIGINAL_CALLER_TARGET + b"_" + DUMP_ORIGINAL_TARGET + b"_FIM"
+        legado = self.oficial.replace(ORIGINAL_TARGET, PATCHED_TARGET).replace(ORIGINAL_CALLER_TARGET, PATCHED_CALLER_TARGET)
+        self.final = legado.replace(DUMP_ORIGINAL_TARGET, DUMP_PATCHED_TARGET)
+        self.legado = legado
+        h = lambda b: hashlib.sha256(b).hexdigest()
+        self.patches = [
+            patch.object(d, "EXPECTED_SHA256", h(self.oficial)),
+            patch.object(d, "LEGACY_PATCHED_SHA256", h(legado)),
+            patch.object(d, "PATCHED_SHA256", h(self.final)),
+        ]
+        for p in self.patches:
+            p.start()
+        self.srv_dir = os.path.join(self.td.name, "srv")
+        os.makedirs(self.srv_dir)
+        with open(os.path.join(self.srv_dir, "bin"), "wb") as f:
+            f.write(self.oficial)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.td.cleanup()
+
+    def _cache(self, data):
+        os.makedirs(os.path.dirname(self.bin), exist_ok=True)
+        with open(self.bin, "wb") as f:
+            f.write(data)
+
+    def _main(self, url):
+        with patch.object(self.d, "DOWNLOAD_URL", url), patch.dict(os.environ, {"SUPERMEMORY_BIN_PATH": self.bin}):
+            self.d.main()
+        with open(self.bin, "rb") as f:
+            return f.read()
+
+    def test_cache_antigo_sem_rede(self):
+        self._cache(self.legado)
+        self.assertEqual(self._main(_url_morta()), self.final)
+
+    def test_cache_final_sem_rede(self):
+        self._cache(self.final)
+        self.assertEqual(self._main(_url_morta()), self.final)
+
+    def test_cache_oficial_sem_rede(self):
+        self._cache(self.oficial)
+        self.assertEqual(self._main(_url_morta()), self.final)
+
+    def test_cache_corrompido_baixa_de_novo(self):
+        self._cache(self.final[:-3] + b"XXX")
+        with _Srv(self.srv_dir) as s:
+            self.assertEqual(self._main(s.url + "bin"), self.final)
+
+    def test_cache_corrompido_sem_rede_falha(self):
+        self._cache(b"lixo")
+        with self.assertRaises(Exception):
+            self._main(_url_morta())
+
+    def test_download_sem_alvo_do_despejo_aborta(self):
+        # Oficial (sha conferido) sem a sequência: verify_final/patch abortam, nunca sobe com 10 s.
+        import hashlib
+        ruim = self.oficial.replace(DUMP_ORIGINAL_TARGET, b"X" * len(DUMP_ORIGINAL_TARGET))
+        with open(os.path.join(self.srv_dir, "bin"), "wb") as f:
+            f.write(ruim)
+        with patch.object(self.d, "EXPECTED_SHA256", hashlib.sha256(ruim).hexdigest()):
+            with _Srv(self.srv_dir) as s, self.assertRaises(DumpPatchError):
+                self._main(s.url + "bin")
+
+
+@unittest.skipUnless(os.environ.get("SM_BIN_REAL"), "defina SM_BIN_REAL=<binário oficial v0.0.9>")
+class TestMainRealBinary(unittest.TestCase):
+    """main() no binário real: cache antigo (1.0.12) e final sem rede; cache corrompido baixa de novo."""
+
+    @classmethod
+    def setUpClass(cls):
+        import hashlib
+        import download_supermemory as d
+        cls.d = d
+        with open(os.environ["SM_BIN_REAL"], "rb") as f:
+            cls.oficial = f.read()
+        assert hashlib.sha256(cls.oficial).hexdigest() == d.EXPECTED_SHA256
+        b = cls.oficial.replace(ORIGINAL_TARGET, PATCHED_TARGET, 1).replace(ORIGINAL_CALLER_TARGET, PATCHED_CALLER_TARGET, 1)
+        assert hashlib.sha256(b).hexdigest() == d.LEGACY_PATCHED_SHA256
+        cls.legado = b
+
+    def _rodar(self, cache, url):
+        import hashlib
+        with tempfile.TemporaryDirectory() as td:
+            binp = os.path.join(td, "bin", "supermemory-server")
+            os.makedirs(os.path.dirname(binp))
+            with open(binp, "wb") as f:
+                f.write(cache)
+            with patch.object(self.d, "DOWNLOAD_URL", url), patch.dict(os.environ, {"SUPERMEMORY_BIN_PATH": binp}):
+                self.d.main()
+            with open(binp, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+
+    def test_antigo_sem_rede(self):
+        self.assertEqual(self._rodar(self.legado, _url_morta()), self.d.PATCHED_SHA256)
+
+    def test_final_sem_rede(self):
+        final = self.legado.replace(DUMP_ORIGINAL_TARGET, DUMP_PATCHED_TARGET, 1)
+        self.assertEqual(self._rodar(final, _url_morta()), self.d.PATCHED_SHA256)
+
+    def test_corrompido_baixa_de_novo(self):
+        with tempfile.TemporaryDirectory() as srv:
+            with open(os.path.join(srv, "bin"), "wb") as f:
+                f.write(self.oficial)
+            with _Srv(srv) as s:
+                self.assertEqual(self._rodar(self.legado[:-4] + b"ZZZZ", s.url + "bin"), self.d.PATCHED_SHA256)
 
 
 if __name__ == "__main__":

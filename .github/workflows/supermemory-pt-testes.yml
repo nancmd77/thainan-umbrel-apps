@@ -1,6 +1,7 @@
 name: Testes thainan-supermemory-pt
 
-# Roda os testes do download_supermemory.py (patches do binário) em toda PR que mexe no app.
+# Roda os testes do download_supermemory.py (patches do binário) e do bootstrap do compose
+# (APP_SHA256) em toda PR que mexe no app.
 # O job "binário real" baixa o supermemory-server oficial v0.0.9 (311 MB, sha256 conferido)
 # e falha se o patch do despejo (oq5=1e4 -> oq5=6e5) ou os noSleep não aplicarem.
 # Só lê o repo; não usa segredo.
@@ -9,6 +10,7 @@ on:
   pull_request:
     paths:
       - "thainan-supermemory-pt/app/**"
+      - "thainan-supermemory-pt/docker-compose.yml"
       - ".github/workflows/supermemory-pt-testes.yml"
   workflow_dispatch:
 
@@ -18,7 +20,7 @@ permissions:
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,7 +28,7 @@ jobs:
           python-version: "3.12"
       - name: Testes de unidade (binário falso)
         working-directory: thainan-supermemory-pt/app
-        run: python3 -m unittest -v test_download_supermemory
+        run: python3 -m unittest -v test_download_supermemory test_bootstrap
       - name: Binário real (server-v0.0.9)
         working-directory: thainan-supermemory-pt/app
         env:
@@ -36,5 +38,7 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/sm-bin" "$URL"
           echo "$SHA  $RUNNER_TEMP/sm-bin" | sha256sum -c -
-          SM_BIN_REAL="$RUNNER_TEMP/sm-bin" python3 -m unittest -v test_download_supermemory.TestRealBinary
+          SM_BIN_REAL="$RUNNER_TEMP/sm-bin" SM_E2E_REDE=1 python3 -m unittest -v \
+            test_download_supermemory.TestRealBinary test_download_supermemory.TestMainRealBinary \
+            test_bootstrap.TestBootstrapMaisBinarioReal
           rm -f "$RUNNER_TEMP/sm-bin"

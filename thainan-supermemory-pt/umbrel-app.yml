@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  O banco passa a ser gravado no disco a cada 10 minutos (antes a cada 10 segundos enquanto havia escrita, e 1 vez por minuto parado), com patch de mesmo tamanho no binario (oq5=1e4 -> oq5=6e5). Corta a maior escrita do SSD do Nonve. Risco: uma queda brusca (falta de luz, OOM, segfault) perde ate 10 minutos de mudancas; parada normal (restart, update) grava antes de sair, com 2 minutos de prazo. Teto de memoria volta a 4 GB.
+  O banco passa a ser gravado no disco a cada 10 minutos (antes a cada 10 segundos enquanto havia escrita, e 1 vez por minuto parado), com patch de mesmo tamanho no binario (oq5=1e4 -> oq5=6e5). Corta a maior escrita do SSD do Nonve. Risco: numa queda brusca (falta de luz, OOM, segfault) perde-se o que mudou desde o ultimo despejo gravado, normalmente ate ~10 minutos, mais se um despejo falhar (o proximo so vem no ciclo seguinte); parada normal (restart, update) grava antes de sair, com 2 minutos de prazo. O bootstrap so roda scripts com o sha256 do manifesto APP_SHA256. Teto de memoria volta a 4 GB.
 dependencies: []
 path: ""
 defaultUsername: ""
