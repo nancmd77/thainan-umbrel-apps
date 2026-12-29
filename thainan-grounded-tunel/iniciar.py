@@ -149,7 +149,11 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             partes, total = [], 0
             while True:
-                tam = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                try:
+                    tam = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                except ValueError:
+                    self.close_connection = True
+                    return self._resp(400)
                 if tam == 0:
                     while self.rfile.readline() not in (b"\r\n", b"\n", b""):
                         pass
@@ -161,7 +165,10 @@ class Filtro(http.server.BaseHTTPRequestHandler):
                 partes.append(self.rfile.read(tam)); self.rfile.readline()
             bruto = b"".join(partes)
         else:
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
             if n <= 0 or n > MAX_CORPO:
                 self.close_connection = True
                 return self._resp(413 if n > MAX_CORPO else 400)
