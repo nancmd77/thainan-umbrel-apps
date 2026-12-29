@@ -58,9 +58,10 @@ out["recursos"] = {
     "load_nonve_max": max(load) if len(load) >= 2 else sem_amostra,
 }
 try:
-    rep = json.load(open(f"{r}/replay.json")); st = rep.get("stats", {})
-    out["replay"] = {"ok": st.get("expected"), "falhou": st.get("unexpected"), "instavel": st.get("flaky"), "pulado": st.get("skipped")}
-except Exception: out["replay"] = None
+    with open(f"{r}/replay/classificacao.json") as f:
+        out["replay"] = json.load(f)["resumo"]
+except (OSError, ValueError, KeyError):
+    out["replay"] = None
 out["testes"] = sorted(os.path.basename(x) for x in glob.glob(f"{r}/web-agent-testers/tests/*"))
 json.dump(out, open(f"{r}/rodada.json", "w"), indent=1, ensure_ascii=False)
 print(json.dumps(out, ensure_ascii=False)[:1500])

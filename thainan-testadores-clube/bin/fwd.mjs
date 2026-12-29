@@ -6,5 +6,5 @@ net.createServer((c) => {
   const s = net.connect(Number(destino), host);
   c.pipe(s); s.pipe(c);
   const fim = () => { c.destroy(); s.destroy(); };
-  c.on("error", fim); s.on("error", fim); c.on("close", fim); s.on("close", fim);
+  c.once("error", fim); s.once("error", fim); c.once("close", fim); s.once("close", fim);
 }).listen(Number(porta), "127.0.0.1", () => console.log(`fwd: 127.0.0.1:${porta} -> ${host}:${destino}`));

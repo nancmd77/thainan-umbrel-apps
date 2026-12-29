@@ -105,36 +105,25 @@ fi
 export PATH="$T/node/bin:$PATH"
 
 # 2) segredos do clube LOCAL (uma vez; senhas e JWT só deste banco descartável)
-if [ ! -s "$D/run/env/clube.env" ]; then
+if [ ! -s "$D/run/env/senhas.env" ]; then
   node "$B/segredos.mjs" "$D/run/env" "$D/run/pub" || fail "segredos"
   st "segredos locais gerados"
 fi
 
+reset_pedido() {
+  local rc=0
+  [ -s "$D/run/atual" ] || return 0
+  RUN="$D/run" TESTERS="$TESTERS_RO" bash "$B/reset.sh" --pedido || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ] || fail "reset pedido (rc=$rc)"
+}
+
 # 3) build do head pedido: o src-<sha>.tgz mais novo em incoming (git archive de clube-app/)
 SRC=$(ls -t "$D"/incoming/src-*.tgz 2>/dev/null | head -1)
-[ -n "$SRC" ] || { [ -f "$D/run/atual" ] || st "esperando data/incoming/src-<sha>.tgz"; exit 0; }
+[ -n "$SRC" ] || { [ -f "$D/run/atual" ] || st "esperando data/incoming/src-<sha>.tgz"; reset_pedido; exit 0; }
 SHA=$(basename "$SRC" .tgz); SHA=${SHA#src-}
 echo "$SHA" | grep -Eq '^[0-9a-f]{7,40}$' || { mv "$SRC" "$SRC.invalido"; fail "nome inválido: $SRC"; }
-OUT=$D/run/build/$SHA
-if [ ! -f "$OUT/ok" ]; then
-  st "build $SHA"; T0=$(date +%s)
-  W=$D/cache/src/$SHA; rm -rf "$W" "$OUT"; mkdir -p "$W" "$OUT" || fail "mkdir"
-  tar xzf "$SRC" -C "$W" || fail "tar"
-  A=$W/clube-app; [ -f "$A/package.json" ] || fail "sem clube-app/package.json no tgz"
-  set -a; . "$D/run/env/clube.env"; set +a
-  cd "$A" && npm ci --no-audit --no-fund >"$D/www/build-front.log" 2>&1 || fail "npm ci front (www/build-front.log)"
-  VITE_DB_PROVIDER=supabase-selfhosted VITE_SUPABASE_URL=$ORIGEM VITE_SUPABASE_PUBLISHABLE_KEY=$ANON_KEY \
-  VITE_APP_URL=$ORIGEM VITE_API_URL=$ORIGEM VITE_STRIPE_ENABLED=true VITE_STRIPE_PUBLISHABLE_KEY=pk_test_testadores_ficticio \
-  VITE_ENABLE_SIGNUP=true VITE_ENABLE_LEADERBOARD=false VITE_DEMO_MODE=false VITE_LOGIN_GOOGLE= VITE_LOGIN_TIKTOK= \
-    npx vite build --outDir "$OUT/front" >>"$D/www/build-front.log" 2>&1 || fail "vite build (www/build-front.log)"
-  cd "$A/server" && npm ci --no-audit --no-fund >"$D/www/build-back.log" 2>&1 && npm run build >>"$D/www/build-back.log" 2>&1 || fail "build do servidor (www/build-back.log)"
-  mkdir -p "$OUT/backend" && cp -a dist node_modules package.json "$OUT/backend/" && [ -d scripts ] && cp -a scripts "$OUT/backend/"
-  mkdir -p "$OUT/sql" && cp "$A/schema.sql" "$OUT/sql/" && cp -a "$A/supabase/migrations" "$OUT/sql/" \
-    && cp "$A/dokploy-template/volumes/db/00-supabase-roles.sql" "$OUT/sql/" || fail "copiar sql"
-  rm -rf "$W"; chmod -R a+rX "$OUT" || fail "permissões do build"
-  echo "$(date '+%F %T') $(( $(date +%s) - T0 )) s" > "$OUT/ok"
-  st "build $SHA ok em $(( $(date +%s) - T0 )) s"
-fi
+if [ ! -f "$D/run/build/$SHA/ok" ]; then st "build $SHA"; fi
+D="$D" bash "$B/build-head.sh" "$SHA" "$SRC" || fail "build $SHA (www/build-*-${SHA:0:7}.log)"
 if [ "$(cat "$D/run/atual" 2>/dev/null)" != "$SHA" ]; then
   abre_publicacao || exit 0
   geracao=$(( $(cat "$D/run/geracao" 2>/dev/null || echo 0) + 1 ))
@@ -145,3 +134,4 @@ if [ "$(cat "$D/run/atual" 2>/dev/null)" != "$SHA" ]; then
   st "clube local agora em $SHA (geração $geracao)"
 fi
 mkdir -p "$D/incoming/feitos" && mv -f "$SRC" "$D/incoming/feitos/" || fail "arquivar $SRC"
+reset_pedido
