@@ -196,7 +196,7 @@ class Filtro(http.server.BaseHTTPRequestHandler):
         corpo = bytearray()
         while True:
             linha = self._ler_linha(MAX_LINHA_CHUNK)
-            hex_ = linha[:-2].split(b";", 1)[0].strip(b" \t")
+            hex_ = linha[:-2].split(b";", 1)[0].rstrip(b" \t")
             if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", hex_):
                 raise _ErroFraming()
             tamanho = int(hex_, 16)

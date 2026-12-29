@@ -251,6 +251,13 @@ class TestFramingChunked(BaseFiltro):
     def test_hex_invalido(self):
         self.assertRecusado(b"zz\r\n" + self.chunk + b"0\r\n\r\n")
 
+    def test_tamanho_com_espaco_ou_tab_a_esquerda(self):
+        for formato in (b" %x\r\n", b"\t%x\r\n"):
+            with self.subTest(formato=formato):
+                self.vistos.clear()
+                linha = formato % len(self.corpo)
+                self.assertRecusado(linha + self.corpo + b"\r\n0\r\n\r\n")
+
     def test_linha_de_tamanho_so_com_lf(self):
         self.assertRecusado(b"%x\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo))
 
@@ -347,6 +354,11 @@ class TestFramingChunked(BaseFiltro):
 
     def test_extensao_de_chunk(self):
         dados = b"%x;ext=1\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
+        status, _, _ = self.enviar_chunked(dados)
+        self.assertEqual((status, self.vistos), (200, [self.corpo]))
+
+    def test_espaco_antes_da_extensao_de_chunk(self):
+        dados = b"%x ;ext=1\r\n%s\r\n0\r\n\r\n" % (len(self.corpo), self.corpo)
         status, _, _ = self.enviar_chunked(dados)
         self.assertEqual((status, self.vistos), (200, [self.corpo]))
 
