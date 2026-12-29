@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -35,6 +35,64 @@ class ReceptorTest(unittest.TestCase):
         self.receptor = importlib.util.module_from_spec(spec)
         with patch.dict(os.environ, {'RECEPTOR_SEG': str(self.seg)}):
             spec.loader.exec_module(self.receptor)
+
+    def test_state_de_uso_unico(self):
+        estados = self.receptor.Estados(600)
+        st = estados.novo(0)
+        self.assertFalse(estados.consumir('desconhecido', 1))
+        self.assertTrue(estados.consumir(st, 1))
+        self.assertFalse(estados.consumir(st, 1))
+
+    def test_consumo_remove_vencidos(self):
+        estados = self.receptor.Estados(600)
+        vencido = estados.novo(0)
+        outro = estados.novo(0)
+        valido = estados.novo(2)
+        self.assertFalse(estados.consumir(vencido, 601))
+        self.assertNotIn(vencido, estados.pendentes)
+        self.assertNotIn(outro, estados.pendentes)
+        self.assertTrue(estados.consumir(valido, 601))
+
+    def test_criacao_limpa_vencidos_e_limita_pendencias(self):
+        estados = self.receptor.Estados(600)
+        vencido = estados.novo(0)
+        primeiro = estados.novo(600)
+        self.assertNotIn(vencido, estados.pendentes)
+        outros = [estados.novo(601 + i) for i in range(20)]
+        self.assertEqual(list(estados.pendentes), outros)
+        self.assertFalse(estados.consumir(primeiro, 621))
+
+    def test_ttl_configuravel_e_limitado(self):
+        for valor, esperado in [('inválido', 600), ('7.5', 600), ('-1', 60), ('3601', 3600), ('120', 120)]:
+            with self.subTest(valor=valor), patch.dict(os.environ, {
+                'RECEPTOR_SEG': str(self.seg), 'SETUP_STATE_TTL': valor,
+            }):
+                self.receptor.__spec__.loader.exec_module(self.receptor)
+                self.assertEqual(self.receptor.estados.ttl, esperado)
+        self.assertEqual(self.receptor.ttl_state(None), 600)
+
+    def test_compara_todos_os_states_mesmo_apos_acerto(self):
+        estados = self.receptor.Estados(600)
+        pendentes = [estados.novo(i) for i in range(3)]
+        hmac = self.receptor.hmac
+        with patch.object(hmac, 'compare_digest', wraps=hmac.compare_digest) as comparar:
+            self.assertTrue(estados.consumir(pendentes[0], 3))
+        self.assertEqual([chamada.args for chamada in comparar.call_args_list],
+                         [(pendentes[0].encode(), st.encode()) for st in pendentes])
+
+    def test_callback_reutilizado_retorna_400_sem_eco(self):
+        receptor = self.receptor
+        st = receptor.estados.novo(0)
+        self.assertTrue(receptor.estados.consumir(st, 1))
+        handler = receptor.H.__new__(receptor.H)
+        handler.path = f'/setup/callback?state={st}&code=codigo-ficticio'
+        handler.manda = Mock()
+        with patch.object(receptor, 'app_publico', return_value={'id': 1}):
+            handler.do_GET()
+        codigo, corpo = handler.manda.call_args.args
+        self.assertEqual(codigo, 400)
+        self.assertTrue(st.encode() not in corpo and b'codigo-ficticio' not in corpo,
+                        'resposta ecoa parâmetros do callback')
 
     def test_log_partida_nao_expoe_token(self):
         arquivo = self.seg / 'setup-token'

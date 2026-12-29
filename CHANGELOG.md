@@ -2,6 +2,14 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-pr-agent
+
+### 0.51.0-r1 - 2026-12-29
+
+- Tag: `thainan-pr-agent-v0.51.0-r1` (será criada no merge).
+- O que mudou: token de setup só em `data/segredos/setup-token` (0600), sem exposição no log. O `state` do callback é de uso único, tem validade padrão de 600 s (ajustável de 60 a 3600 s via `SETUP_STATE_TTL`) e fica limitado a 20 pendências.
+- Como desfazer: voltar à versão `0.51.0` (update_app) volta a expor o token de setup no log.
+
 ## thainan-precos-setup
 
 ### 0.1.1 - 2026-12-28

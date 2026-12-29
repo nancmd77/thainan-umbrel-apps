@@ -368,7 +368,7 @@ services:
         # Leia o token diretamente em data/segredos/setup-token (0600, acesso autorizado ao disco) para abrir /setup.
         # Para rotacionar, apague data/segredos/setup-token e reinicie o app: o receptor gera outro.
         # Uma vez só: com github-app.json gravado, /setup só mostra o App já criado. Nenhum segredo sai no log.
-        import hmac, html, json, os, secrets, threading
+        import hmac, html, json, os, secrets, threading, time
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.parse import parse_qs, urlparse
         from urllib.request import Request, urlopen
@@ -386,7 +386,46 @@ services:
                 f.write(secrets.token_urlsafe(24))
         with open(TOKF, encoding="utf-8") as f:
             TOKEN = f.read().strip()
-        estados = set()
+
+
+        def ttl_state(valor):
+            try:
+                return max(60, min(3600, int(valor)))
+            except (ValueError, TypeError):
+                return 600
+
+
+        class Estados:
+            # Chamadas sob a trava do receptor; o relógio é passado pelo chamador.
+            def __init__(self, ttl):
+                self.ttl = ttl
+                self.pendentes = {}
+
+            def limpar(self, agora):
+                for st, criado in list(self.pendentes.items()):
+                    if agora - criado >= self.ttl:
+                        del self.pendentes[st]
+
+            def novo(self, agora):
+                self.limpar(agora)
+                st = secrets.token_urlsafe(16)
+                self.pendentes[st] = agora
+                if len(self.pendentes) > 20:
+                    del self.pendentes[next(iter(self.pendentes))]
+                return st
+
+            def consumir(self, st, agora):
+                recebido = st.encode()
+                acerto = None
+                for pendente in self.pendentes:
+                    if hmac.compare_digest(recebido, pendente.encode()):
+                        acerto = pendente
+                criado = self.pendentes.pop(acerto, None)
+                self.limpar(agora)
+                return criado is not None and agora - criado < self.ttl
+
+
+        estados = Estados(ttl_state(os.environ.get("SETUP_STATE_TTL")))
         trava = threading.Lock()
 
         MANIFESTO = {
@@ -444,9 +483,8 @@ services:
                                                       '">' + html.escape(ja.get("name") or "") + '</a></p>'))
                     if not hmac.compare_digest(q.get("t", "").encode(), TOKEN.encode()):
                         return self.manda(403, pagina("Proibido", "<p>Token de setup ausente ou errado. Leia data/segredos/setup-token (0600).</p>"))
-                    st = secrets.token_urlsafe(16)
                     with trava:
-                        estados.add(st)
+                        st = estados.novo(time.monotonic())
                     m = html.escape(json.dumps(MANIFESTO), quote=True)
                     corpo = ('<p>Criando o GitHub App <b>' + html.escape(NOME) + '</b> na sua conta...</p>'
                              '<form id="f" method="post" action="https://github.com/settings/apps/new?state=' + st + '">'
@@ -455,14 +493,13 @@ services:
                              '<script>document.getElementById("f").submit()</script>')
                     return self.manda(200, pagina("Criar GitHub App do PR-Agent", corpo))
                 if u.path.rstrip("/") == "/setup/callback":
-                    if ja:
-                        return self.manda(200, pagina("GitHub App já criado", "<p>Nada a fazer.</p>"))
                     st, code = q.get("state", ""), q.get("code", "")
                     with trava:
-                        valido = st in estados
-                        estados.discard(st)
+                        valido = estados.consumir(st, time.monotonic())
                     if not valido or not code or not code.replace("-", "").replace("_", "").isalnum():
-                        return self.manda(400, pagina("Pedido inválido", "<p>state ou code inválido. Abra o /setup de novo.</p>"))
+                        return self.manda(400, pagina("Pedido inválido", "<p>Pedido inválido ou expirado. Abra o /setup de novo.</p>"))
+                    if ja:
+                        return self.manda(200, pagina("GitHub App já criado", "<p>Nada a fazer.</p>"))
                     try:
                         req = Request("https://api.github.com/app-manifests/" + code + "/conversions", method="POST", data=b"",
                                       headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
@@ -551,6 +588,7 @@ services:
       - ${APP_DATA_DIR}/data/app:/data/app:ro
     environment:
       RECEPTOR_PORT: "8080"
+      SETUP_STATE_TTL: "${SETUP_STATE_TTL:-600}"
       PUBLIC_HOST: pr-agent.thainancaldeira.com.br
       GITHUB_APP_NAME: pr-agent-nonve-nancmd77
       TZ: America/Sao_Paulo
