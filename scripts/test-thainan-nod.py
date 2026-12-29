@@ -185,6 +185,39 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.remota('refs/heads/main'), self.store_sha)
         self.assertIsNone(self.remota('refs/tags/thainan-nod-v0.11.5'))
 
+    def hook_update_recusa_tag(self):
+        # hook update roda por ref: recusa só a tag e aceitaria a main sozinha
+        hook = self.remote / 'hooks/update'
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/*) echo "tag recusada" >&2; exit 1;; esac\nexit 0\n')
+        hook.chmod(0o755)
+
+    def test_falha_parcial_hook_update_recusa_so_a_tag_main_nao_muda(self):
+        self.hook_update_recusa_tag()
+        self.assertEqual(self.apply().returncode, 0)
+        r = self.publish()
+        self.assertNotIn(r.returncode, (0, 3, 4), r.stdout + r.stderr)
+        self.assertIn('tag recusada', r.stderr)
+        self.assertEqual(self.remota('refs/heads/main'), self.store_sha)
+        self.assertIsNone(self.remota('refs/tags/thainan-nod-v0.11.5'))
+
+    def test_sem_atomic_o_mesmo_hook_deixaria_a_main_andar(self):
+        # prova de que o teste acima discrimina: sem --atomic, a main entra e só a tag falha
+        self.hook_update_recusa_tag()
+        self.assertEqual(self.apply().returncode, 0)
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-qm', 'robô')
+        git(self.wt, 'tag', '-a', 'thainan-nod-v0.11.5', '-m', 'x')
+        novo = git(self.wt, 'rev-parse', 'HEAD').stdout.strip()
+        r = git(self.wt, 'push', f'--force-with-lease=refs/heads/main:{self.store_sha}', str(self.remote),
+                'HEAD:refs/heads/main', 'refs/tags/thainan-nod-v0.11.5', check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.remota('refs/heads/main'), novo)
+        self.assertIsNone(self.remota('refs/tags/thainan-nod-v0.11.5'))
+
+    def test_script_usa_push_atomico_com_lease(self):
+        txt = PUBLISH.read_text()
+        self.assertRegex(txt, r'git push --atomic --force-with-lease="refs/heads/main:\$STORE_SHA"')
+
     def test_falha_parcial_digest_invalido_nao_muda_arquivos(self):
         r = self.apply(RUNTIME='sha256:xyz')
         self.assertNotEqual(r.returncode, 0)
