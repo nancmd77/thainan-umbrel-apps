@@ -1,0 +1,48 @@
+version: "3.7"
+services:
+  journal:
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+    restart: on-failure
+    privileged: true # nsenter no PID 1 do host para gravar o drop-in e reiniciar o systemd-journald
+    pid: host
+    network_mode: none
+    stop_grace_period: 90s # dá tempo do trap remover o drop-in, reiniciar o journald e rodar o flush
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        D=/etc/systemd/journald.conf.d
+        F=$$D/volatile.conf
+        MARCA="# Gerado pelo app thainan-journal-volatil do Umbrel. Some quando o app para ou é desinstalado."
+        CONTEUDO="$$MARCA
+        [Journal]
+        Storage=volatile
+        RuntimeMaxUse=64M"
+        H() { timeout 60 nsenter -t 1 -m -u -i -n -p -- "$$@"; }
+        log() { echo "$$(date -u '+%F %T UTC') $$*"; }
+        volatil_ativo() { H sh -c 'ls /run/log/journal/*/system.journal' >/dev/null 2>&1; }
+        parar() {
+          trap - TERM INT
+          log "parando: removendo $$F"
+          if [ "$$(H cat "$$F" 2>/dev/null | head -n 1)" = "$$MARCA" ]; then H rm -f "$$F"; fi
+          H rmdir "$$D" 2>/dev/null || true
+          if H systemctl restart systemd-journald; then log "journald reiniciado (padrão: persistente em /var/log/journal)"; else log "ERRO: systemctl restart systemd-journald falhou"; fi
+          if H journalctl --flush; then log "journalctl --flush: log da RAM copiado para /var/log/journal"; else log "aviso: journalctl --flush falhou"; fi
+          exit 0
+        }
+        trap parar TERM INT
+        mudou=0
+        if [ "$$(H cat "$$F" 2>/dev/null || true)" != "$$CONTEUDO" ]; then
+          printf '%s\n' "$$CONTEUDO" | H sh -c 'umask 022 && mkdir -p /etc/systemd/journald.conf.d && cat > /etc/systemd/journald.conf.d/.volatile.tmp && mv -f /etc/systemd/journald.conf.d/.volatile.tmp /etc/systemd/journald.conf.d/volatile.conf' \
+            || { log "ERRO: não consegui gravar $$F"; exit 1; }
+          log "drop-in gravado: $$F"
+          mudou=1
+        else
+          log "drop-in já igual: $$F"
+        fi
+        if [ "$$mudou" = 1 ] || ! volatil_ativo; then
+          H systemctl restart systemd-journald || { log "ERRO: systemctl restart systemd-journald falhou"; exit 1; }
+          log "journald reiniciado"
+        fi
+        if volatil_ativo; then log "journal volátil ativo em /run/log/journal (máx. 64M); /var/log/journal não é apagado"; else log "AVISO: /run/log/journal/*/system.journal não apareceu"; fi
+        while :; do sleep 3600 & wait $$!; done

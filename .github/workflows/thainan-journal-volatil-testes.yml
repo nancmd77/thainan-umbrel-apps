@@ -1,0 +1,25 @@
+name: Testes thainan-journal-volatil
+
+# Roda o script do app num mount namespace próprio (tmpfs em /etc/systemd e /run) com systemctl/journalctl falsos.
+on:
+  pull_request:
+    paths:
+      - thainan-journal-volatil/**
+      - scripts/test-journal-volatil.sh
+      - .github/workflows/thainan-journal-volatil-testes.yml
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: shellcheck do hook
+        run: shellcheck thainan-journal-volatil/hooks/post-uninstall scripts/test-journal-volatil.sh
+      - name: Cenários do script (sem host real)
+        run: sudo bash scripts/test-journal-volatil.sh

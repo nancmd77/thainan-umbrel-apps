@@ -2,6 +2,13 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-journal-volatil
+
+### 0.1.0 - (data da tag, no merge)
+
+- O que mudou: app novo. Ao iniciar grava no host `/etc/systemd/journald.conf.d/volatile.conf` (`Storage=volatile`, `RuntimeMaxUse=64M`) só se o conteúdo for diferente e reinicia o `systemd-journald` (nsenter no PID 1; container alpine fixado por digest, privileged + pid: host, `network_mode: none`, sem porta). Ao parar/desinstalar (SIGTERM) remove o drop-in (só se tiver a linha de marca do app), reinicia o journald e roda `journalctl --flush`; `hooks/post-uninstall` faz o mesmo se a parada foi forçada. O journal persistente antigo em `/var/log/journal` não é apagado.
+- Como desfazer: parar ou desinstalar o app (volta ao persistente). Último caso, como root no host: `rm -f /etc/systemd/journald.conf.d/volatile.conf && systemctl restart systemd-journald && journalctl --flush`.
+
 ## thainan-nod
 
 ### Robô do workflow (sem versão nova do app) - correção pós-#97

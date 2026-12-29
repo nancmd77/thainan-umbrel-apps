@@ -1,0 +1,35 @@
+manifestVersion: 1
+id: thainan-journal-volatil
+name: Journal na RAM
+tagline: Deixa o log do sistema (systemd-journald) do Nonve só na memória para poupar o SSD
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-journal-volatil/icon.png
+category: developer
+version: "0.1.0"
+port: 0
+description: >-
+  Ao iniciar, grava no host /etc/systemd/journald.conf.d/volatile.conf com Storage=volatile e
+  RuntimeMaxUse=64M (só se o conteúdo for diferente) e reinicia o systemd-journald: o log do sistema passa
+  a ficar em /run/log/journal (RAM, até 64 MB) e some no reboot. Depois fica parado, sem rede e sem porta.
+
+  Ao parar ou desinstalar, remove o drop-in, reinicia o journald (volta ao padrão, persistente em
+  /var/log/journal) e roda journalctl --flush para copiar o log da RAM para o disco. O journal persistente
+  antigo em /var/log/journal NÃO é apagado: só deixa de receber escrita enquanto o app estiver ligado, e o
+  journalctl continua lendo os dois.
+
+  Precisa de privileged e pid: host (nsenter no PID 1 do host) porque mexe no journald do host. Sem rede
+  (network_mode: none). Se a desinstalação forçar a parada sem o SIGTERM, o hook post-uninstall remove o
+  drop-in; passo manual de último caso, como root no host: rm -f /etc/systemd/journald.conf.d/volatile.conf
+  && systemctl restart systemd-journald && journalctl --flush. Em atualização do umbrelOS o /etc pode voltar
+  ao padrão; o app regrava na próxima partida.
+developer: Thainan Caldeira
+website: https://github.com/nancmd77/thainan-umbrel-apps
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/nancmd77/thainan-umbrel-apps
+support: https://github.com/nancmd77/thainan-umbrel-apps/issues
+gallery: []
+releaseNotes: "0.1.0: primeira versão. journald do host em Storage=volatile (RAM, 64 MB) enquanto o app estiver ligado; ao parar/desinstalar volta ao persistente."
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

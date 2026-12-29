@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Rede de segurança do thainan-journal-volatil: se a desinstalação parou o container sem o SIGTERM (force-stop),
+# o drop-in ficaria no host. Roda no host como o umbreld. Só remove o arquivo se for o nosso (linha de marca).
+F=/etc/systemd/journald.conf.d/volatile.conf
+MARCA="# Gerado pelo app thainan-journal-volatil do Umbrel. Some quando o app para ou é desinstalado."
+[ -f "$F" ] || exit 0
+[ "$(head -n 1 "$F")" = "$MARCA" ] || exit 0
+rm -f "$F"
+rmdir /etc/systemd/journald.conf.d 2>/dev/null || true
+timeout 60 systemctl restart systemd-journald || true
+timeout 60 journalctl --flush || true
+echo "thainan-journal-volatil: drop-in removido no post-uninstall"
