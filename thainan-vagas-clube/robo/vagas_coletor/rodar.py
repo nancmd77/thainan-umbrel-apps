@@ -175,7 +175,7 @@ class Argumentos(argparse.ArgumentParser):
 def main(argv=None):
     parser = Argumentos(description=__doc__)
     parser.add_argument("--agora", action="store_true", help="executa uma rodada")
-    parser.add_argument("--sem-enviar", action="store_true", help="busca e classifica sem enviar, avisar ou gravar estado.json")
+    parser.add_argument("--sem-enviar", action="store_true", help="busca e classifica sem enviar, avisar ou gravar estado.json; as buscas são reais e gastam a cota do dia")
     parser.add_argument("--rodada-id", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not args.agora or (args.rodada_id is not None and not re.fullmatch(r"[a-f0-9]{32}", args.rodada_id)):

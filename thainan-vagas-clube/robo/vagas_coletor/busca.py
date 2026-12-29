@@ -1,6 +1,7 @@
 """FreeLLM: dois motores por consulta quando há saldo, sem baixar resultados."""
 
 import re
+import socket
 import time
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
@@ -76,6 +77,19 @@ class Cotas:
             """, (_dia(instante), motor, limite))
         return cursor.rowcount == 1
 
+    def devolver(self, motor, instante):
+        # Usar o mesmo instante da reserva: perto da meia-noite o dia não muda no meio.
+        with self.banco:
+            self.banco.execute("UPDATE cotas SET usadas = usadas - 1 WHERE dia = ? AND motor = ? AND usadas > 0",
+                               (_dia(instante), motor))
+
+
+def nao_enviada(exc):
+    # Só o que comprovadamente não saiu do Nonve: conexão recusada ou nome não resolvido.
+    # Timeout e erro depois do 200 podem ter sido cobrados no motor e continuam contando.
+    motivo = getattr(exc, "reason", exc)
+    return isinstance(motivo, (ConnectionRefusedError, socket.gaierror))
+
 
 def _dia(instante):
     return instante.astimezone(datas.SAO_PAULO).date().isoformat()
@@ -149,11 +163,20 @@ def coletar(consultas, cotas, base, chave):
                             sucessos += 1
                             break
                         espera = retry_after(resposta.headers.get("Retry-After"), datas.agora()) if codigo == 429 else None
-                except rede.ERROS_HTTP:
+                except rede.ERROS_HTTP as exc:
+                    if nao_enviada(exc):
+                        cotas.devolver(motor, instante)
                     coleta.erros += 1
                     break
                 if espera is not None:
-                    if tentativa == 0 and cotas.saldo(motor, datas.agora()):
+                    # 429: devolve a reserva. Suposição (não confirmada em doc dos motores): pedido recusado por
+                    # limite não é cobrado pelo motor, padrão comum dos provedores. Se um motor cobrar 429,
+                    # o teto local passa a subestimar o uso dele; tirar esta linha resolve.
+                    # Decide a repetição antes de devolver: com a cota esgotada nesta reserva, 429 não espera
+                    # nem repete (mesmo comportamento de antes da devolução).
+                    repete = tentativa == 0 and cotas.saldo(motor, datas.agora())
+                    cotas.devolver(motor, instante)
+                    if repete:
                         time.sleep(espera)
                         continue
                     limitados.add(motor)

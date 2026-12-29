@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from datetime import timedelta
+from io import BytesIO
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,12 +82,12 @@ def preparar(data, pasta, ref):
         arquivos = ler_cache(pacote)
     except (OSError, BadZipFile, EOFError, ValueError, SyntaxError, RuntimeError, ZlibError):
         arquivos = baixar(sha)
-        # Monta o ZIP na pasta privada da rodada e só então troca o arquivo do cache.
-        novo = pasta / ".pacote.zip"
-        with ZipFile(novo, "w", ZIP_DEFLATED) as zipado:
+        # Monta o ZIP em memória e troca o arquivo do cache de forma atômica e durável.
+        buffer = BytesIO()
+        with ZipFile(buffer, "w", ZIP_DEFLATED) as zipado:
             for nome, conteudo in arquivos.items():
                 zipado.writestr(nome, conteudo)
-        novo.replace(pacote)
+        estado.escrever(pacote, buffer.getvalue())  # temporário + fsync + replace
     for nome, conteudo in arquivos.items():
         arquivo = pasta / nome
         arquivo.parent.mkdir(exist_ok=True)
@@ -157,6 +158,7 @@ def _executar(data, simular):
                     LOG.info("%s", linha.strip()[:640])
                     if simular:
                         print(linha.strip()[:640], flush=True)
+                # 0-7 = códigos do rodar.py (7 = LOTE_SEM_INDICE), já gravados por ele em estado.json.
                 if proc.returncode in range(8) and (simular or estado.ler(data).get("rodada") == rid):
                     return proc.returncode
     except subprocess.TimeoutExpired:
