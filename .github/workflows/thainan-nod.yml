@@ -63,7 +63,7 @@ jobs:
         if: steps.detect.outputs.changed == 'true'
         env:
           CURRENT: ${{ steps.detect.outputs.current }}
-          LATEST: ${{ steps.detect.outputs.tag }}
+          LATEST: ${{ steps.detect.outputs.commit }} # mesmo SHA que o build usa (tag pode mudar)
         run: |
           if ! bash .github/scripts/check-upstream-pins.sh n8n-io/nod "$CURRENT" "$LATEST" \
               thainan-nod/image/upstream-pins.sha256 "$RUNNER_TEMP/pins-issue.md"; then
@@ -227,9 +227,12 @@ jobs:
           num=$(gh issue list --state open --label "$LABEL" --limit 100 --json number,title \
             | jq -r --arg t "$titulo" 'map(select(.title == $t)) | .[0].number // empty')
           if [ -n "$num" ]; then gh issue comment "$num" --body-file "$body"; else gh issue create --title "$titulo" --label "$LABEL" --body-file "$body"; fi
-      - name: Fechar issues de falha (run passou)
-        if: "!contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+      - name: Fechar issues da release publicada (só quando publicou)
+        if: needs.publish.result == 'success'
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
         run: |
-          for n in $(gh issue list --state open --label "$LABEL" --limit 100 --json number --jq '.[].number' 2>/dev/null); do
-            gh issue close "$n" --comment "Run seguinte passou: $RUN_URL"
+          for n in $(gh issue list --state open --label "$LABEL" --limit 100 --json number,title \
+              | jq -r --arg p "Nod $TAG:" '.[] | select(.title | startswith($p)) | .number'); do
+            gh issue close "$n" --comment "Publicado por: $RUN_URL"
           done

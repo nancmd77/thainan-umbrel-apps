@@ -24,6 +24,11 @@ def api(path):
         return json.loads(r.read())
 
 
+def api_list(path):
+    r = api(path)
+    return r if isinstance(r, list) else []
+
+
 def ver(tag):
     m = TAG_RE.fullmatch(tag or "")
     return tuple(int(x) for x in m.groups()) if m else None
@@ -84,6 +89,13 @@ def detect():
         version = f"{base}-r{int(m[1] or 0) + 1}" if m else f"{base}-r1"
     else:
         version = base
+    # nunca reaproveita tag git da loja (ex.: depois de reverter um bump): pula para o próximo -rN livre
+    repo = os.environ.get("GITHUB_REPOSITORY", "nancmd77/thainan-umbrel-apps")
+    used = {r["ref"].rsplit("/", 1)[1] for r in api_list(f"/repos/{repo}/git/matching-refs/tags/{APP}-v{base}")}
+    n = int(re.search(r"-r(\d+)$", version)[1]) if re.search(r"-r(\d+)$", version) else 0
+    while f"{APP}-v{version}" in used:
+        n += 1
+        version = f"{base}-r{n}"
     out(changed="true", tag=tag, commit=commit, short=commit[:7], version=version,
         current=cur_tag or cur_commit, release_url=stable[tag]["html_url"])
 
