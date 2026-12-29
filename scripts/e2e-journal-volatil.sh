@@ -13,6 +13,7 @@ ED=/etc/systemd/journald.conf.d
 VJ=/var/log/journal/$(cat /etc/machine-id)
 dc() { docker compose -p hjv -f "$C" "$@"; }
 logs() { dc logs --no-color journal 2>/dev/null; }
+confirmado='limite 64\.0M confirmado pelo journald em execução'
 cid() { dc ps -aq journal; }
 jpid() { systemctl show -p MainPID --value systemd-journald; }
 estado() {
@@ -56,7 +57,7 @@ rm -f "$F"; rmdir "$D"
 respira
 cen="partida: responsabilidade, drop-in em /run, journald volátil, isolamento"
 j0=$(jpid); dc up -d
-espera_desde "volátil ativo" 1 || falha "não ativou"
+espera_desde "$confirmado" 1 || falha "não confirmou o limite"
 [ "$(estado)" = volatil ] && [ "$(jpid)" != "$j0" ] || falha "journald $(estado)"
 [ "$(stat -c '%a %u' "$F")" = "644 0" ] && [ "$(cat "$R")" = "anterior=persistente" ] || falha "drop-in ou responsabilidade"
 grep -q "isolamento: nsenter só enxerga lo" <<<"$(logs)" || falha "isolamento"
@@ -87,12 +88,12 @@ fi
 
 respira
 cen="idempotência: parada forçada e nova partida sem restart"
-n0a=$(conta "volátil ativo"); dc start; espera_desde "volátil ativo" $((n0a + 1)) || falha "não ativou"
+n0a=$(conta "$confirmado"); dc start; espera_desde "$confirmado" $((n0a + 1)) || falha "não confirmou o limite"
 docker kill -s KILL "$(cid)" >/dev/null; sleep 1; j1=$(jpid)
 [ -e "$F" ] && [ "$(estado)" = volatil ] || falha "pré-condição da parada forçada"
-n=$(conta "drop-in já igual"); n2=$(conta "volátil ativo"); dc start
+n=$(conta "drop-in já igual"); n2=$(conta "$confirmado"); dc start
 espera_desde "drop-in já igual" $((n + 1)) || falha "não reconheceu o drop-in"
-espera_desde "volátil ativo" $((n2 + 1)) || falha "não chegou ao fim da partida"
+espera_desde "$confirmado" $((n2 + 1)) || falha "não reconfirmou o limite"
 [ "$(jpid)" = "$j1" ] || falha "reiniciou sem precisar"
 
 respira
@@ -107,7 +108,7 @@ cen="outro drop-in legitimamente volátil continua valendo"
 mkdir -p "$ED"; printf '[Journal]\nStorage=volatile\n' > "$ED/50-hjv-e2e-admin.conf"; systemctl restart systemd-journald
 [ "$(estado)" = volatil ] || falha "pré: admin volátil"
 respira
-dc up -d; espera_desde "volátil ativo" 1 || falha "não ativou"
+dc up -d; espera_desde "$confirmado" 1 || falha "não confirmou o limite"
 [ "$(cat "$R")" = "anterior=volatil" ] || falha "anterior"
 dc stop -t 120
 grep -q "parada ok" <<<"$(logs)" && [ "$(estado)" = volatil ] && [ ! -e "$P" ] || falha "não preservou o volátil do admin"
@@ -129,7 +130,7 @@ mkdir -p "$D"
 printf '%s\n' "# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para." "[Journal]" "Storage=volatile" "RuntimeMaxUse=64M" > "$F"; chmod 644 "$F"
 printf 'anterior=volatil\n' > "$R"; rm -f /run/hark-journal-volatil.aplicado
 j0=$(jpid); a64=$(anuncios 64.0M)
-dc up -d; espera_desde "volátil ativo" 1 || falha "não ativou"
+dc up -d; espera_desde "$confirmado" 1 || falha "não confirmou o limite"
 grep -q "drop-in já igual" <<<"$(logs)" || falha "devia achar o drop-in igual"
 ! grep -q "sem restart" <<<"$(logs)" || falha "pulou o restart sem a geração aplicada"
 [ "$(jpid)" != "$j0" ] && [ "$(anuncios 64.0M)" -gt "$a64" ] || falha "journald não recarregou com max 64.0M"
@@ -143,16 +144,22 @@ respira; rm -f "$ED/50-hjv-e2e-admin1g.conf"; rm -f /run/systemd/journal/flushed
 [ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
 
 respira
-for outra in sem com; do
-  cen="drop-in do admin com RuntimeMaxUse=1G em [Journal], $outra 64M em [Outra]: desiste sem reiniciar"
+for conflito in limite outra-secao marcador; do
+  cen="drop-in do admin com RuntimeMaxUse=1G em [Journal] ($conflito): desiste sem reiniciar"
   admin=$ED/99-hjv-e2e-admin.conf
-  mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$admin"
-  if [ "$outra" = com ]; then printf '[Outra]\nRuntimeMaxUse=64M\n' >> "$admin"; fi
+  mkdir -p "$ED"; printf '[Journal]\n' > "$admin"
+  if [ "$conflito" = marcador ]; then printf '# /etc/systemd/journald.conf\n' >> "$admin"; fi
+  printf 'RuntimeMaxUse=1G\n' >> "$admin"
+  if [ "$conflito" = outra-secao ]; then printf '[Outra]\nRuntimeMaxUse=64M\n' >> "$admin"; fi
   j0=$(jpid)
   dc up -d
   st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
   [ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
-  grep -q "ERRO: configuração efetiva do journald é 'volatile 1G'" <<<"$(logs)" || falha "não detectou o RuntimeMaxUse do admin"
+  if [ "$conflito" = marcador ]; then
+    grep -q 'ERRO: configuração do journald ambígua' <<<"$(logs)" || falha "não detectou o marcador ambíguo"
+  else
+    grep -q "ERRO: configuração efetiva do journald é 'volatile 1G'" <<<"$(logs)" || falha "não detectou o RuntimeMaxUse do admin"
+  fi
   [ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && [ -e "$admin" ] && [ "$(estado)" = persistente ] || falha "mexeu no journald ou sobrou rastro"
   dc down -t 5; rm -f "$admin"
 done

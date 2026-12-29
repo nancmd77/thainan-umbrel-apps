@@ -15,14 +15,24 @@ assert 'nsenter -t 1 -m -- "$@"' in c, 'nsenter deve entrar só no mount namespa
 c = c.replace('timeout "$t" nsenter -t 1 -m -- "$@"', 'timeout "$t" "$@"').replace('sleep 3600', 'sleep 1')
 c = c.replace('TC=3', 'TC=2').replace('TL=20', 'TL=3').replace('sleep 3\n', 'sleep 0.2\n')
 c = c.replace('trap parar TERM INT\n', 'trap parar TERM INT\n[ -n "${PAUSA_INICIO:-}" ] && sleep 1\n', 1)
-assert c.count('g=$(geracao)\nif [ "$mudou" = 1 ]') == 1
-c = c.replace('g=$(geracao)\nif [ "$mudou" = 1 ]', '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\ng=$(geracao)\nif [ "$mudou" = 1 ]', 1)
+alvo = 'g=$(geracao)\nif [ "$mudou" = 0 ]'
+assert c.count(alvo) == 1
+c = c.replace(alvo, '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\n' + alvo)
+alvo = '    rem=0; remover || rem=$?'
+assert c.count(alvo) == 1
+c = c.replace(alvo, '    if [ -n "${TROCAR_NA_RECUSA:-}" ]; then printf "arquivo do admin\\n" > "$F"; fi\n' + alvo)
 open(sys.argv[2], 'w').write(c)
 PY
 # Exercita a função do compose sem nsenter, antes dos cenários que exigem mount namespace.
 awk '/^efetiva\(\) \{/ { copia = 1 } copia { print } copia && /^}/ { exit }' "$T/run.sh" > "$T/efetiva.sh"
 cat >> "$T/efetiva.sh" <<'EOF'
-H() { printf '%s\n' "$entrada"; }
+H() {
+  case "$2" in
+    systemd-analyze) printf '%s\n' "$entrada" ;;
+    sh) while IFS= read -r linha; do case "$linha" in /*) ;; *) printf '%s\n' "$linha" ;; esac; done ;;
+    *) return 1 ;;
+  esac
+}
 caso() {
   entrada=$3
   saida=$(efetiva) || exit 1
@@ -71,6 +81,15 @@ RuntimeMaxUse=64M
 [Journal]
 Storage=
 RuntimeMaxUse=   '
+entrada='# /etc/systemd/journald.conf
+[Journal]
+# /etc/systemd/journald.conf.d/99-admin.conf
+[Journal]
+# /etc/systemd/journald.conf
+RuntimeMaxUse=1G'
+rc=0; efetiva >/dev/null || rc=$?
+[ "$rc" = 2 ] || exit 1
+printf 'parser — marcador repetido dentro de [Journal]: ambígua (status %s)\n' "$rc"
 EOF
 sh "$T/efetiva.sh"
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
@@ -110,6 +129,8 @@ case "$1" in
       for _ in {1..50}; do [ -e "/proc/$p/fd/3" ] && break; sleep 0.02; done
       [ -e "/proc/$p/fd/3" ] || { kill "$p" 2>/dev/null; exit 1; }
     fi
+    [ "$st" != volatile ] || [ ! -e "$T/forca-max" ] || mx=1G
+    echo "$st" > /run/fakej.storage
     echo "$p" > /run/fakej.pid; echo "$mx" > /run/fakej.max; od -An -N8 -tx8 /dev/urandom | tr -d " " > /run/fakej.inv ;;
 esac
 EOF
@@ -132,8 +153,15 @@ EOF
 cat > "$T/bin/journalctl" <<'EOF'
 #!/bin/sh
 echo "journalctl $*" >> "$T/calls"
-[ -e "$T/falha-flush" ] && exit 1
-exit 0
+if [ "$1" = --flush ]; then
+  [ ! -e "$T/falha-flush" ]; exit $?
+fi
+[ "$1" = -b ] && [ "$2" = "_PID=$(cat /run/fakej.pid)" ] && [ "$3 $4" = '-o cat' ] || exit 1
+[ "$(cat /run/fakej.storage)" = volatile ] || exit 0
+[ ! -e "$T/sem-anuncio" ] || { rm -f "$T/sem-anuncio"; exit 0; }
+mx=$(cat /run/fakej.max)
+case "$mx" in *[MG]) mx="${mx%?}.0${mx#${mx%?}}" ;; esac
+printf 'Runtime Journal (/run/log/journal/m) is 1.0M, max %s, 0B free.\n' "$mx"
 EOF
 chmod +x "$T/bin/"*
 cat > "$T/isola.sh" <<'EOF'
@@ -160,6 +188,7 @@ partir() { sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; for _ in $(seq 50); do grep -q
 parar() { kill -TERM "$pid"; wait "$pid"; rc=$?; }
 forcar() { kill -9 "$pid"; wait "$pid" 2>/dev/null; }
 sem_restart() { ! grep -q "systemctl restart" "$T/calls"; }
+sem_rastro() { [ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ]; }
 
 reset "arquivo alheio antes da 1ª partida: erro sem nenhuma alteração"
 mkdir -p "$D"; printf "[Journal]\nStorage=persistent\n" > "$F"; chmod 600 "$F"; h=$(sha256sum "$F"); j0=$(cat /run/fakej.pid)
@@ -237,6 +266,29 @@ mkdir -p "$ED"; printf '[Outra]\nStorage=persistent\n' > "$ED/99-admin.conf"
 partir
 [ "$(estado)" = volatil ] && [ "$(cat /run/fakej.max)" = 64M ] && grep -q "volátil ativo" "$T/o" || falha "não ativou"
 parar; [ "$rc" = 0 ] && [ "$(estado)" = persistente ] && [ -e "$ED/99-admin.conf" ] || falha "parada rc=$rc"
+
+reset "comentário que imita marcador inexistente: recusa sem reiniciar"
+mkdir -p "$ED"; printf '[Journal]\n# /etc/systemd/journald.conf\nRuntimeMaxUse=1G\n' > "$ED/99-admin.conf"
+j0=$(cat /run/fakej.pid)
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && sem_rastro && sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && grep -q 'ERRO: configuração do journald ambígua' "$T/o" || falha "rc=$rc"
+
+reset "limite carregado diverge do arquivo: recusa e restaura o journald"
+touch "$T/forca-max"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+rm -f "$T/forca-max"
+[ "$rc" != 0 ] && sem_rastro && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -q "ERRO: limite carregado pelo journald: '1.0G'" "$T/o" || falha "rc=$rc"
+
+reset "mesma geração sem anúncio: reinicia e confirma o novo processo"
+partir; forcar; j0=$(cat /run/fakej.pid); : > "$T/calls"; touch "$T/sem-anuncio"
+partir
+[ "$(cat /run/fakej.pid)" != "$j0" ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] && grep -q 'limite 64.0M confirmado pelo journald em execução' "$T/o" || falha "não reconfirmou"
+parar; [ "$rc" = 0 ] && sem_rastro || falha "parada rc=$rc"
+
+reset "drop-in trocado por arquivo alheio antes da remoção na recusa"
+mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-admin.conf"
+TROCAR_NA_RECUSA=1 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$F")" = 'arquivo do admin' ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && sem_restart && grep -q 'não é do app; não apago' "$T/o" || falha "rc=$rc"
 
 reset "leitura da configuração efetiva falha: desiste sem reiniciar"
 touch "$T/falha-analyze"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
