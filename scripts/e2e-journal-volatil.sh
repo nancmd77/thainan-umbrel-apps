@@ -26,6 +26,9 @@ falha() { echo "FALHOU ($cen): $*"; logs | tail -40; exit 1; }
 espera() { local alvo=$(( $(grep -c "$1" <<<"$(logs)" || true) + 1 )); for _ in $(seq 90); do [ "$(grep -c "$1" <<<"$(logs)" || true)" -ge "$alvo" ] && return 0; sleep 1; done; return 1; }
 espera_desde() { local alvo=$2; for _ in $(seq 90); do [ "$(grep -c "$1" <<<"$(logs)" || true)" -ge "$alvo" ] && return 0; sleep 1; done; return 1; }
 conta() { grep -c "$1" <<<"$(logs)" || true; }
+# o e2e reinicia o journald várias vezes em segundos; espaça para não bater no StartLimitBurst do systemd
+# (no Nonve o app reinicia uma vez por partida/parada). reset-failed só zera o contador da VM descartável.
+respira() { sleep 11; systemctl reset-failed systemd-journald 2>/dev/null || true; }
 arquivos_journal() { find /var/log/journal -name '*.journal*' | wc -l; }
 
 cen="pré-condição"
@@ -50,6 +53,7 @@ bash "$HOOK" || falha "hook saiu com erro"
 [ "$(jpid)" = "$j0" ] && [ -e "$F" ] || falha "hook tocou no journald ou no arquivo alheio"
 rm -f "$F"; rmdir "$D"
 
+respira
 cen="partida: responsabilidade, drop-in em /run, journald volátil, isolamento"
 j0=$(jpid); dc up -d
 espera_desde "volátil ativo" 1 || falha "não ativou"
@@ -64,6 +68,7 @@ marca="hjv-e2e-$(date +%s%N)"; logger -t hjv-e2e "$marca"
 sleep 1; grep -q "$marca" <<<"$(journalctl -D /run/log/journal -t hjv-e2e --no-pager 2>/dev/null)" || falha "mensagem não está no journal em /run"
 ! grep -q "$marca" <<<"$(journalctl -D /var/log/journal -t hjv-e2e --no-pager 2>/dev/null)" || falha "mensagem foi ao disco no modo volátil"
 
+respira
 cen="parada (SIGTERM): remove, reinicia, flush, volta ao modo de antes"
 dc stop -t 120
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$(cid)")" = 0 ] || falha "exit code da parada"
@@ -78,6 +83,7 @@ if ! grep -q "$marca" <<<"$(journalctl -D /var/log/journal -t hjv-e2e --no-pager
   falha "flush não levou a mensagem para /var/log/journal"
 fi
 
+respira
 cen="idempotência: parada forçada e nova partida sem restart"
 dc start; espera "volátil ativo" || falha "não ativou"
 docker kill -s KILL "$(cid)" >/dev/null; sleep 1; j1=$(jpid)
@@ -87,15 +93,18 @@ espera_desde "drop-in já igual" $((n + 1)) || falha "não reconheceu o drop-in"
 espera_desde "volátil ativo" $((n2 + 1)) || falha "não chegou ao fim da partida"
 [ "$(jpid)" = "$j1" ] || falha "reiniciou sem precisar"
 
+respira
 cen="hook post-uninstall depois de parada forçada"
 docker kill -s KILL "$(cid)" >/dev/null; sleep 1
 bash "$HOOK" || falha "hook saiu com erro"
 [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] || falha "hook não recuperou"
 dc down -t 5
 
+respira
 cen="outro drop-in legitimamente volátil continua valendo"
 mkdir -p "$ED"; printf '[Journal]\nStorage=volatile\n' > "$ED/50-hjv-e2e-admin.conf"; systemctl restart systemd-journald
 [ "$(estado)" = volatil ] || falha "pré: admin volátil"
+respira
 dc up -d; espera_desde "volátil ativo" 1 || falha "não ativou"
 [ "$(cat "$R")" = "anterior=volatil" ] || falha "anterior"
 dc stop -t 120
@@ -103,7 +112,7 @@ grep -q "parada ok" <<<"$(logs)" && [ "$(estado)" = volatil ] && [ ! -e "$P" ] |
 dc down -t 5
 bash "$HOOK" || falha "hook"
 [ "$(estado)" = volatil ] || falha "hook mexeu no volátil do admin"
-rm -f "$ED/50-hjv-e2e-admin.conf"; systemctl restart systemd-journald; journalctl --flush
+respira; rm -f "$ED/50-hjv-e2e-admin.conf"; rm -f /run/systemd/journal/flushed; systemctl restart systemd-journald; journalctl --flush
 [ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
 
 cen="journal persistente antigo intacto"
