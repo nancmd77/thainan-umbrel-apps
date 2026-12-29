@@ -9,8 +9,11 @@ port: 0
 description: >-
   Ao iniciar, grava no host /run/systemd/journald.conf.d/90-hark-journal-volatil.conf (em /run, que é tmpfs e
   some no boot) com Storage=volatile e RuntimeMaxUse=64M e reinicia o systemd-journald: o log do sistema passa a
-  ficar em /run/log/journal (RAM, até 64 MB) e some no reboot. Recusa e não mexe em nada se esse caminho já
-  tiver arquivo ou symlink que não seja do app. Antes da 1ª alteração registra em
+  ficar em /run/log/journal (RAM, RuntimeMaxUse=64M: o journald apaga arquivos antigos ao passar desse
+  limite, podendo exceder um pouco durante a rotação) e some no reboot. Recusa e não mexe em nada se esse caminho já
+  tiver arquivo ou symlink que não seja do app, se o modo atual do journald não for reconhecido (ex.
+  Storage=none) ou se outro drop-in de maior prioridade mudar Storage ou RuntimeMaxUse. Antes da 1ª alteração
+  registra em
   /run/hark-journal-volatil.responsavel o modo do journald de antes do app. Depois fica parado, sem rede e sem
   porta.
 
@@ -22,9 +25,11 @@ description: >-
   Precisa de privileged e pid: host (nsenter no PID 1 do host) porque mexe no journald do host. Sem rede
   (network_mode: none; o nsenter entra só no mount namespace do host). Se a limpeza falhar, fica registrada em
   /run/hark-journal-volatil.pendente e o hook post-uninstall repete. Reiniciar o servidor desfaz tudo (drop-in
-  e registros em /run). Passo manual de último caso, como root no host, só apaga o arquivo do app:
-  f=/run/systemd/journald.conf.d/90-hark-journal-volatil.conf; head -n 1 "$f" | grep -q '^# hark-journal-volatil:'
-  && rm -f "$f" && systemctl restart systemd-journald && journalctl --flush.
+  e registros em /run). Passo manual de último caso, como root no host, só apaga o arquivo do app (comum, dono
+  root, 1ª linha igual à marca): f=/run/systemd/journald.conf.d/90-hark-journal-volatil.conf; [ -f "$f" ] && [ ! -L
+  "$f" ] && [ "$(stat -c %u "$f")" = 0 ] && [ "$(head -n 1 "$f")" = "# hark-journal-volatil: gerado pelo app
+  thainan-journal-volatil do Umbrel; removido quando o app para." ] && rm -f "$f" && rm -f
+  /run/systemd/journal/flushed && systemctl restart systemd-journald && journalctl --flush (a marca é uma linha só).
 developer: Thainan Caldeira
 website: https://github.com/nancmd77/thainan-umbrel-apps
 submitter: Thainan Caldeira

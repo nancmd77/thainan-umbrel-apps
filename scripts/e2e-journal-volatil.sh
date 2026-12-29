@@ -60,6 +60,8 @@ espera_desde "volátil ativo" 1 || falha "não ativou"
 [ "$(estado)" = volatil ] && [ "$(jpid)" != "$j0" ] || falha "journald $(estado)"
 [ "$(stat -c '%a %u' "$F")" = "644 0" ] && [ "$(cat "$R")" = "anterior=persistente" ] || falha "drop-in ou responsabilidade"
 grep -q "isolamento: nsenter só enxerga lo" <<<"$(logs)" || falha "isolamento"
+# limite efetivo: o próprio journald anuncia o teto do journal em RAM na partida
+grep -q "Runtime Journal .* max 64.0M" <<<"$(journalctl -u systemd-journald --since "-2min" --no-pager 2>/dev/null)" || falha "journald não anunciou max 64.0M"
 # prova positiva: o nsenter -m do container lê a própria rede (só lo); o host tem outras interfaces (controle)
 rede=$(docker exec "$(cid)" nsenter -t 1 -m -- cat /proc/self/net/dev) || falha "leitura da rede pelo nsenter falhou"
 grep -q 'Inter-' <<<"$rede" && [ "$(tail -n +3 <<<"$rede" | grep -vc '^ *lo:' || true)" = 0 ] || falha "nsenter -m vê interfaces do host"
@@ -85,7 +87,7 @@ fi
 
 respira
 cen="idempotência: parada forçada e nova partida sem restart"
-dc start; espera "volátil ativo" || falha "não ativou"
+n0a=$(conta "volátil ativo"); dc start; espera_desde "volátil ativo" $((n0a + 1)) || falha "não ativou"
 docker kill -s KILL "$(cid)" >/dev/null; sleep 1; j1=$(jpid)
 [ -e "$F" ] && [ "$(estado)" = volatil ] || falha "pré-condição da parada forçada"
 n=$(conta "drop-in já igual"); n2=$(conta "volátil ativo"); dc start
@@ -113,6 +115,32 @@ dc down -t 5
 bash "$HOOK" || falha "hook"
 [ "$(estado)" = volatil ] || falha "hook mexeu no volátil do admin"
 respira; rm -f "$ED/50-hjv-e2e-admin.conf"; rm -f /run/systemd/journal/flushed; systemctl restart systemd-journald; journalctl --flush
+[ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
+
+respira
+cen="drop-in do admin com prioridade mudando só RuntimeMaxUse: desiste sem reiniciar"
+mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-hjv-e2e-admin.conf"; j0=$(jpid)
+dc up -d
+st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
+[ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+grep -q "configuração efetiva do journald é 'volatile 1G'" <<<"$(logs)" || falha "não detectou o RuntimeMaxUse do admin"
+[ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ -e "$ED/99-hjv-e2e-admin.conf" ] && [ "$(estado)" = persistente ] || falha "mexeu no journald ou sobrou rastro"
+dc down -t 5; rm -f "$ED/99-hjv-e2e-admin.conf"
+
+respira
+cen="modo atual não reconhecido (Storage=none): recusa sem alterar nada"
+mkdir -p "$ED"; printf '[Journal]\nStorage=none\n' > "$ED/50-hjv-e2e-none.conf"; systemctl restart systemd-journald
+[ "$(estado)" = desconhecido ] || falha "pré: Storage=none deveria deixar o journald sem system.journal aberto ($(estado))"
+respira; j0=$(jpid)
+dc up -d
+st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
+[ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+grep -q "não reconhecido" <<<"$(logs)" || falha "sem log da recusa"
+[ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] || falha "mexeu no journald ou sobrou rastro"
+dc down -t 5
+bash "$HOOK" || falha "hook"
+[ "$(jpid)" = "$j0" ] || falha "hook reiniciou o journald sem rastro do app"
+respira; rm -f "$ED/50-hjv-e2e-none.conf"; rm -f /run/systemd/journal/flushed; systemctl restart systemd-journald; journalctl --flush
 [ "$(estado)" = persistente ] || falha "runner não voltou ao persistente"
 
 cen="journal persistente antigo intacto"

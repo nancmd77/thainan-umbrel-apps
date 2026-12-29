@@ -39,6 +39,14 @@ services:
             elif printf "%s\n" "$$fds" | grep -q "^/var/log/journal/.*/system\.journal$$"; then echo persistente
             else echo desconhecido; fi' || echo desconhecido
         }
+        # Configuração efetiva do journald (todos os arquivos e drop-ins de /etc, /run e /usr na ordem do systemd; a
+        # última atribuição vence). Imprime "Storage RuntimeMaxUse"; leitura que falha = vazio.
+        efetiva() {
+          cfg=$$(H 10 systemd-analyze cat-config systemd/journald.conf 2>/dev/null) || return 1
+          st=$$(printf '%s\n' "$$cfg" | sed -n 's/^[[:space:]]*Storage[[:space:]]*=[[:space:]]*//p' | tail -n 1)
+          rmu=$$(printf '%s\n' "$$cfg" | sed -n 's/^[[:space:]]*RuntimeMaxUse[[:space:]]*=[[:space:]]*//p' | tail -n 1)
+          echo "$${st:-auto} $${rmu:-padrao}"
+        }
         # Restart com uma 2ª tentativa: se o systemd recusar (ex. StartLimitBurst depois de partidas seguidas), zera o
         # contador de falha do journald e tenta de novo em 3 s, para nunca deixar o journald parado.
         reiniciar() {
@@ -60,7 +68,9 @@ services:
           # Sem a marca "flushed", o journald reinicia no journal de /run e o --flush copia para /var e volta ao disco
           # (o mesmo caminho do boot, systemd-journal-flush.service). Com a marca, o --flush não copia o que ficou na RAM
           # (visto na VM do e2e, systemd 255). Se o flush falhar, a conferência abaixo pega e vira pendente.
-          if [ "$${anterior:-}" != volatil ]; then H "$$TC" rm -f /run/systemd/journal/flushed || true; fi
+          if [ "$${anterior:-}" != volatil ]; then
+            H "$$TC" rm -f /run/systemd/journal/flushed || { log "ERRO: não consegui tirar a marca flushed; o --flush pode não copiar a RAM para /var"; ok=1; }
+          fi
           reiniciar || { log "ERRO: systemctl restart systemd-journald falhou"; ok=1; }
           H "$$TL" journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
           e=$$(estado)
@@ -96,9 +106,21 @@ services:
 
         if existe && ! nosso; then log "ERRO: $$F já existe e não é do app (arquivo alheio, de outro dono ou symlink); nada alterado"; exit 1; fi
         # responsabilidade antes da 1ª alteração, com o modo do journald de antes do app (mantém o da 1ª partida)
+        criou_r=0
         if ! responsavel; then
-          printf 'anterior=%s\n' "$$(estado)" | H "$$TC" sh -c 'umask 022 && cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$R" \
+          ant=$$(estado)
+          case "$$ant" in
+            persistente|volatil) ;;
+            *) log "ERRO: modo atual do journald não reconhecido ('$$ant'; Storage=none ou journald fora?); sem saber restaurar, nada alterado"; exit 1 ;;
+          esac
+          printf 'anterior=%s\n' "$$ant" | H "$$TC" sh -c 'umask 022 && cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$R" \
             || { log "ERRO: não consegui registrar $$R; nada alterado"; exit 1; }
+          criou_r=1
+        else
+          case "$$(H "$$TC" sed -n 's/^anterior=//p' "$$R")" in
+            persistente|volatil) ;;
+            *) log "ERRO: registro $$R inválido; não sigo"; exit 1 ;;
+          esac
         fi
         log "responsabilidade: $$(H "$$TC" cat "$$R" 2>/dev/null)"
         mudou=0
@@ -112,10 +134,23 @@ services:
           mudou=1
         fi
         if [ "$$mudou" = 1 ]; then log "drop-in gravado: $$F"; else log "drop-in já igual: $$F"; fi
+        # o drop-in do app tem de ser o que vale: outro com prioridade maior (nome depois na ordem) mudando Storage ou
+        # RuntimeMaxUse faz o app desistir sem sobrescrever nada do administrador
+        ef=$$(efetiva) || ef="leitura-falhou"
+        if [ "$$ef" != "volatile 64M" ]; then
+          log "ERRO: configuração efetiva do journald é '$$ef' (esperado 'volatile 64M'); outro drop-in prevalece; desfazendo"
+          if [ "$$criou_r" = 1 ] && [ "$$(estado)" = "$$(H "$$TC" sed -n 's/^anterior=//p' "$$R")" ]; then
+            H "$$TC" rm -f "$$F" "$$R"; H "$$TC" rmdir "$$D" 2>/dev/null || true
+            log "desfeito sem reiniciar o journald (ele não tinha mudado)"
+          else
+            limpar
+          fi
+          exit 1
+        fi
         if [ "$$mudou" = 1 ] || [ "$$(estado)" != volatil ]; then
           reiniciar || { log "ERRO: restart do journald falhou; desfazendo"; limpar; exit 1; }
         fi
         e=$$(estado)
         if [ "$$e" != volatil ]; then log "ERRO: journald '$$e' depois do restart (esperado volatil; outro drop-in com prioridade?); desfazendo"; limpar; exit 1; fi
-        log "journal volátil ativo em /run/log/journal (máx. 64M); /var/log/journal não é apagado"
+        log "journal volátil ativo em /run/log/journal (RuntimeMaxUse=64M efetivo; pode passar um pouco na rotação); /var/log/journal não é apagado"
         while :; do sleep 3600 & wait $$!; done

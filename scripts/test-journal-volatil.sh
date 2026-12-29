@@ -34,11 +34,25 @@ case "$1" in
     for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
       v=$(sed -n "s/^Storage=//p" "$f" | tail -n 1); [ -n "$v" ] && st=$v
     done
-    if [ "$st" = volatile ]; then j=/run/log/journal/m; else j=/var/log/journal/m; fi
-    mkdir -p "$j"
-    setsid bash -c 'exec 3>>"$1"; exec sleep 100000' _ "$j/system.journal" </dev/null >/dev/null 2>&1 &
+    if [ "$st" = none ]; then
+      setsid sleep 100000 </dev/null >/dev/null 2>&1 &
+    else
+      if [ "$st" = volatile ]; then j=/run/log/journal/m; else j=/var/log/journal/m; fi
+      mkdir -p "$j"
+      setsid bash -c 'exec 3>>"$1"; exec sleep 100000' _ "$j/system.journal" </dev/null >/dev/null 2>&1 &
+    fi
     echo $! > /run/fakej.pid ;;
 esac
+EOF
+cat > "$T/bin/systemd-analyze" <<'EOF'
+#!/bin/bash
+# cat-config falso: arquivos na ordem do systemd (drop-ins de /etc e /run ordenados pelo nome)
+[ "$1 $2" = "cat-config systemd/journald.conf" ] || exit 1
+[ -e "$T/falha-analyze" ] && exit 1
+for f in $(for g in /etc/systemd/journald.conf.d/*.conf /run/systemd/journald.conf.d/*.conf; do [ -e "$g" ] && echo "$(basename "$g") $g"; done | sort | cut -d" " -f2); do
+  echo "# $f"; cat "$f"
+done
+exit 0
 EOF
 cat > "$T/bin/journalctl" <<'EOF'
 #!/bin/sh
@@ -66,7 +80,7 @@ R=/run/hark-journal-volatil.responsavel; P=/run/hark-journal-volatil.pendente
 n=0
 falha() { kill "$(cat /run/fakej.pid)" 2>/dev/null; echo "FALHOU ($cen): $*"; echo "--- saída"; cat "$T/o" 2>/dev/null; echo "--- chamadas"; cat "$T/calls" 2>/dev/null; exit 1; }
 estado() { p=$(cat /run/fakej.pid); l=$(for f in /proc/$p/fd/*; do readlink "$f"; done 2>/dev/null); case "$l" in *"/run/log/journal/"*) echo volatil ;; *) echo persistente ;; esac; }
-reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED"; systemctl restart systemd-journald; : > "$T/calls"; }
+reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED" /run/systemd/journal/flushed; systemctl restart systemd-journald; : > "$T/calls"; }
 partir() { sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; for _ in $(seq 50); do grep -q "volátil ativo\|ERRO" "$T/o" 2>/dev/null && break; sleep 0.1; done; }
 parar() { kill -TERM "$pid"; wait "$pid"; rc=$?; }
 forcar() { kill -9 "$pid"; wait "$pid" 2>/dev/null; }
@@ -117,10 +131,33 @@ mkdir -p "$ED"; printf "[Journal]\nStorage=volatile\n" > "$ED/50-admin.conf"; sy
 partir; [ "$(cat "$R")" = "anterior=volatil" ] || falha "anterior"
 parar; [ $rc = 0 ] && [ "$(estado)" = volatil ] && [ -e "$ED/50-admin.conf" ] && [ ! -e "$P" ] || falha "rc=$rc"
 
-reset "drop-in alheio com prioridade (journald não fica volátil): erro e desfaz"
+reset "drop-in alheio com prioridade mudando Storage: desiste sem reiniciar"
 mkdir -p "$ED"; printf "[Journal]\nStorage=persistent\n" > "$ED/99-admin.conf"
 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
-[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] && [ -e "$ED/99-admin.conf" ] || falha "rc=$rc"
+[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] && [ -e "$ED/99-admin.conf" ] && sem_restart || falha "rc=$rc"
+
+reset "modo atual não reconhecido (Storage=none): recusa sem alterar nada"
+mkdir -p "$ED"; printf "[Journal]\nStorage=none\n" > "$ED/50-admin.conf"; systemctl restart systemd-journald; j0=$(cat /run/fakej.pid); : > "$T/calls"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && grep -q "não reconhecido" "$T/o" || falha "rc=$rc"
+
+reset "registro de responsabilidade inválido: não segue"
+printf "anterior=desconhecido\n" > "$R"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ $rc != 0 ] && [ ! -e "$F" ] && sem_restart || falha "rc=$rc"
+
+reset "drop-in do admin com prioridade mudando só RuntimeMaxUse: desiste sem reiniciar"
+mkdir -p "$ED"; printf "[Journal]\nRuntimeMaxUse=1G\n" > "$ED/99-admin.conf"; j0=$(cat /run/fakej.pid)
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart && [ "$(cat /run/fakej.pid)" = "$j0" ] && [ -e "$ED/99-admin.conf" ] && grep -q "configuração efetiva" "$T/o" || falha "rc=$rc"
+
+reset "leitura da configuração efetiva falha: desiste sem reiniciar"
+touch "$T/falha-analyze"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart || falha "rc=$rc"
+
+reset "falha ao tirar a marca flushed na parada vira erro e pendente"
+partir; mkdir -p /run/systemd/journal/flushed/x; parar
+[ $rc != 0 ] && [ -e "$P" ] && grep -q "marca flushed" "$T/o" || falha "rc=$rc"
+rm -rf /run/systemd/journal/flushed
 
 reset "falha de restart na parada"
 partir; touch "$T/falha-restart"; parar

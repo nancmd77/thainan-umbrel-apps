@@ -28,7 +28,9 @@ if nosso; then rm -f "$F" || { log "ERRO: rm de $F falhou"; ok=1; }
 elif [ -e "$F" ] || [ -L "$F" ]; then log "aviso: $F não é do app; não apago"; alheio=1; fi
 rmdir "$D" 2>/dev/null || true
 # sem a marca "flushed", o --flush copia o journal da RAM para /var (mesmo caminho do boot)
-if [ "${anterior:-}" != volatil ]; then rm -f /run/systemd/journal/flushed || true; fi
+if [ "${anterior:-}" != volatil ]; then
+  rm -f /run/systemd/journal/flushed || { log "ERRO: não consegui tirar a marca flushed"; ok=1; }
+fi
 if ! timeout 25 systemctl restart systemd-journald; then
   log "aviso: restart falhou; reset-failed e nova tentativa em 3 s"
   timeout 5 systemctl reset-failed systemd-journald || true
