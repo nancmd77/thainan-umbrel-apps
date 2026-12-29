@@ -1,0 +1,59 @@
+version: "3.7"
+
+# Grounded Docs no neo do ChatGPT pelo Secure MCP Tunnel da OpenAI.
+# tunnel-client oficial (openai/tunnel-client, release v0.0.23, linux-amd64; SHA256 do zip fixado abaixo,
+# tirado do SHA256SUMS.txt da release) faz long-poll em api.openai.com e repassa cada pedido MCP a um
+# filtro local (127.0.0.1:8766, dentro deste container) que só deixa passar as ferramentas de leitura e
+# fala com a portaria do Grounded Docs (thainan-grounded-docs_gate_1:8080) com o Bearer de data/secrets/gate.token.
+# Nenhuma porta é publicada no host; nada entra de fora.
+# Segredos (fora do repo): data/secrets/runtime.key (chave restrita Tunnels Read+Use) e data/secrets/gate.token,
+# copiados dentro do Nonve (Files do Umbrel) a partir de thainan-supermemory-tunel e thainan-grounded-docs.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-grounded-tunel_web_1
+      APP_PORT: 8080
+
+  web:
+    image: python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4
+    restart: unless-stopped
+    init: true
+    hostname: thainan-grounded-tunel
+    stop_grace_period: 30s
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      REF: main
+      TZ: America/Sao_Paulo
+      TC_VERSION: "0.0.23"
+      TC_ZIP_SHA256: efec9415c4a565f569d93cb535782428bf53d0ec9566afbb80a352e8525c192f
+      TUNNEL_ID: tunnel_6b3310380a5c8191945950ca9d321928
+      UPSTREAM_URL: http://thainan-grounded-docs_gate_1:8080/mcp
+      UPSTREAM_HOST: grounded.thainancaldeira.com.br
+      FERRAMENTAS: search_docs,read_page,list_pages,list_libraries,find_version,list_jobs,get_job_info
+      HEALTH_ADDR: 0.0.0.0:8080
+      FILTRO_PORTA: "8766"
+      INICIAR_SHA256: 30989fc3c37c42e18f91d7b258f2f84e622beb811255d2eb4bb66eb24a6867ee
+    # O iniciar.py vem do repo (REF) e só roda se o SHA256 bater com INICIAR_SHA256 (o cache também é conferido).
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+        import hashlib, os, sys, time, urllib.request
+        os.makedirs("/data/cache", exist_ok=True)
+        ref, esperado = os.environ["REF"], os.environ["INICIAR_SHA256"]
+        url = "https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/" + ref + "/thainan-grounded-tunel/iniciar.py"
+        cache = "/data/cache/iniciar.py"
+        try:
+            dados = urllib.request.urlopen(url, timeout=30).read()
+        except Exception as e:
+            print("[boot] download falhou:", type(e).__name__, flush=True); dados = b""
+        if hashlib.sha256(dados).hexdigest() != esperado:
+            print("[boot] iniciar.py baixado não confere; tentando o cache", flush=True)
+            dados = open(cache, "rb").read() if os.path.exists(cache) else b""
+        if hashlib.sha256(dados).hexdigest() != esperado:
+            print("[boot] sem iniciar.py com o SHA256 esperado; nova tentativa em 60 s", flush=True); time.sleep(60); sys.exit(1)
+        open(cache, "wb").write(dados)
+        print("[boot] iniciar.py sha256 confere:", esperado, flush=True)
+        exec(compile(dados, "/data/cache/iniciar.py", "exec"), {"__name__": "__main__"})
+    mem_limit: 256m
