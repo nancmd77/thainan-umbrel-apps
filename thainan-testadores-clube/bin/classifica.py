@@ -135,15 +135,21 @@ def mapa_diff(arquivos: list[str], rotas: dict) -> dict:
     telas, compart, sem_tela = set(), [], []
     pref_comp = (rotas.get("compartilhados") or {}).get("prefixos") or []
     for f in arquivos:
+        if not f.startswith("clube-app/") or f.startswith("clube-app/e2e/"):
+            continue
+        app = f.removeprefix("clube-app/")
         hit = False
         for t in rotas.get("telas", []):
             if any(f.startswith(p) for p in t.get("arquivos", [])):
                 telas.add(t["id"])
                 hit = True
-        if any(f.startswith(p) for p in pref_comp):
+        if (any(f.startswith(p) for p in pref_comp)
+                or app.startswith(("server/", "supabase/", "public/", "vite.config.", "tailwind.config.", "postcss.config."))
+                or app in {"index.html", "package.json", "package-lock.json", "npm-shrinkwrap.json",
+                           "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}):
             compart.append(f)
             hit = True
-        if not hit and f.startswith("clube-app/") and not f.startswith(("clube-app/e2e/", "clube-app/supabase/", "clube-app/server/")):
+        if not hit:
             sem_tela.append(f)
     return {"telas": sorted(telas), "compartilhados": compart, "sem_tela": sem_tela, "arquivos": len(arquivos)}
 
