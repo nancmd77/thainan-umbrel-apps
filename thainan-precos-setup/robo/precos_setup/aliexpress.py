@@ -34,8 +34,10 @@ def ler(pid, cliente, appkey, segredo):
     resposta = json.loads(texto, parse_float=Decimal)
     erro = resposta.get("error_response")
     if erro:
-        if erro.get("code") == "ApiCallLimit":
-            raise rede.Bloqueio("aliexpress: limite de chamadas da API")
+        sub_code = erro.get("sub_code")
+        if (erro.get("code") in ("ApiCallLimit", 7, "7") or erro.get("msg") == "App Call Limited"
+                or (isinstance(sub_code, str) and sub_code.startswith("accesscontrol.limited-by-"))):
+            cliente.limitar("aliexpress", "limite de chamadas da API")
         raise rede.ErroFonte("aliexpress: a API recusou a consulta")
     detalhe = resposta.get("aliexpress_affiliate_productdetail_get_response") or {}
     resultado = detalhe.get("resp_result") or {}

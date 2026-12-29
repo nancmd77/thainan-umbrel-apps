@@ -2,15 +2,36 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
-## thainan-vagas-clube
+## thainan-pr-agent
 
-### 0.1.0 - (data da tag, no merge)
+### 0.51.0-r2 - 2026-12-29
 
-- Tag: `thainan-vagas-clube-v0.1.0` (criar no merge, anotada).
-- O que mudou: app novo. Coletor de vagas do clube (pagina-bio `robos/vagas-coletor`, PR #167; pacote montado por `montar-pacote.sh` do head revisado `121c7b77bb4ef40d0caea5c27ba83a515ca08032`, com `robos/` idêntico a `0abd22d`; conferir contra o merge commit da #167 antes do merge desta PR). Busca posts de vagas de edição no X e no Threads pela busca do FreeLLMAPI do Nonve (sem abrir as redes), classifica com o `gpt-6.2-sol(low)` do CLIProxy e envia candidatos a `POST /api/vagas/entrada` do backend do clube pela rede interna do Umbrel (`thainan-clube-teste_backend_1:3001`), com o token de `data/segredos/vagas-token` (fora do repo; nunca `service_role`). Tudo entra como pendente na moderação. Horários 01:35, 04:35, 07:35, 10:35, 13:35, 16:35, 19:35 e 22:35 (São Paulo). Chaves `freellm-key` e `cliproxy-key` em `data/segredos/`, copiadas dentro do Nonve. Sem `vagas-token` o robô busca e deduplica, mas não chama a IA nem envia (modo ensaio). `REF` fixado no SHA do commit do pacote nesta loja. Página de status (porta 8701) atrás do login do Umbrel, sem porta publicada.
-- Como desfazer: parar o app (`stop_app`). Voltar ao modo ensaio sem parar: mover `data/segredos/vagas-token` para fora da pasta. Desinstalar apaga `data/` (estado, logs e segredos). Para fechar a entrada de vez, tirar também `VAGAS_TOKEN_COLETOR` do `backend.env` do clube.
+- Tag: `thainan-pr-agent-v0.51.0-r2` (será criada no merge).
+- A versão `0.51.0-r1` nunca foi publicada.
+- O que mudou: token de setup só em `data/segredos/setup-token` (0600), sem exposição no log. O `state` é de uso único, tem validade padrão de 600 s (ajustável de 60 a 3600 s via `SETUP_STATE_TTL`) e fica limitado a 20 pendências. O setup sempre recusa token vazio ou ausente, e o receptor regenera o arquivo de forma atômica se faltar ou for inválido. Os callbacks são serializados, `code` e `state` têm limite de 64 caracteres e `github-app.json` é publicado sem sobrescrita.
+- Como desfazer: voltar à tag `thainan-pr-agent-v0.51.0` (`update_app`). Essa versão volta a expor o token de setup no log.
+
+## thainan-gemini-proxy
+
+### 2026.11.26-r2 - 2026-12-29
+
+- Tag: `thainan-gemini-proxy-v2026.11.26-r2` (será criada no merge).
+- A versão `2026.11.26-r1` nunca foi publicada.
+- O que mudou: ao criar `config.json` ou trocar de versão, a mescla preserva edições e chaves extras, atualiza padrões não editados e inclui chaves novas; sem registro dos padrões antigos, só completa o que falta. Na mesma versão, acrescenta a nova chave do pacote se ela faltar, sem remover outras chaves nem alterar outros ajustes. A mescla publica primeiro `config.json`, depois o registro de padrões e, por último, o marcador de versão, permitindo retomar após uma interrupção.
+- Como desfazer: voltar à tag `thainan-gemini-proxy-v2026.11.26` (`update_app`). Essa versão volta a sobrescrever `config.json` a cada partida.
 
 ## thainan-precos-setup
+
+### 0.1.2 - 2026-12-29
+
+- Tag: `thainan-precos-setup-v0.1.2` (a criar no merge). Primeira publicação da 0.1.2 (a versão nunca foi para a `main` nem ganhou tag).
+- O que mudou: pacote `robo/` idêntico a pagina-bio `robos/precos-setup` em `a961af4ca65acacbec6db1cb8a7bd7ac18cd67f1` (clube/roost-base), que reúne três PRs:
+  - #255 (merge `76b4b2b`): a Amazon não perde mais a cotação quando a página repete o mesmo preço. Repetidos e iguais valem como um; repetidos e divergentes no mesmo preço dão sem preço (None), sem recuo.
+  - #265 (merge `cf818b8`, head `9aeee3b`): no priceToPay da Amazon, `a-offscreen` e inteiro/fração válidos e diferentes dão sem preço (None), sem recuo para o rótulo.
+  - #274 (merge `6ff6dc5`, head `01e6a9f`): limite de chamadas de uma loja (HTTP 429, `ApiCallLimit`/App Call Limited do AliExpress) vira `Limite` só daquela fonte até o fim da rodada; as outras lojas seguem, o lote é enviado e a coleta não pausa 24 h. 403, 503, captcha e página sem dados continuam bloqueio.
+- Imagem do robô fixada por digest: `python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76` (índice multiarquitetura do Docker Hub em 2026-12-29, Python 3.12.16). Antes era `python:3.12-slim` sem fixar.
+- `REF` fixado em `f8c46f2fc033ea55b9bf3e44f5cc6eda12cfcc14` (commit do pacote nesta loja).
+- Como desfazer: voltar à tag `thainan-precos-setup-v0.1.1` (update_app).
 
 ### 0.1.1 - 2026-12-28
 
@@ -39,6 +60,12 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 - Como desfazer: parar ou desinstalar o app (apaga `data/` e o registro local) e remover o runner `nonve` em Settings > Actions > Runners do repo.
 
 ## thainan-grounded-tunel
+
+### 1.0.4 - 2026-12-29
+
+- Tag: `thainan-grounded-tunel-v1.0.4`.
+- O que mudou: o filtro recusa com 400 espaço ou tab no fim do tamanho do chunk quando não há extensão, inclusive no chunk final. Com extensão, espaço ou tab continua permitido antes do `;` (RFC 9112 §7.1).
+- Como desfazer: voltar à versão 1.0.3 (commit `96516d0`).
 
 ### 1.0.1 - 2026-12-28
 

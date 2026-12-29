@@ -71,13 +71,18 @@ def consolidar(item, leituras, afiliadas, referencias, agora, resolver=None):
         if oid is None:
             break
         consultados.add(oid)
-        if url := links.limpa(resolver.resolver(oid)):
+        try:
+            destino = resolver.resolver(oid)
+        except rede.Limite:
+            break  # Os leads pendentes usam a mesma fonte do Buscapé.
+        if url := links.limpa(destino):
             loja = links.loja_do_host(urlsplit(url).hostname)
             url = conhecidas.get(loja) or url
             candidatas.extend((loja, lido, url) for _, lido, outro_oid in pendentes if outro_oid == oid)
             lojas = selecionar(candidatas, afiliadas, so_afiliadas)
-    if cortados := len({oid for _, lido, oid in pendentes if precisa_consultar(lido, oid)}):
-        print(f"item {item['id']}: {cortados} leads não verificados pelo limite", flush=True)
+    else:
+        if cortados := len({oid for _, lido, oid in pendentes if precisa_consultar(lido, oid)}):
+            print(f"item {item['id']}: {cortados} leads não verificados pelo limite", flush=True)
 
     precos = []
     for loja, (lido, url) in lojas.items():
@@ -91,14 +96,20 @@ def consolidar(item, leituras, afiliadas, referencias, agora, resolver=None):
     return precos
 
 
-def coletar(data, itens, afiliadas, referencias, *, simular=False):
-    cliente = rede.Cliente()
+def ler_sem_limite(ler, *args):
+    try:
+        return ler(*args)
+    except rede.Limite:
+        return None
+
+
+def coletar(data, itens, afiliadas, referencias, *, cliente, simular=False):
     resolver = lead.Resolver(cliente, data / "leads.json", gravar=not simular)
     chave, segredo = chaves_ali(data)
     for item in itens:
-        leituras = buscape.coletar(item.get("buscape"), cliente)
-        leituras.extend(amazon.ler(asin, cliente) for asin in item.get("amazon", []))
+        leituras = ler_sem_limite(buscape.coletar, item.get("buscape"), cliente) or []
+        leituras.extend(ler_sem_limite(amazon.ler, asin, cliente) for asin in item.get("amazon", []))
         if item.get("aliexpress") and chave and segredo:
-            leituras.append(aliexpress.ler(item["aliexpress"], cliente, chave, segredo))
+            leituras.append(ler_sem_limite(aliexpress.ler, item["aliexpress"], cliente, chave, segredo))
         # TikTok e AliExpress por SKU ficam sem leitura nova nesta versão.
         yield consolidar(item, leituras, afiliadas, referencias.get(item["id"], {}), validade.agora(), resolver)

@@ -18,6 +18,10 @@ class Bloqueio(Exception):
     pass
 
 
+class Limite(Exception):
+    pass
+
+
 class ErroFonte(Exception):
     pass
 
@@ -48,8 +52,16 @@ class Cliente:
     def __init__(self):
         self.ultimo_pedido = None
         self.buscape = abridor(HTTPCookieProcessor(CookieJar()))
+        self.limitadas = set()
+        self.tentadas = set()
+
+    def limitar(self, fonte, motivo):
+        self.limitadas.add(fonte)
+        raise Limite(f"{fonte}: {motivo}")
 
     def pedir(self, url, fonte, *, dados=None, headers=None):
+        if fonte in self.limitadas:
+            raise Limite(f"{fonte}: limite de chamadas nesta rodada")
         if self.ultimo_pedido is not None:
             espera = random.uniform(4, 9) - (time.monotonic() - self.ultimo_pedido)
             if espera > 0:
@@ -60,6 +72,7 @@ class Cliente:
             "Accept-Language": "pt-BR,pt;q=0.9",
             **(headers or {}),
         })
+        self.tentadas.add(fonte)
         try:
             with urlopen(req, opener=self.buscape if fonte == "buscape" else None) as resposta:
                 codigo = resposta.getcode()
@@ -72,7 +85,9 @@ class Cliente:
                 bruto = b""
         except (OSError, HTTPException, ValueError):
             raise ErroFonte(f"{fonte}: falha de rede") from None
-        if codigo in {403, 429, 503}:
+        if codigo == 429:
+            self.limitar(fonte, "HTTP 429")
+        if codigo in {403, 503}:
             raise Bloqueio(f"{fonte}: HTTP {codigo}")
         if codigo not in {200, 404, 410} | REDIRECIONAMENTOS:
             raise ErroFonte(f"{fonte}: HTTP {codigo}")
