@@ -21,7 +21,8 @@ receber (fica de pé até 60 min e sai):
 Se ainda não há data/segredos-web/github.token, abre na porta 8791 um caminho aleatório de 256 bits (aparece
 no log) que a portaria expõe em <PUBLIC_URL>/_github/<caminho>: um formulário com um campo de senha. O POST
 recebe o token (fine-grained, só leitura), confere o formato e testa no GitHub (GET /repos/<GITHUB_REPO>
-com 200 e sonda sem efeito em git/refs com 403). Só então grava data/segredos-web/github.token
+com 200 e sonda sem efeito em git/refs com 403 específico de falta de permissão, sem sinal de rate limit).
+Só então grava data/segredos-web/github.token
 (400, uid 1000), com marcador O_EXCL (só um pedido grava).
 O valor nunca vai pro log nem volta na resposta. O servidor lê o arquivo como GITHUB_TOKEN ao subir, então
 depois de gravar é preciso reiniciar o app. Pra trocar: apagar github.token (e github.recebido) e reiniciar.
@@ -243,32 +244,57 @@ def revelar():
 def gh_testar(token):
     """Devolve o status HTTP de GET /repos/<GH_REPO> com o token (0 = erro de rede)."""
     req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO)
-    return _gh_status(req, token)
+    st, _, _ = _gh_resposta(req, token)
+    return st
 
 
-def gh_escreve(token) -> int:
+def gh_escreve(token) -> tuple[str, int]:
     """Sonda escrita em Contents sem criar ref: o SHA de zeros não existe."""
     # Corpo bem formado: o GitHub pode devolver 422 antes de conferir a permissão.
     corpo = {"ref": "refs/heads/hark-sonda-sem-efeito", "sha": "0000000000000000000000000000000000000000"}
     req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO + "/git/refs",
                                  data=json.dumps(corpo).encode(), method="POST")
     req.add_header("Content-Type", "application/json")
-    return _gh_status(req, token)
+    st, headers, dados = _gh_resposta(req, token)
+    mensagem = dados.get("message") if isinstance(dados, dict) else None
+    mensagem = mensagem.casefold() if isinstance(mensagem, str) else ""
+    if (st == 403 and "resource not accessible by personal access token" in mensagem
+            and headers.get("x-ratelimit-remaining", "").strip() != "0"
+            and "retry-after" not in headers and "rate limit" not in mensagem):
+        return "sem_escrita", st
+    if st in (201, 422):
+        return "tem_escrita", st
+    return "inconclusivo", st
 
 
-def _gh_status(req, token):
+def _gh_resposta(req, token):
+    """Devolve (status, cabeçalhos de rate limit, JSON); nunca registra o corpo."""
     req.add_header("Authorization", "Bearer " + token)
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
     req.add_header("User-Agent", "thainan-grounded-docs")
     try:
-        with _ABRIR(req, timeout=20) as r:
-            return r.status
-    except urllib.error.HTTPError as e:
-        return e.code
+        try:
+            resposta = _ABRIR(req, timeout=20)
+        except urllib.error.HTTPError as e:
+            resposta = e
+        with resposta as r:
+            st = r.status
+            headers = {k.lower(): v for k, v in (r.headers or {}).items()
+                       if k.lower() in ("x-ratelimit-remaining", "retry-after")}
+            dados = None
+            if st in (403, 429):
+                limite = 8 * 1024 * 1024
+                corpo = r.read(limite + 1)
+                if len(corpo) <= limite:
+                    try:
+                        dados = json.loads(corpo)
+                    except (ValueError, RecursionError):
+                        pass
+            return st, headers, dados
     except Exception as e:
         log("teste no GitHub falhou na rede:", type(e).__name__)
-        return 0
+        return 0, {}, None
 
 
 def receber():
@@ -335,11 +361,14 @@ def receber():
                 if st != 200:
                     return self.recusar(f"token recusado no teste do GitHub (HTTP {st})",
                                         f"o GitHub respondeu HTTP {st} para {GH_REPO}")
-                st2 = gh_escreve(valor)
-                if st2 != 403:
-                    return self.recusar(f"token recusado: tem escrita em Contents ou não deu pra conferir (HTTP {st2})",
-                                        f"o token tem escrita em Contents ou não deu pra conferir (HTTP {st2}). "
-                                        "Use um token fine-grained com Contents só leitura")
+                escrita, st = gh_escreve(valor)
+                if escrita == "tem_escrita":
+                    return self.recusar(f"token recusado: tem escrita em Contents (HTTP {st})",
+                                        "o token tem escrita em Contents. Use um token fine-grained com Contents só leitura")
+                if escrita != "sem_escrita":
+                    motivo = " (rate limit ou resposta desconhecida)" if st in (403, 429) else ""
+                    return self.recusar(f"sonda de escrita inconclusiva{motivo} (HTTP {st})",
+                                        f"teste de escrita inconclusivo{motivo} (HTTP {st}), tente depois")
                 try:
                     fd = os.open(GH_RECEBIDO, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, "w") as f:
