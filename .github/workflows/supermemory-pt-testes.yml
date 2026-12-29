@@ -29,6 +29,11 @@ jobs:
       - name: Testes de unidade (binário falso)
         working-directory: thainan-supermemory-pt/app
         run: python3 -m unittest -v test_download_supermemory test_bootstrap
+      - name: Parada com um SIGTERM só e vigia do servidor (servidor falso)
+        working-directory: thainan-supermemory-pt/app
+        run: |
+          bash test_parada_um_sigterm.sh
+          bash test_server_vigia.sh
       - name: Binário real (server-v0.0.9)
         working-directory: thainan-supermemory-pt/app
         env:

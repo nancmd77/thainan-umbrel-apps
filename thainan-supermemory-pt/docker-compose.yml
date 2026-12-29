@@ -38,7 +38,7 @@ services:
         filter_stream.py=b9171068307f767a02759758ec36721f1c6b6e4e0ee4e8fbe6b007fc39f364c0
         download_supermemory.py=e14a94f45bc1f7a1ec0cd20bf80e1ebec49b51e89f43a83e447929225c9d5350
         read_key.sh=f4d786d05968b4516eb2bb5ae36dd4158f239366fec05b219ccf16a61c5ccf2a
-        entrypoint.sh=b816e47b9196b11f255386d5ef02636700d84e3e7bfefcb790df9c4c0a3b96bb
+        entrypoint.sh=fefb2ce0e6715b83afc302880545b6e921ee51b3229361ab83121b10bdafb934
       DATA_DIR: /data
       APP_DIR: /data/app
       SUPERMEMORY_DATA_DIR: /data

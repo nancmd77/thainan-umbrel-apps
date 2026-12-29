@@ -148,10 +148,12 @@ STOPPING=0
 cleanup() {
     STOPPING=1
     echo "[entrypoint] Recebido sinal de parada. Encerrando serviços..."
+    # Um SIGTERM só pro processo do servidor (1.0.13). O servidor grava o banco ao sair; um 2º SIGTERM
+    # (antes ia também pro grupo, que tem o próprio servidor) mata o Bun no meio quando só o handler
+    # "once" dele está registrado, e o despejo final se perde. O grupo só leva TERM depois que ele saiu.
     if [ -n "${SERVER_PID:-}" ]; then
         kill -TERM "$SERVER_PID" 2>/dev/null || true
-    fi
-    if [ -n "${SERVER_PID:-}" ]; then
+        wait "$SERVER_PID" 2>/dev/null || true
         kill -TERM -- "-$SERVER_PID" 2>/dev/null || true
     fi
     if [ -n "${PROXY_PID:-}" ]; then
@@ -160,7 +162,6 @@ cleanup() {
     if [ -n "${POLL_PID:-}" ]; then
         kill -TERM "$POLL_PID" 2>/dev/null || true
     fi
-    wait "${SERVER_PID:-}" 2>/dev/null || true
     wait "${PROXY_PID:-}" 2>/dev/null || true
     # Fecha a ponta de escrita mantida aberta no FIFO: o filtro recebe EOF e sai.
     exec 3>&- 2>/dev/null || true
