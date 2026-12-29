@@ -29,10 +29,7 @@ on:
         type: string
         default: ""
 
-permissions:
-  contents: write
-  packages: write
-  issues: write
+permissions: {} # cada job pede só o que usa
 
 concurrency:
   group: thainan-nod
@@ -42,7 +39,10 @@ jobs:
   detect:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
+      store_sha: ${{ steps.detect.outputs.store_sha }}
       changed: ${{ steps.detect.outputs.changed }}
       tag: ${{ steps.detect.outputs.tag }}
       commit: ${{ steps.detect.outputs.commit }}
@@ -58,7 +58,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE: ${{ inputs.force && 'true' || 'false' }}
           TAG: ${{ inputs.tag }}
-        run: python3 .github/scripts/thainan_nod.py detect
+        run: |
+          echo "store_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/thainan_nod.py detect
       - name: Trava - compose e .env do self-host upstream não mudaram
         if: steps.detect.outputs.changed == 'true'
         env:
@@ -83,6 +85,9 @@ jobs:
     if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: true
       matrix:
@@ -101,6 +106,7 @@ jobs:
           repository: n8n-io/nod
           ref: ${{ needs.detect.outputs.commit }}
           path: nod
+          persist-credentials: false
       - name: Dockerfile do runtime (node do compose upstream + docker-proxy.mjs)
         if: matrix.name == 'runtime'
         working-directory: nod
@@ -141,11 +147,19 @@ jobs:
     if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+      - name: Modelo, pins e script iguais aos que a trava validou
+        env:
+          STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+        run: |
+          git diff --quiet "$STORE_SHA" HEAD -- thainan-nod/image .github/scripts/thainan_nod.py \
+            || { echo "thainan-nod/image ou o script mudaram na main depois do detect ($STORE_SHA); rode de novo."; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           pattern: digest-*
@@ -192,6 +206,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
