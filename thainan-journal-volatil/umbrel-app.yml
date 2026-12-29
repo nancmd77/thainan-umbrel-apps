@@ -15,7 +15,8 @@ description: >-
   Storage=none) ou se outro drop-in de maior prioridade mudar Storage ou RuntimeMaxUse. Antes da 1ª alteração
   registra em
   /run/hark-journal-volatil.responsavel o modo do journald de antes do app. Depois fica parado, sem rede e sem
-  porta.
+  porta. Se o journald não registrar o anúncio INFO do limite em RAM (por exemplo, por causa de MaxLevelStore),
+  o app não consegue confirmar os 64M e desfaz a ativação.
 
   Ao parar ou desinstalar, se houver algo do app, remove o drop-in, reinicia o journald, roda journalctl --flush
   e confere que o journald voltou ao modo de antes do app (outro drop-in volátil de quem já existia continua

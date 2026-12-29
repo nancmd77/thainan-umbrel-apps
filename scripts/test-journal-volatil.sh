@@ -30,6 +30,9 @@ c = c.replace(alvo, '  if [ -n "${TROCAR_NA_REGRAVACAO:-}" ]; then printf "arqui
 alvo = '      log "desfeito sem reiniciar o journald (ele não tinha mudado)"\n'
 assert c.count(alvo) == 1
 c = c.replace(alvo, alvo + '      [ -z "${PAUSA_NA_RECUSA:-}" ] || sleep 3\n')
+alvo = 'sonda=$(sondar) || { log'
+assert c.count(alvo) == 1
+c = c.replace(alvo, 'sonda=$(if [ -n "${FALHA_SONDA_PARTIDA:-}" ]; then exit 124; fi; sondar) || { log')
 open(sys.argv[2], 'w').write(c)
 PY
 # Exercita a função do compose sem nsenter, antes dos cenários que exigem mount namespace.
@@ -146,7 +149,18 @@ EOF
 cat > "$T/bin/rm" <<'EOF'
 #!/bin/bash
 if [ -e "$T/falha-rm" ]; then for a in "$@"; do [ "$a" = /run/systemd/journald.conf.d/90-hark-journal-volatil.conf ] && exit 1; done; fi
+if [ "$#" = 3 ] && [ "$2" = -- ] && [ "$3" = /run/hark-journal-volatil.responsavel ]; then
+  [ ! -e "$T/falha-rm-marcador" ] || exit 1
+  [ ! -e "$T/falha-rm-silenciosa" ] || exit 0
+fi
 exec /bin/rm "$@"
+EOF
+cat > "$T/bin/ln" <<'EOF'
+#!/bin/sh
+if [ -n "${R_SURGIU:-}" ] && [ "$4" = /run/hark-journal-volatil.responsavel ]; then
+  (umask 077; printf 'anterior=persistente\n' > "$4") || exit 1
+fi
+exec /bin/ln "$@"
 EOF
 cat > "$T/bin/stat" <<'EOF'
 #!/bin/sh
@@ -320,6 +334,25 @@ partir; grep -q 'volátil ativo' "$T/o" || falha "não voltou a ativar"
 parar
 [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] && grep -q 'parada ok' "$T/o" || falha "recuperação rc=$rc"
 
+reset "timeout só na sondagem da nova partida preserva o modo original"
+partir; forcar; j0=$(cat /run/fakej.pid); original=$(sha256sum "$R" "$F"); : > "$T/calls"
+FALHA_SONDA_PARTIDA=1 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$R")" = anterior=persistente ] && [ "$(sha256sum "$R" "$F")" = "$original" ] && [ ! -e "$P" ] && [ "$(cat /run/fakej.pid)" = "$j0" ] && [ ! -s "$T/calls" ] || falha "partida rc=$rc"
+grep -q 'sondagem falhou: 124); nada alterado' "$T/o" || falha "log da sondagem"
+partir; grep -q 'volátil ativo' "$T/o" || falha "não voltou a ativar"
+parar
+[ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] && grep -q 'parada ok' "$T/o" || falha "recuperação rc=$rc"
+
+reset "registro publicado por outro escritor entre sondar e criar é preservado"
+R_SURGIU=1 partir
+[ "$(cat "$R")" = anterior=persistente ] && [ "$(stat -c %a "$R")" = 600 ] && grep -q 'volátil ativo' "$T/o" || falha "não usou o registro existente"
+parar
+[ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "parada rc=$rc"
+
+reset "falha ao apagar marcador no fim da parada não anuncia sucesso"
+partir; touch "$T/falha-rm-marcador"; parar
+[ "$rc" != 0 ] && [ -e "$R" ] && [ -e "$P" ] && [ ! -e "$F" ] && [ "$(estado)" = persistente ] && grep -q 'ERRO: não confirmei a remoção' "$T/o" && ! grep -q 'parada ok' "$T/o" || falha "parada rc=$rc"
+
 reset "parada após recusa com ausência confirmada"
 mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-admin.conf"
 PAUSA_NA_RECUSA=1 sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!
@@ -398,6 +431,11 @@ bash "$T/hook" > "$T/o" 2>&1; rc=$?
 rm -f "$T/falha-stat"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "recuperação do hook rc=$rc"
+
+reset "hook confere se o marcador saiu mesmo quando rm devolve sucesso"
+partir; forcar; touch "$T/falha-rm-silenciosa"
+bash "$T/hook" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ -e "$R" ] && [ -e "$P" ] && [ ! -e "$F" ] && [ "$(estado)" = persistente ] && grep -q 'ERRO: não confirmei a remoção' "$T/o" && ! grep -q 'ok: journald' "$T/o" || falha "hook rc=$rc"
 
 reset "hook sem drop-in, com responsabilidade registrada e journald volátil"
 partir; forcar; rm -f "$F"

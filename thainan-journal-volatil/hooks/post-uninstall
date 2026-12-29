@@ -82,6 +82,12 @@ else case "${anterior:-}" in
   *) [ "$e" = persistente ] || { log "ERRO: journald '$e', antes do app era '${anterior:-?}'"; ok=1; } ;;
 esac; fi
 if [ "$ok" = 0 ]; then
-  rm -f "$R" "$P" "$A"; log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
+  for marcador in "$A" "$P" "$R"; do
+    if ! { rm -f -- "$marcador" && saida=$(info "$marcador") && [ "$saida" = ausente ]; }; then
+      log "ERRO: não confirmei a remoção de $marcador"
+      pendencia
+    fi
+  done
+  log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
 fi
 pendencia

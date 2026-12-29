@@ -31,8 +31,6 @@ services:
         # a rede continua a do container (network_mode: none).
         H() { t=$$1; shift; timeout "$$t" nsenter -t 1 -m -- "$$@"; }
         log() { echo "$$(date -u '+%F %T UTC') $$*"; }
-        existe() { H "$$TC" sh -c '[ -e "$$1" ] || [ -L "$$1" ]' _ "$$F"; }
-        nosso() { H "$$TC" sh -c '[ -f "$$1" ] && [ ! -L "$$1" ] && [ "$$(stat -c %u "$$1")" = 0 ] && [ "$$(head -n 1 "$$1")" = "$$2" ]' _ "$$F" "$$MARCA"; }
         # 2 = arquivo alheio; qualquer outra falha impede descartar a responsabilidade.
         remover() {
           H "$$TC" sh -c '
@@ -62,7 +60,6 @@ services:
             printf "%s %s\n" "$$r" "$$f"
           ' _ "$$R" "$$F" "$$MARCA"
         }
-        responsavel() { H "$$TC" test -f "$$R"; }
         geracao() { H "$$TC" systemctl show -p InvocationID --value systemd-journald 2>/dev/null; }
         estado() {
           H 10 sh -c 'p=$$(systemctl show -p MainPID --value systemd-journald) && [ "$${p:-0}" -gt 0 ] || { echo desconhecido; exit 0; }
@@ -163,9 +160,17 @@ services:
             *) [ "$$e" = persistente ] || { log "ERRO: journald '$$e', antes do app era '$${anterior:-?}'"; ok=1; } ;;
           esac; fi
           if [ "$$ok" = 0 ]; then
-            H "$$TC" rm -f "$$R" "$$P" "$$A" || log "aviso: não consegui apagar $$R/$$P/$$A"
-            log "parada ok: journald $$e (antes do app: $${anterior:-?}); /var/log/journal intacto"
-            return 0
+            if H "$$TC" sh -c '
+              for marcador do
+                rm -f -- "$$marcador" || exit 1
+                msg=$$(LC_ALL=C stat -- "$$marcador" 2>&1) && exit 1
+                case "$$msg" in *": No such file or directory") ;; *) exit 1 ;; esac
+              done
+            ' _ "$$A" "$$P" "$$R"; then
+              log "parada ok: journald $$e (antes do app: $${anterior:-?}); /var/log/journal intacto"
+              return 0
+            fi
+            log "ERRO: não confirmei a remoção de $$R/$$P/$$A"
           fi
           registrar_pendencia
         }
@@ -179,33 +184,54 @@ services:
           log "ERRO: o nsenter enxerga outra interface além de lo; nada alterado"; exit 1
         fi
         log "isolamento: nsenter só enxerga lo"
-        if H "$$TC" test -e "$$P"; then log "aviso: recuperação pendente da última parada ($$P); a próxima parada repete"; fi
-
-        if existe && ! nosso; then log "ERRO: $$F já existe e não é do app (arquivo alheio, de outro dono ou symlink); nada alterado"; exit 1; fi
+        sonda=$$(sondar) || { log "ERRO: não consegui verificar o estado do app no host (sondagem falhou: $$?); nada alterado"; exit 1; }
+        case "$$sonda" in
+          'ausente alheio'|'presente alheio') log "ERRO: $$F já existe e não é do app (arquivo alheio, de outro dono ou symlink); nada alterado"; exit 1 ;;
+          'ausente ausente'|'ausente nosso'|'presente ausente'|'presente nosso') ;;
+          *) log "ERRO: não consegui verificar o estado do app no host (resposta inválida); nada alterado"; exit 1 ;;
+        esac
+        r_inicio=$${sonda%% *}; f_inicio=$${sonda#* }
+        if [ "$$f_inicio" = nosso ]; then
+          conteudo_atual=$$(H "$$TC" cat "$$F") || { log "ERRO: não consegui ler $$F; nada alterado"; exit 1; }
+        fi
         # responsabilidade antes da 1ª alteração, com o modo do journald de antes do app (mantém o da 1ª partida)
         criou_r=0
-        if ! responsavel; then
+        if [ "$$r_inicio" = ausente ]; then
           ant=$$(estado)
           case "$$ant" in
             persistente|volatil) ;;
             *) log "ERRO: modo atual do journald não reconhecido ('$$ant'; Storage=none ou journald fora?); sem saber restaurar, nada alterado"; exit 1 ;;
           esac
-          printf 'anterior=%s\n' "$$ant" | H "$$TC" sh -c 'umask 022 && cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$R" \
-            || { log "ERRO: não consegui registrar $$R; nada alterado"; exit 1; }
-          criou_r=1
-        else
-          case "$$(H "$$TC" sed -n 's/^anterior=//p' "$$R")" in
+          publicado=0
+          printf 'anterior=%s\n' "$$ant" | H "$$TC" sh -c '
+            umask 022
+            t=$$(mktemp "$$1.XXXXXX") || exit 1
+            trap '\''rm -f -- "$$t"'\'' EXIT
+            cat > "$$t" && chmod 0644 "$$t" || exit 1
+            if ln -T -- "$$t" "$$1"; then exit 0; fi
+            [ -f "$$1" ] && [ ! -L "$$1" ] && exit 2
+            exit 1
+          ' _ "$$R" || publicado=$$?
+          case "$$publicado" in
+            0) criou_r=1 ;;
+            2) ;; # outro escritor publicou primeiro; valide o registro dele abaixo
+            *) log "ERRO: não consegui registrar $$R; não sigo"; exit 1 ;;
+          esac
+        fi
+        if [ "$$criou_r" = 0 ]; then
+          ant=$$(H "$$TC" sh -c '[ -f "$$1" ] && [ ! -L "$$1" ] && sed -n "s/^anterior=//p" "$$1"' _ "$$R") || { log "ERRO: não consegui ler o registro $$R; nada alterado"; exit 1; }
+          case "$$ant" in
             persistente|volatil) ;;
             *) log "ERRO: registro $$R inválido; não sigo"; exit 1 ;;
           esac
         fi
-        log "responsabilidade: $$(H "$$TC" cat "$$R" 2>/dev/null)"
+        log "responsabilidade: anterior=$$ant"
         mudou=0
-        if ! existe; then
-          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && mkdir -p "$$(dirname "$$1")" && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && ln "$$t" "$$1"; r=$$?; rm -f "$$t"; exit $$r' _ "$$F" \
+        if [ "$$f_inicio" = ausente ]; then
+          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && mkdir -p "$$(dirname "$$1")" && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && ln -T -- "$$t" "$$1"; r=$$?; rm -f "$$t"; exit $$r' _ "$$F" \
             || { log "ERRO: não consegui criar $$F; desfazendo"; limpar; exit 1; }
           mudou=1
-        elif [ "$$(H "$$TC" cat "$$F")" != "$$CONTEUDO" ]; then
+        elif [ "$$conteudo_atual" != "$$CONTEUDO" ]; then
           escrita=0
           printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c '
             [ -f "$$1" ] && [ ! -L "$$1" ] || exit 2
