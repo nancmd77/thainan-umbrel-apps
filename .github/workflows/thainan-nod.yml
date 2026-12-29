@@ -8,11 +8,14 @@ name: thainan-nod (robô diário de release do Nod)
 #   2. trava: deployment/self-host/compose.yaml, .env.example e docker-proxy.mjs (vai na imagem runtime, que recebe o
 #      socket Docker do host) do upstream iguais a thainan-nod/image/upstream-pins.sha256
 #      (se mudaram, o modelo do compose precisa de revisão humana: abre issue e não publica);
-#   3. publish (único job com escrita): confere que a main ainda está no SHA que o detect leu (senão aborta),
-#      builda server, browser, workspace (Dockerfiles do upstream) e runtime (node do compose upstream +
-#      docker-proxy.mjs) com tags <nome>-<commit curto> e <nome>-<versão>, gera o compose do modelo com digests,
-#      compose-check, commit, gitleaks, reconfere o SHA da main e faz push atômico de main + tag anotada
-#      thainan-nod-v<versão> (push sem rebase: se a main andou, o push é recusado e nada é publicado).
+#   3. build (contents: read + packages: write): confere que a main ainda está no SHA lido pelo detect, builda em
+#      sequência server, browser, workspace (Dockerfiles do upstream) e runtime (node do compose upstream +
+#      docker-proxy.mjs) com tags <nome>-<commit curto> e <nome>-<versão> e passa os 4 digests como outputs;
+#   4. publish (contents: write, sem packages): reconfere a main, checkout do SHA exato, apply (valida os digests),
+#      compose-check e .github/scripts/thainan_nod_publish.sh (commit, gitleaks, main ainda no SHA, tag livre,
+#      push --atomic de main + tag anotada com --force-with-lease=refs/heads/main:<sha>, sem rebase).
+# O GHCR não é atômico com a loja: se a lease, o push ou qualquer conferência recusar, a loja não muda (nem main nem
+# tag), mas as tags de imagem já enviadas pelo build podem sobrar no GHCR. Não há rollback delas.
 # Falha: issue com label nod-robo (dedup por título); run seguinte que passa fecha as abertas.
 # O commit usa GITHUB_TOKEN, que não dispara outros workflows (sem laço). Topo: contents: read; checkouts sem credencial.
 # Disparo manual: force=true refaz a release atual como <versão>-rN (ex.: mudou o modelo do compose); tag escolhe release.
@@ -65,7 +68,7 @@ jobs:
         run: |
           echo "store_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           python3 .github/scripts/thainan_nod.py detect
-      - name: Trava - compose e .env do self-host upstream não mudaram
+      - name: Trava - compose, .env e docker-proxy.mjs do self-host upstream não mudaram
         if: steps.detect.outputs.changed == 'true'
         env:
           CURRENT: ${{ steps.detect.outputs.current }}
@@ -73,7 +76,7 @@ jobs:
         run: |
           if ! bash .github/scripts/check-upstream-pins.sh n8n-io/nod "$CURRENT" "$LATEST" \
               thainan-nod/image/upstream-pins.sha256 "$RUNNER_TEMP/pins-issue.md"; then
-            sed -i 's/thainan-openbot/thainan-nod/g; s/os patches do/o modelo do compose do/g' "$RUNNER_TEMP/pins-issue.md" 2>/dev/null || true
+            sed -i 's/thainan-openbot/thainan-nod/g; s/os patches do/o modelo do compose e o docker-proxy.mjs (imagem runtime, com o socket Docker do host) do/g' "$RUNNER_TEMP/pins-issue.md" 2>/dev/null || true
             exit 1
           fi
       - name: Guardar corpo da trava para a issue
@@ -84,34 +87,29 @@ jobs:
           path: ${{ runner.temp }}/pins-issue.md
           if-no-files-found: ignore
 
-  publish:
+  build:
     needs: detect
     if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
-      contents: write # commit + tag na main
-      packages: write # imagens em ghcr.io/nancmd77/thainan-nod
+      contents: read
+      packages: write # só as imagens em ghcr.io/nancmd77/thainan-nod; sem escrita na loja
+    outputs:
+      digest_server: ${{ steps.digests.outputs.server }}
+      digest_browser: ${{ steps.digests.outputs.browser }}
+      digest_workspace: ${{ steps.digests.outputs.workspace }}
+      digest_runtime: ${{ steps.digests.outputs.runtime }}
     env:
       STORE_SHA: ${{ needs.detect.outputs.store_sha }}
       SHORT: ${{ needs.detect.outputs.short }}
       VERSION: ${{ needs.detect.outputs.version }}
     steps:
-      - name: Main ainda no SHA que o detect e a trava validaram
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Main ainda no SHA que o detect e a trava validaram (antes do build)
         run: |
           [[ "$STORE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "store_sha inválido: $STORE_SHA"; exit 1; }
-          atual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          [ "$atual" = "$STORE_SHA" ] || { echo "main andou: detect leu $STORE_SHA, agora $atual; nada publicado (o próximo run refaz)."; exit 1; }
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.detect.outputs.store_sha }}
-          fetch-depth: 1
-          persist-credentials: false # credencial só no passo do push
-      - name: Checkout é o SHA validado
-        run: |
-          [ "$(git rev-parse HEAD)" = "$STORE_SHA" ] || { echo "checkout em $(git rev-parse HEAD), esperado $STORE_SHA"; exit 1; }
+          atual=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          [ "$atual" = "$STORE_SHA" ] || { echo "main andou: detect leu $STORE_SHA, agora $atual; nada buildado (o próximo run refaz)."; exit 1; }
       - uses: actions/checkout@v4
         with:
           repository: n8n-io/nod
@@ -180,17 +178,55 @@ jobs:
           tags: |
             ghcr.io/nancmd77/thainan-nod:runtime-${{ env.SHORT }}
             ghcr.io/nancmd77/thainan-nod:runtime-${{ env.VERSION }}
-      - name: Aplicar versão nova (sem commit)
+      - id: digests
+        name: Digests (validados aqui e de novo no apply)
         env:
-          TAG: ${{ needs.detect.outputs.tag }}
+          D_SERVER: ${{ steps.server.outputs.digest }}
+          D_BROWSER: ${{ steps.browser.outputs.digest }}
+          D_WORKSPACE: ${{ steps.workspace.outputs.digest }}
+          D_RUNTIME: ${{ steps.runtime.outputs.digest }}
+        run: |
+          for n in server browser workspace runtime; do
+            v="D_${n^^}"; d=${!v}
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "digest inválido para $n: '$d'"; exit 1; }
+            echo "$n=$d" >> "$GITHUB_OUTPUT"
+            echo "$n $d" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  publish:
+    needs: [detect, build]
+    if: needs.detect.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # commit + tag na main; sem packages
+    env:
+      STORE_SHA: ${{ needs.detect.outputs.store_sha }}
+      VERSION: ${{ needs.detect.outputs.version }}
+      TAG: ${{ needs.detect.outputs.tag }}
+    steps:
+      - name: Main ainda no SHA que o detect validou (antes de mexer na loja)
+        run: |
+          [[ "$STORE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "store_sha inválido: $STORE_SHA"; exit 1; }
+          atual=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          [ "$atual" = "$STORE_SHA" ] || { echo "main andou: detect leu $STORE_SHA, agora $atual; loja não mudou (imagens do build podem sobrar no GHCR)."; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.detect.outputs.store_sha }}
+          fetch-depth: 1
+          persist-credentials: false # credencial só no git push do thainan_nod_publish.sh
+      - name: Checkout é o SHA validado
+        run: |
+          [ "$(git rev-parse HEAD)" = "$STORE_SHA" ] || { echo "checkout em $(git rev-parse HEAD), esperado $STORE_SHA"; exit 1; }
+      - name: Aplicar versão nova (sem commit; o apply valida os 4 digests)
+        env:
           COMMIT: ${{ needs.detect.outputs.commit }}
           RELEASE_URL: ${{ needs.detect.outputs.release_url }}
-          DIGEST_SERVER: ${{ steps.server.outputs.digest }}
-          DIGEST_BROWSER: ${{ steps.browser.outputs.digest }}
-          DIGEST_WORKSPACE: ${{ steps.workspace.outputs.digest }}
-          DIGEST_RUNTIME: ${{ steps.runtime.outputs.digest }}
+          DIGEST_SERVER: ${{ needs.build.outputs.digest_server }}
+          DIGEST_BROWSER: ${{ needs.build.outputs.digest_browser }}
+          DIGEST_WORKSPACE: ${{ needs.build.outputs.digest_workspace }}
+          DIGEST_RUNTIME: ${{ needs.build.outputs.digest_runtime }}
         run: |
-          for n in SERVER BROWSER WORKSPACE RUNTIME; do v="DIGEST_$n"; echo "${n,,} ${!v}" >> "$GITHUB_STEP_SUMMARY"; done
           python3 .github/scripts/thainan_nod.py apply
           git --no-pager diff --stat
       - name: Validar o compose (app_proxy com imagem só para o teste)
@@ -202,35 +238,21 @@ jobs:
           grep -q 'NOD_PUBLIC_URL: https://nod.thainancaldeira.com.br' thainan-nod/docker-compose.yml
           grep -q '"4310:4310"' thainan-nod/docker-compose.yml
           echo "compose OK"
-      - name: Commit, gitleaks, reconferência do SHA da main, tag e push atômico
-        env:
-          TAG: ${{ needs.detect.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
+      - name: gitleaks (sha256 fixo)
         run: |
-          git config user.name "appstore-bot"
-          git config user.email "appstore-bot@users.noreply.github.com"
-          git add -A thainan-nod
-          git commit -m "auto-update: thainan-nod -> $VERSION (Nod $TAG)"
-          [ "$(git rev-parse HEAD~1)" = "$STORE_SHA" ] || { echo "commit não é filho de $STORE_SHA"; exit 1; }
           curl -sSfL -o /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
           tar xzf /tmp/gitleaks.tgz -C /tmp gitleaks
-          /tmp/gitleaks git --no-banner --redact --log-opts="-1" . || { echo "Segredo detectado no commit; nada publicado."; exit 1; }
-          atual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          [ "$atual" = "$STORE_SHA" ] || { echo "main andou durante o run ($STORE_SHA -> $atual); nada publicado."; exit 1; }
-          git tag -a "thainan-nod-v$VERSION" -m "thainan-nod $VERSION (Nod $TAG)"
-          # sem rebase: o push só é fast-forward se a main continua em STORE_SHA; a lease recusa qualquer outra.
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          # credencial por variável de ambiente do git (fora do argv e do .git/config), só neste comando
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push --atomic \
-            --force-with-lease="refs/heads/main:$STORE_SHA" \
-            "https://github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/main "refs/tags/thainan-nod-v$VERSION"
+      - name: Commit, gitleaks, main ainda em STORE_SHA, tag livre, push atômico com lease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITLEAKS_BIN: /tmp/gitleaks
+        run: |
+          bash .github/scripts/thainan_nod_publish.sh
           echo "publicado thainan-nod $VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   aviso:
-    needs: [detect, publish]
+    needs: [detect, build, publish]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -259,12 +281,13 @@ jobs:
           titulo="Nod ${TAG:-upstream}: atualização automática falhou"
           {
             echo "O robô do thainan-nod falhou; a versão do app na loja não mudou (o push de main + tag é o último passo e é atômico)."
+            echo "Imagens que o job build já tenha enviado ao GHCR (tags <nome>-<commit>/<nome>-<versão>) podem ter sobrado lá; não há rollback delas."
             echo
             echo "Log: $RUN_URL"
             if [ -s pins/pins-issue.md ]; then
               titulo="Nod ${TAG:-upstream}: compose/.env do self-host upstream mudaram"
               echo
-              echo "Revise thainan-nod/image/docker-compose.template.yml contra o compose novo e só depois atualize thainan-nod/image/upstream-pins.sha256."
+              echo "Revise thainan-nod/image/docker-compose.template.yml contra o compose e o .env.example novos e o deployment/self-host/docker-proxy.mjs novo (vai na imagem runtime, que recebe o socket Docker do host); só depois atualize thainan-nod/image/upstream-pins.sha256."
               echo
               cat pins/pins-issue.md
             fi
