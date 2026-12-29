@@ -1,7 +1,35 @@
 #!/bin/sh
 # llm (nginx): único caminho dos testadores pra fora. Só POST /v1/responses e GET /v1/models do CLIProxy.
 # A chave fica só aqui (data/segredos/cliproxy-key) e vai no Authorization; o testador manda um valor fictício.
-espera() { echo "llm: $*" >&2; sleep 30; exit 1; }
+STATUS=${LLM_STATUS_DIR:-/llm}
+publica() (
+  umask 022
+  tmp=$STATUS/.$1.$$
+  trap 'rm -f "$tmp"' EXIT
+  printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$STATUS/$1"
+)
+
+# O nginx -t sozinho não prova que o processo abriu a porta. Confirme via HTTP
+# na própria tnet, sem chamar o upstream; renove a prova para sondas que iniciem depois.
+if [ "${1:-}" = verifica ]; then
+  IFS=' ' read -r lip cidr inicio 2>/dev/null < "$STATUS/inicio" || exit 1
+  resposta=$(wget -Y off -T 2 -S -O /dev/null "http://$lip:8317/" 2>&1) || :
+  if ! printf '%s\n' "$resposta" | grep -q '^[[:space:]]*HTTP/1\.[01] 404 '; then
+    rm -f "$STATUS/pronto"
+    exit 1
+  fi
+  [ "$(cat "$STATUS/inicio" 2>/dev/null)" = "$lip $cidr $inicio" ] || exit 1
+  publica pronto "$lip $cidr $inicio $(date +%s)"
+  exit $?
+fi
+
+espera() {
+  echo "llm: $*" >&2
+  publica motivo "$*" || echo 'llm: não gravou o motivo' >&2
+  sleep 30
+  exit 1
+}
+rm -f "$STATUS/inicio" "$STATUS/pronto" "$STATUS/motivo" || espera 'não limpou a prontidão anterior'
 
 # Compose registra o nome do serviço também na default. Use um alias exclusivo da tnet.
 DNS=$(nslookup llm-tnet 127.0.0.11 2>/dev/null) || espera 'sem IP na tnet'
@@ -67,5 +95,6 @@ server {
 }
 CONF
 nginx -t >/dev/null 2>&1 || espera 'configuração do nginx inválida'
+publica inicio "$LIP $CIDR $(date +%s)" || espera 'não gravou o início do nginx'
 echo "llm: tnet $LIP ($CIDR), upstream $HOSTH"
 exec nginx -g 'daemon off;'

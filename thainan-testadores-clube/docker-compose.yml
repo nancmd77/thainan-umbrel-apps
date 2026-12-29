@@ -73,13 +73,15 @@ services:
         RAW_BASE=$${RAW_BASE:-https://raw.githubusercontent.com}
         REF=$${BIN_REF:-PENDENTE}
         mkdir -p "$${D}/incoming" "$${D}/run/env" "$${D}/run/pub" "$${D}/run/build" "$${D}/opt" "$${D}/cache" \
-                 "$${D}/segredos" "$${D}/www" "$${D}/testers/jobs/feitos" "$${D}/testers/out" "$${D}/testers/fixtures"
+                 "$${D}/segredos" "$${D}/www/llm" "$${D}/testers/jobs/feitos" "$${D}/testers/out" "$${D}/testers/fixtures"
         mkdir -p "$${D}/pgdata" "$${D}/compilados"
         touch "$${D}/run/pub/rodada.lock"
         chown -hR 1000:1000 "$${D}/incoming" "$${D}/run" "$${D}/opt" "$${D}/cache" "$${D}/www" "$${D}/testers" "$${D}/compilados"
         chmod 755 "$${D}/run/env"
         chown root:root "$${D}/segredos"
         chmod 700 "$${D}/segredos"
+        chown -hR root:root "$${D}/www/llm"
+        chmod 755 "$${D}/www/llm"
 
         destino=$$D/bin
         anterior=$$D/.bin-anterior
@@ -189,6 +191,7 @@ services:
       - ${APP_DATA_DIR}/data/opt:/data/opt
       - ${APP_DATA_DIR}/data/cache:/data/cache
       - ${APP_DATA_DIR}/data/www:/data/www
+      - ${APP_DATA_DIR}/data/www/llm:/data/www/llm:ro
       - ${APP_DATA_DIR}/data/testers:/testers-ro:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
     environment:
@@ -338,36 +341,31 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/segredos:/segredos:ro
       - ${APP_DATA_DIR}/data/bin:/app-bin:ro
-    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/llm.sh ]; then sh /app-bin/llm.sh; fi; sleep 10; done"]
+      - ${APP_DATA_DIR}/data/www/llm:/llm
+    entrypoint: ["/bin/sh", "-c", "while :; do if [ -f /app-bin/llm.sh ]; then sh /app-bin/llm.sh; fi; rm -f /llm/inicio /llm/pronto; sleep 10; done"]
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/app-bin/llm.sh", "verifica"]
+      interval: 2s
+      timeout: 3s
+      retries: 3
 
   # Prova negativa: na rede principal o nginx não deve nem aceitar a conexão.
   sonda:
     image: busybox:1.37
     restart: "no"
+    user: "1000:1000"
     mem_limit: 16m
     networks: [default]
     depends_on:
       llm:
         condition: service_started
+        restart: true
     volumes:
       - ${APP_DATA_DIR}/data/www:/data/www
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        resultado='INCONCLUSIVO (não confirmou recusa de conexão)'
-        for n in 1 2 3 4 5; do
-          if resposta=$$(wget -T 5 -O - http://thainan-testadores-clube_llm_1:8317/v1/models 2>&1); then
-            resultado='RESPONDEU (FALHA DE SEGURANÇA)'
-            break
-          fi
-          case "$$resposta" in
-            *'server returned error:'*) resultado='RESPONDEU (FALHA DE SEGURANÇA)'; break ;;
-            *'Connection refused'*) resultado='RECUSADO (ok)' ;;
-            *) resultado='INCONCLUSIVO (não confirmou recusa de conexão)' ;;
-          esac
-          [ "$$n" = 5 ] || sleep 5
-        done
-        printf 'sonda rede principal: %s\n' "$$resultado" > /data/www/sonda.txt
+      - ${APP_DATA_DIR}/data/www/llm:/llm:ro
+      - ${APP_DATA_DIR}/data/bin:/app-bin:ro
+    entrypoint: ["/bin/sh", "/app-bin/sonda.sh"]
+    command: ["/llm", "/data/www/sonda.txt", "8317", "60", "llm", "thainan-testadores-clube_llm_1"]
 
   # Testadores: wat + Chromium + Pi. Sem segredo, sem internet (só tnet), sem docker.sock.
   testers:
