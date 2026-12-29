@@ -12,7 +12,8 @@ from . import __version__
 
 USER_AGENT = f"thainan-vagas-clube/{__version__} (+https://clube.thainancaldeira.com.br)"
 ERROS_HTTP = (OSError, HTTPException, ValueError)
-DOMINIOS_SOCIAIS = ("x.com", "twitter.com", "threads.com", "threads.net", "xcancel.com", "x.latent.space")
+DOMINIOS_SOCIAIS = ("x.com", "twitter.com", "threads.com", "threads.net", "xcancel.com", "x.latent.space",
+                    "teapawt.org", "xitter.cf")
 
 
 class SemRedirect(HTTPRedirectHandler):

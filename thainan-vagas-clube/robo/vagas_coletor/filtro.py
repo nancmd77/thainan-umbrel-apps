@@ -12,7 +12,11 @@ EDICAO = re.compile(r"\b(?:editor(?:a)?|edicao de videos?|video editing|videomak
                     r"clipper|capcut|premiere|after effects|davinci|thumbnail)\b")
 CONTRATACAO = re.compile(r"\b(?:procuro|procura se|contratando|contrato|vagas?|freelas?|preciso de|busco|hiring|looking for)\b")
 OFERECIMENTO = re.compile(r"\b(?:for hire|faco edicao|edito seus videos|portfolio aberto|estou disponivel|aceito freelas|"
-                          r"open for work|dm for edits)\b")
+                          r"tenho interesse|me interessa|sou (?:(?:o|a|um|uma) )?(?:[^\W_]+ )?editora?|"
+                          r"sou (?:videomaker|webdesigner|designer)|procurando (?:uma )?vaga|"
+                          r"procurando (?:um )?(?:trabalho|emprego)|meu (?:portfolio|portifolio)|mi portafolio|"
+                          r"eu desenvolvo|trabalho com edicao|open for work|dm for edits|"
+                          r"looking for a (?:(?:video )?editing )?(?:role|job|position)|if you re hiring|hire me)\b")
 GOLPE = re.compile(r"\b(?:taxa|pague|pix pra comecar|pix para comecar|teste gratis|curso obrigatorio|deposito)\b")
 
 

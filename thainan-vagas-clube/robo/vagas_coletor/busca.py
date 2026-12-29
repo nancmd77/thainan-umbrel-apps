@@ -6,15 +6,20 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from email.utils import parsedate_to_datetime
+from math import isfinite
 from pathlib import Path
+from sys import float_info
 
 from . import datas, rede
 
 BASE = "http://thainan-freellmapi_web_1:3001/v1"
 CONSULTAS = Path(__file__).resolve().parents[1] / "consultas.json"
 COTAS = {"parallel-search": 24, "firecrawl-search": 6, "exa-search": 16, "brave-search": 12, "keenable-search": 12}
-FRESCOS = ("parallel-search", "firecrawl-search")
-COBERTURA = ("exa-search", "brave-search")
+FIRECRAWL = "firecrawl-search"
+PARALLEL = "parallel-search"
+PAUSA_MINIMA_429 = 30
+ESPERA_MAXIMA_RETRY = 60
+RESERVAS = ("exa-search", "brave-search", "keenable-search")
 AFTER = re.compile(r"(?<!\S)after:\S+", re.IGNORECASE)
 THREADS = re.compile(r"(?<!\S)site:(?:www\.)?threads\.(?:com|net)(?!\S)", re.IGNORECASE)
 
@@ -43,6 +48,14 @@ def ler_cotas(valor):
     return {**COTAS, **ajustes}
 
 
+def ler_firecrawl_por_rodada(valor):
+    if valor is None:
+        return 1
+    if not re.fullmatch(r"[0-9]|10", valor):
+        raise ValueError("FIRECRAWL_POR_RODADA inválido")
+    return int(valor)
+
+
 class Cotas:
     def __init__(self, banco, limites):
         self.banco, self.limites = banco, limites
@@ -53,6 +66,9 @@ class Cotas:
             );
             CREATE TABLE IF NOT EXISTS rodizio (id INTEGER PRIMARY KEY, rodadas INTEGER NOT NULL);
             INSERT OR IGNORE INTO rodizio VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS limites_429 (
+                motor TEXT PRIMARY KEY, recebido_em TEXT NOT NULL, pausa REAL NOT NULL
+            );
         """)
 
     def iniciar(self, instante):
@@ -83,6 +99,34 @@ class Cotas:
             self.banco.execute("UPDATE cotas SET usadas = usadas - 1 WHERE dia = ? AND motor = ? AND usadas > 0",
                                (_dia(instante), motor))
 
+    def prazos_429(self, instante):
+        ativos, remover = {}, []
+        for motor, texto, pausa in self.banco.execute("SELECT motor, recebido_em, pausa FROM limites_429"):
+            recebido_em = datas.ler_data(texto)
+            if (motor in self.limites and recebido_em is not None and isinstance(pausa, (int, float))
+                    and isfinite(pausa) and pausa >= 0 and _segue_limitado(instante, recebido_em, pausa)):
+                ativos[motor] = recebido_em, float(pausa)
+            else:
+                remover.append((motor,))
+        if remover:
+            with self.banco:
+                self.banco.executemany("DELETE FROM limites_429 WHERE motor IS ?", remover)
+        return ativos
+
+    def gravar_prazo(self, motor, recebido_em, pausa):
+        # Retry-After inteiro pode exceder a faixa do SQLite REAL sem mudar a liberação na virada do dia.
+        if isinstance(pausa, int):
+            pausa = float(min(pausa, float_info.max))
+        with self.banco:
+            self.banco.execute("""
+                INSERT INTO limites_429 (motor, recebido_em, pausa) VALUES (?, ?, ?)
+                ON CONFLICT (motor) DO UPDATE SET recebido_em = excluded.recebido_em, pausa = excluded.pausa
+            """, (motor, datas.iso(recebido_em), pausa))
+
+    def liberar_prazo(self, motor):
+        with self.banco:
+            self.banco.execute("DELETE FROM limites_429 WHERE motor = ?", (motor,))
+
 
 def nao_enviada(exc):
     # Só o que comprovadamente não saiu do Nonve: conexão recusada ou nome não resolvido.
@@ -95,20 +139,16 @@ def _dia(instante):
     return instante.astimezone(datas.SAO_PAULO).date().isoformat()
 
 
+def _segue_limitado(agora, recebido_em, pausa):
+    return _dia(agora) == _dia(recebido_em) and (agora - recebido_em).total_seconds() < pausa
+
+
 def consulta_motor(consulta, motor, instante):
     consulta = AFTER.sub("", consulta).strip()
-    if motor in FRESCOS:
+    if motor in (FIRECRAWL, PARALLEL):
         ontem = instante.astimezone(datas.SAO_PAULO).date() - timedelta(days=1)
         return f"{consulta} after:{ontem.isoformat()}"
     return consulta
-
-
-def motores(consulta, rodizio):
-    f, c = FRESCOS[rodizio % 2], COBERTURA[rodizio % 2]
-    restantes = (FRESCOS[1 - rodizio % 2], COBERTURA[1 - rodizio % 2], "keenable-search")
-    if THREADS.search(consulta):
-        return c, f, restantes[1], restantes[0], restantes[2]
-    return f, c, *restantes
 
 
 def retry_after(valor, instante):
@@ -116,13 +156,22 @@ def retry_after(valor, instante):
         return 1
     try:
         if valor.isascii() and valor.isdecimal():
-            return min(60, int(valor.lstrip("0")[:3] or "0"))
+            return int(valor.lstrip("0") or "0")
         alvo = parsedate_to_datetime(valor)
         if alvo.tzinfo is None:
             alvo = alvo.replace(tzinfo=timezone.utc)
-        return max(0, min(60, (alvo - instante).total_seconds()))
+        return max(0, (alvo - instante).total_seconds())
     except (ValueError, TypeError, OverflowError):
         return 1
+
+
+def _429_local(resposta):
+    try:
+        corpo = rede.ler_json(rede.ler_bytes(resposta, 64 * 1024))
+    except rede.ERROS_HTTP:
+        return False
+    erro = corpo.get("error") if isinstance(corpo, dict) else None
+    return isinstance(erro, dict) and erro.get("code") == "search_keys_cooling_down"
 
 
 @dataclass
@@ -133,55 +182,88 @@ class Coleta:
     sem_cota: int = 0
 
 
-def coletar(consultas, cotas, base, chave):
+def coletar(consultas, cotas, base, chave, *, firecrawl_por_rodada=1):
     url = rede.destino(base, "/search")
     headers = {"Authorization": "Bearer " + chave, "Content-Type": "application/json"}
-    rodada = cotas.iniciar(datas.agora())
-    indice = rodada % len(consultas)
+    indice = cotas.iniciar(datas.agora()) % len(consultas)
+    # O prazo fica no banco para valer entre rodadas.
+    limitados = cotas.prazos_429(datas.agora())
+    fila = consultas[indice:] + consultas[:indice]
     coleta = Coleta()
-    limitados = set()
-    for i, consulta in enumerate(consultas[indice:] + consultas[:indice]):
-        sucessos = 0
-        for motor in motores(consulta, rodada + (indice + i) % len(consultas)):
-            if motor in limitados:
-                continue
-            for tentativa in range(2):
-                instante = datas.agora()
-                if not cotas.reservar(motor, instante):
-                    coleta.sem_cota += 1
-                    break
-                dados = {"query": consulta_motor(consulta, motor, instante), "max_results": 10, "engine": motor}
-                try:
-                    with rede.abrir(url, corpo=rede.json_bytes(dados), headers=headers, timeout=30) as resposta:
-                        codigo = resposta.getcode()
-                        if codigo == 200:
-                            d = rede.ler_json(rede.ler_bytes(resposta, 1024 * 1024))
-                            if not isinstance(d, dict) or not isinstance(d.get("results"), list):
-                                raise ValueError("resultados inválidos")
-                            coleta.resultados.extend(d["results"][:10])
-                            coleta.respostas += 1
-                            sucessos += 1
-                            break
-                        espera = retry_after(resposta.headers.get("Retry-After"), datas.agora()) if codigo == 429 else None
-                except rede.ERROS_HTTP as exc:
-                    if nao_enviada(exc):
-                        cotas.devolver(motor, instante)
-                    coleta.erros += 1
-                    break
-                if espera is not None:
-                    # 429: devolve a reserva. Suposição (não confirmada em doc dos motores): pedido recusado por
-                    # limite não é cobrado pelo motor, padrão comum dos provedores. Se um motor cobrar 429,
-                    # o teto local passa a subestimar o uso dele; tirar esta linha resolve.
-                    # Decide a repetição antes de devolver: com a cota esgotada nesta reserva, 429 não espera
-                    # nem repete (mesmo comportamento de antes da devolução).
-                    repete = tentativa == 0 and cotas.saldo(motor, datas.agora())
-                    cotas.devolver(motor, instante)
-                    if repete:
-                        time.sleep(espera)
-                        continue
-                    limitados.add(motor)
-                coleta.erros += 1
+    saldo_firecrawl = firecrawl_por_rodada
+
+    def tem_saldo_na_rodada(motor):
+        return motor != FIRECRAWL or saldo_firecrawl > 0
+
+    def buscar(consulta, motor):
+        nonlocal saldo_firecrawl
+        if motor in limitados:
+            recebido_em, pausa = limitados[motor]
+            if _segue_limitado(datas.agora(), recebido_em, pausa):
+                return False
+            del limitados[motor]
+            cotas.liberar_prazo(motor)
+        if not tem_saldo_na_rodada(motor):
+            return False
+
+        def devolver(instante):
+            nonlocal saldo_firecrawl
+            cotas.devolver(motor, instante)
+            if motor == FIRECRAWL:
+                saldo_firecrawl += 1
+
+        for tentativa in range(2):
+            instante = datas.agora()
+            if not cotas.reservar(motor, instante):
+                coleta.sem_cota += 1
+                return False
+            if motor == FIRECRAWL:
+                saldo_firecrawl -= 1
+            dados = {"query": consulta_motor(consulta, motor, instante), "max_results": 10, "engine": motor}
+            recebeu_resposta = False
+            try:
+                with rede.abrir(url, corpo=rede.json_bytes(dados), headers=headers, timeout=30) as resposta:
+                    recebeu_resposta = True
+                    codigo = resposta.getcode()
+                    if codigo == 200:
+                        d = rede.ler_json(rede.ler_bytes(resposta, 1024 * 1024))
+                        if not isinstance(d, dict) or not isinstance(d.get("results"), list):
+                            raise ValueError("resultados inválidos")
+                        coleta.resultados.extend(d["results"][:10])
+                        coleta.respostas += 1
+                        return True
+                    if codigo == 429:
+                        recebido_em = datas.agora()
+                        espera = retry_after(resposta.headers.get("Retry-After"), recebido_em)
+                        local = _429_local(resposta)
+            except rede.ERROS_HTTP as exc:
+                if not recebeu_resposta and nao_enviada(exc):
+                    devolver(instante)
                 break
+            if codigo == 429:
+                # Decide a repetição antes de devolver: com a cota esgotada nesta reserva, não espera nem repete.
+                repete = (tentativa == 0 and espera <= ESPERA_MAXIMA_RETRY
+                          and tem_saldo_na_rodada(motor) and cotas.saldo(motor, datas.agora()))
+                # Só o 429 local comprovado não tentou nenhum provedor; o agregado pode ter sido cobrado.
+                if local:
+                    devolver(instante)
+                if repete:
+                    time.sleep(espera)
+                    continue
+                pausa = max(espera, PAUSA_MINIMA_429)
+                limitados[motor] = recebido_em, pausa
+                cotas.gravar_prazo(motor, recebido_em, pausa)
+            break
+        coleta.erros += 1
+        return False
+
+    # Só a fila do Firecrawl prioriza Threads; nos demais motores vale o rodízio original.
+    indices_firecrawl = sorted(range(len(fila)), key=lambda i: not THREADS.search(fila[i]))
+    frescas = {i for i in indices_firecrawl if buscar(fila[i], FIRECRAWL)}
+    for i, consulta in enumerate(fila):
+        sucessos = int(i in frescas)
+        for motor in (PARALLEL, *RESERVAS):
+            sucessos += buscar(consulta, motor)
             if sucessos == 2:
                 break
     return coleta

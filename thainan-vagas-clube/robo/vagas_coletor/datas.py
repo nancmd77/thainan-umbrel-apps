@@ -12,6 +12,8 @@ except ZoneInfoNotFoundError:
 
 
 EPOCA = datetime(1970, 1, 1, tzinfo=timezone.utc)
+LANCAMENTO_THREADS = datetime(2023, 7, 5, tzinfo=timezone.utc)
+BASE64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 
 def agora():
@@ -39,8 +41,24 @@ def ler_data(texto):
     return None
 
 
-def do_threads(resultado):
-    return ler_data(resultado.get("published_date")) or ler_data(resultado.get("publishedDate"))
+def _data_codigo_threads(codigo, instante):
+    if len(codigo) < 11:
+        return None
+    numero = 0
+    for caractere in codigo[:11]:
+        digito = BASE64_URL.find(caractere)
+        if digito < 0:
+            return None
+        numero = numero * 64 + digito
+    data = EPOCA + timedelta(milliseconds=(numero >> 23) + 1314220021721)
+    if LANCAMENTO_THREADS <= data <= instante + timedelta(minutes=10):
+        return data
+    return None
+
+
+def do_threads(codigo, resultado, instante):
+    return (_data_codigo_threads(codigo, instante) or ler_data(resultado.get("published_date"))
+            or ler_data(resultado.get("publishedDate")))
 
 
 def recente(postado_em, instante):

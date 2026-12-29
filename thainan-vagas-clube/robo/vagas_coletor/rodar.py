@@ -26,7 +26,8 @@ def candidatos(resultados, banco, instante, contas):
     for resultado in resultados:
         if not isinstance(resultado, dict) or not (post := limpeza.canonicalizar(resultado.get("url"))):
             continue
-        publicado = datas.do_x(post.post_id) if post.rede == "x" else datas.do_threads(resultado)
+        publicado = (datas.do_x(post.post_id) if post.rede == "x"
+                     else datas.do_threads(post.post_id, resultado, instante))
         # Um resultado sem data não pode esconder uma data real fora da janela.
         visto = banco.observar(post, publicado, instante)
         if not datas.recente(visto.postado_em, instante):
@@ -34,24 +35,24 @@ def candidatos(resultados, banco, instante, contas):
             continue
         if publicado and not datas.recente(publicado, instante):
             continue
-        titulo, trecho = limpeza.trechos(resultado)
+        titulo, trecho, links = limpeza.trechos(resultado, post.rede, com_links=True)
         sinais = filtro.avaliar(titulo, trecho)
         anterior = posts.get(post.chave)
         if anterior is None:
-            posts[post.chave] = (post, visto, titulo, trecho, sinais)
+            posts[post.chave] = (post, visto, titulo, trecho, sinais, links)
         else:
             # As fontes variam no trecho. Preserva a melhor evidência e o alerta de qualquer fonte.
-            p, _, t, tr, s = anterior
+            p, _, t, tr, s, urls = anterior
             if (sinais is not None, len(trecho), len(titulo)) > (s is not None, len(tr), len(t)):
-                p, t, tr = post, titulo, trecho
+                p, t, tr, urls = post, titulo, trecho, links
                 sinais, s = s, sinais
             if s and sinais and sinais.alerta_golpe and not s.alerta_golpe:
                 s = filtro.Sinais(True, s.trecho_minimo)
-            posts[post.chave] = (p, visto, t, tr, s)
+            posts[post.chave] = (p, visto, t, tr, s, urls)
     contas["posts"] = len(posts)
-    for post, visto, titulo, trecho, sinais in posts.values():
+    for post, visto, titulo, trecho, sinais, links in posts.values():
         if sinais and banco.preparar(post, visto, titulo, trecho, sinais):
-            yield post, visto, titulo, trecho, sinais
+            yield post, visto, titulo, trecho, sinais, links
 
 
 def _configurar_ia(segredos):
@@ -67,14 +68,26 @@ def _configurar_ia(segredos):
 def _classificar(candidatas, banco, segredos, contas):
     vagas = []
     config = None
-    for post, visto, titulo, trecho, sinais in candidatas:
+    tentadas = falhas_seguidas = 0
+    for post, visto, titulo, trecho, sinais, links in candidatas:
         if config is None:
             config = _configurar_ia(segredos)
+        tentadas += 1
         try:
-            classificada = ia.classificar(titulo, trecho, post.rede, **config)
-        except ia.TextoInseguro as exc:
+            classificada = ia.classificar(titulo, trecho, post.rede, links_permitidos=links, **config)
+        except (ia.TextoInseguro, ia.ForaDoEsquema) as exc:
+            falhas_seguidas = 0
+            contas["fora_do_esquema"] += isinstance(exc, ia.ForaDoEsquema)
             print(str(exc), flush=True)  # Só o motivo fixo, nunca a saída da IA.
             continue
+        except ia.FalhaIA as exc:
+            contas["falhas_ia"] += 1
+            falhas_seguidas += 1
+            print(str(exc), flush=True)
+            if falhas_seguidas == 3:
+                raise Falha(FALHA_IA, "ia sem resposta em 3 candidatos seguidos") from None
+            continue
+        falhas_seguidas = 0
         contas["classificadas"] += 1
         if classificada.pop("e_vaga") == "nao":
             banco.marcar([post.chave], dedupe.NAO_VAGA)
@@ -83,6 +96,12 @@ def _classificar(candidatas, banco, segredos, contas):
         vagas.append(dict(classificada, rede=post.rede, post_id=post.post_id, post_url=post.post_url,
                           postado_em=datas.iso(visto.postado_em), data_aproximada=visto.data_aproximada))
     contas["vagas"] = len(vagas)
+    fora = contas["fora_do_esquema"]
+    if fora >= 2 and fora * 2 > tentadas:
+        raise Falha(FALHA_IA, "ia fora do esquema na maioria dos itens")
+    falhas = fora + contas["falhas_ia"]
+    if falhas >= 2 and falhas * 2 > tentadas:
+        raise Falha(FALHA_IA, "ia falhou na maioria dos itens")
     return vagas
 
 
@@ -108,9 +127,11 @@ def _entregar(vagas, banco, token, rid, contas):
 def _pipeline(data, banco, cotas, segredos, simular, rid, contas):
     override = data / "consultas.json"
     consultas = busca.ler_consultas(override if override.exists() else busca.CONSULTAS)
+    teto_firecrawl = busca.ler_firecrawl_por_rodada(os.environ.get("FIRECRAWL_POR_RODADA"))
     if not segredos["freellm-key"]:
         raise Falha(FALHA_BUSCA, "falta configurar freellm-key")
-    coleta = busca.coletar(consultas, cotas, os.environ.get("FREELLM_URL", busca.BASE), segredos["freellm-key"])
+    coleta = busca.coletar(consultas, cotas, os.environ.get("FREELLM_URL", busca.BASE), segredos["freellm-key"],
+                          firecrawl_por_rodada=teto_firecrawl)
     contas.update(respostas=coleta.respostas, erros_busca=coleta.erros)
     if not coleta.respostas:
         motivo = "buscas sem resposta válida dos motores" if coleta.erros else "sem saldo nas cotas de busca"
@@ -131,7 +152,7 @@ def rodada(data, *, simular=False, rid=None):
     inicio = time.monotonic()
     codigo, motivo = OK, ""
     rid = rid or uuid4().hex
-    contas = dict(posts=0, respostas=0, erros_busca=0, classificadas=0, vagas=0, novas=0,
+    contas = dict(posts=0, respostas=0, erros_busca=0, classificadas=0, fora_do_esquema=0, falhas_ia=0, vagas=0, novas=0,
                   duplicadas=0, rejeitadas=0, indeterminadas=0)
     segredos = estado.ler_segredos(data)
     try:
@@ -157,7 +178,8 @@ def rodada(data, *, simular=False, rid=None):
     except (OSError, ValueError, sqlite3.Error):
         codigo, motivo = ERRO, "falha de configuração ou de armazenamento local"
     resumo = (f"posts recentes {contas['posts']}; buscas válidas {contas['respostas']}; erros de busca {contas['erros_busca']}; "
-              f"classificadas {contas['classificadas']}; vagas {contas['vagas']}; novas {contas['novas']}; "
+              f"classificadas {contas['classificadas']}; fora do esquema {contas['fora_do_esquema']}; "
+              f"falhas da ia {contas['falhas_ia']}; vagas {contas['vagas']}; novas {contas['novas']}; "
               f"duplicadas {contas['duplicadas']}; rejeitadas {contas['rejeitadas']}; indeterminadas {contas['indeterminadas']}; "
               f"tempo {int(time.monotonic() - inicio)} s" + (f"; {motivo}" if motivo else ""))
     resumo = estado.redigir(resumo, segredos.values())
@@ -175,7 +197,9 @@ class Argumentos(argparse.ArgumentParser):
 def main(argv=None):
     parser = Argumentos(description=__doc__)
     parser.add_argument("--agora", action="store_true", help="executa uma rodada")
-    parser.add_argument("--sem-enviar", action="store_true", help="busca e classifica sem enviar, avisar ou gravar estado.json; as buscas são reais e gastam a cota do dia")
+    parser.add_argument("--sem-enviar", action="store_true",
+                        help="busca e classifica sem enviar, avisar ou gravar estado.json; "
+                             "as buscas são reais e gastam a cota do dia")
     parser.add_argument("--rodada-id", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not args.agora or (args.rodada_id is not None and not re.fullmatch(r"[a-f0-9]{32}", args.rodada_id)):

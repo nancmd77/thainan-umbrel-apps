@@ -6,16 +6,20 @@ from html import unescape
 
 from . import rede
 
-HOSTS_X = {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "xcancel.com", "x.latent.space"}
+HOSTS_X = {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "xcancel.com", "x.latent.space",
+           "teapawt.org", "www.teapawt.org", "xitter.cf", "www.xitter.cf"}
 HOSTS_THREADS = {"threads.com", "www.threads.com", "threads.net", "www.threads.net"}
 X = re.compile(r"/([a-zA-Z0-9_]{1,15})/status/([1-9][0-9]{0,19})(?:/(?:photo|video)/[0-9]+)?/?")
-THREADS = re.compile(r"/@([a-zA-Z0-9_.]{1,30})/post/([a-zA-Z0-9_-]{1,64})/?")
+THREADS = re.compile(r"/@([a-zA-Z0-9_.]{1,30})/post/([a-zA-Z0-9_-]{1,64})(?:/[^/?#]*)?/?")
 TAG = re.compile(r"<[^<>]{0,240}>")
 EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
 TELEFONE = re.compile(r"(?<!\w)\+?\d[\d .()\-]{6,}\d(?!\w)")
 URL_NO_TEXTO = re.compile(
     r'''(?<![\w@.+%\-])((?:[a-z][a-z\d+.-]*://|www\.(?![^\s/:?#<>"']*@))[^\s<>"']+)''', re.IGNORECASE,
 )
+
+
+ELIPSE = re.compile(r"\.{3}|…")
 
 
 @dataclass(frozen=True)
@@ -75,7 +79,36 @@ def texto(valor, limite):
     return limpo[:limite].rstrip()
 
 
-def trechos(resultado):
+def primeiro_segmento(parte):
+    inicio = 0
+    # Só procura separadores entre URLs, nunca corta dentro delas.
+    for url in URL_NO_TEXTO.finditer(parte):
+        if elipse := ELIPSE.search(parte, inicio, url.start()):
+            return parte[:elipse.start()].strip()
+        inicio = url.end()
+    elipse = ELIPSE.search(parte, inicio)
+    return parte[:elipse.start()].strip() if elipse else parte.strip()
+
+
+def links_https(titulo, trecho, *, preservar_elipse=False):
+    links = set()
+    for url in URL_NO_TEXTO.finditer(titulo + " " + trecho):
+        inteiro = url[0]
+        if inteiro.lower().startswith("https://"):
+            link = inteiro.rstrip(".,;!?)]}")
+            if preservar_elipse and "..." in inteiro[len(link):]:
+                link = inteiro.rstrip(",;!?)]}")
+            links.add(link)
+    return links
+
+
+def trechos(resultado, rede_post=None, *, com_links=False):
     titulo = texto(resultado.get("title"), 300)
     trecho = next((t for nome in ("content", "snippet", "description") if (t := texto(resultado.get(nome), 1800))), "")
-    return titulo, trecho
+    if com_links:
+        links = links_https(titulo, trecho, preservar_elipse=rede_post == "threads")
+    if rede_post == "threads":
+        titulo, trecho = primeiro_segmento(titulo), primeiro_segmento(trecho)
+        if com_links:
+            links &= links_https(titulo, trecho, preservar_elipse=True)
+    return (titulo, trecho, links) if com_links else (titulo, trecho)

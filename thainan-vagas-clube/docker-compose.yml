@@ -14,12 +14,16 @@ services:
     command: ["httpd", "-f", "-p", "8080", "-h", "/data/www"]
 
   robo:
-    image: python:3.12-slim
+    # Imagem fixa: índice multiarquitetura do Docker Hub (Python 3.12.16, conferido em 2026-12-29).
+    image: python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     restart: unless-stopped
     init: true
     mem_limit: 256m
     working_dir: /app
     volumes:
+      # /data persiste entre rodadas e updates: vagas.sqlite3 (posts vistos, cotas por motor e limites_429),
+      # estado.json, cache/ do código por SHA, logs/ e segredos/ (vagas-token, freellm-key, cliproxy-key, aviso-url).
+      # vagas-token = mesmo valor de VAGAS_TOKEN_COLETOR no backend.env do clube; nunca neste arquivo.
       - ${APP_DATA_DIR}/data:/data
       - ${APP_DATA_DIR}/laco.py:/app/laco.py:ro
       # O laço e o painel iniciam mesmo sem pacote no cache.
@@ -28,13 +32,10 @@ services:
       FREELLM_URL: http://thainan-freellmapi_web_1:3001/v1
       CLIPROXY_URL: https://cliproxy.thainancaldeira.com.br/v1
       CLUBE_URL: http://thainan-clube-teste_backend_1:3001
-      # Modelo da IA no CLIProxy: gpt-6.2-sol, esforço low, nunca os -fast (cota em cooldown).
       MODELO: "gpt-6.2-sol(low)"
-      # TROCAR ANTES DA INSTALAÇÃO: REF = SHA de 40 dígitos do commit DESTA LOJA que contém
-      # thainan-vagas-clube/robo/ montado de nancmd77/pagina-bio robos/vagas-coletor no merge
-      # commit da PR #167 (o laço baixa o código daqui, raw.githubusercontent.com/nancmd77/
-      # thainan-umbrel-apps/<REF>/thainan-vagas-clube/robo/). Vazio = o robô não roda (código 1,
-      # "configure o sha fixo").
+      # Igual ao padrão do código; explícito pra cota do Firecrawl (6/dia) não acabar nas primeiras rodadas.
+      FIRECRAWL_POR_RODADA: "1"
+      # SHA completo do commit desta loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).
       REF: ""
       HORAS: "1,4,7,10,13,16,19,22"
       MINUTO: "35"
