@@ -74,7 +74,7 @@ class TokenGitHubTest(unittest.TestCase):
                 respostas.append(pedido.responder.call_args.args)
             return Mock()
 
-        with (patch.object(self.app.secrets, "token_hex", return_value="c" * 64),
+        with (patch.object(self.app.secrets, "token_hex", side_effect=lambda n: "c" * (2 * n)),
               patch.object(self.app.socketserver, "ThreadingTCPServer", side_effect=servidor),
               patch.object(self.app.threading, "Thread"),
               patch.object(threading.Event, "wait"),
@@ -175,20 +175,27 @@ class TokenGitHubTest(unittest.TestCase):
         self.assert_nada_gravado()
 
     def test_sonda_envia_post_bem_formado_e_reconhece_frase_sem_distinguir_caixa(self):
-        self.abrir.side_effect = [resposta_gh(REFS, 403, {"message": SEM_ESCRITA.upper() + "."})]
-        self.assertEqual(self.app.gh_escreve(FINE), ("sem_escrita", 403))
-        (req,), kwargs = self.abrir.call_args
-        self.assertEqual(kwargs, {"timeout": 20})
-        self.assert_consultas_gh(("POST", REFS))
-        self.assertEqual(json.loads(req.data), {"ref": "refs/heads/hark-sonda-sem-efeito", "sha": "0" * 40})
-        headers = {k.lower(): v for k, v in req.header_items()}
-        self.assertTrue(headers.pop("authorization", None) == "Bearer " + FINE)
-        self.assertEqual(headers, {
-            "accept": "application/vnd.github+json",
-            "x-github-api-version": "2022-11-28",
-            "user-agent": "thainan-grounded-docs",
-            "content-type": "application/json",
-        })
+        self.abrir.side_effect = [resposta_gh(REFS, 403, {"message": SEM_ESCRITA.upper() + "."}) for _ in range(2)]
+        for _ in range(2):
+            self.assertEqual(self.app.gh_escreve(FINE), ("sem_escrita", 403))
+        self.assert_consultas_gh(("POST", REFS), ("POST", REFS))
+        refs = []
+        for (req,), kwargs in self.abrir.call_args_list:
+            self.assertEqual(kwargs, {"timeout": 20})
+            corpo = json.loads(req.data)
+            self.assertEqual(set(corpo), {"ref", "sha"})
+            self.assertRegex(corpo["ref"], r"^refs/heads/hark-sonda-sem-efeito-[0-9a-f]{16}$")
+            self.assertEqual(corpo["sha"], "0" * 40)
+            refs.append(corpo["ref"])
+            headers = {k.lower(): v for k, v in req.header_items()}
+            self.assertTrue(headers.pop("authorization", None) == "Bearer " + FINE)
+            self.assertEqual(headers, {
+                "accept": "application/vnd.github+json",
+                "x-github-api-version": "2022-11-28",
+                "user-agent": "thainan-grounded-docs",
+                "content-type": "application/json",
+            })
+        self.assertNotEqual(*refs)
         self.log.assert_not_called()
 
     def test_erro_de_rede_na_sonda_recusa_e_so_loga_tipo_do_erro(self):

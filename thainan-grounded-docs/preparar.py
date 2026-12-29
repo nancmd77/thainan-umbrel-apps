@@ -261,7 +261,7 @@ def gh_testar(token):
 def gh_escreve(token) -> tuple[str, int]:
     """Sonda escrita em Contents sem criar ref: o SHA de zeros não existe."""
     # Corpo bem formado: o GitHub pode devolver 422 antes de conferir a permissão.
-    corpo = {"ref": "refs/heads/hark-sonda-sem-efeito", "sha": "0000000000000000000000000000000000000000"}
+    corpo = {"ref": "refs/heads/hark-sonda-sem-efeito-" + secrets.token_hex(8), "sha": "0" * 40}
     req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO + "/git/refs",
                                  data=json.dumps(corpo).encode(), method="POST")
     req.add_header("Content-Type", "application/json")
