@@ -1,4 +1,4 @@
-name: Revisão de PR com Mercury
+name: Revisão de PR com CLIProxy
 
 on:
   pull_request:
@@ -31,13 +31,13 @@ jobs:
       - name: Verificar presença da chave sem exibi-la
         id: chave
         env:
-          INCEPTION_API_KEY: ${{ secrets.INCEPTION_API_KEY }}
+          CLIPROXY_API_KEY: ${{ secrets.CLIPROXY_API_KEY }}
         run: |
-          if [ -n "$INCEPTION_API_KEY" ]; then
+          if [ -n "$CLIPROXY_API_KEY" ]; then
             echo 'disponivel=true' >> "$GITHUB_OUTPUT"
           else
             echo 'disponivel=false' >> "$GITHUB_OUTPUT"
-            echo 'PR-Agent ignorado: secret INCEPTION_API_KEY ausente.'
+            echo 'PR-Agent ignorado: secret CLIPROXY_API_KEY ausente.'
           fi
 
   pr-agent:
@@ -53,8 +53,11 @@ jobs:
         uses: docker://pragent/pr-agent@sha256:548e894a88071180832b2f4233f734d0acd0db1a879e2fcbaa70bac8b8372ebe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INCEPTION_API_KEY: ${{ secrets.INCEPTION_API_KEY }}
-          config.model: inception/mercury-3
+          # CLIProxy do Nonve (OpenAI-compatível). Alias clube-ia = só contas Team (gpt-6.2-sol).
+          # O agente recebe só o diff deste repo pela API.
+          OPENAI__KEY: ${{ secrets.CLIPROXY_API_KEY }}
+          OPENAI__API_BASE: https://cliproxy.thainancaldeira.com.br/v1
+          config.model: openai/clube-ia
           config.fallback_models: '[]'
           config.custom_model_max_tokens: '128000'
           config.response_language: pt-BR
