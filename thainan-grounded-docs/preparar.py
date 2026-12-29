@@ -1,4 +1,5 @@
-"""Grounded Docs no Nonve: preparação (MODO=preparar) e revelação única do token (MODO=revelar).
+"""Grounded Docs no Nonve: preparação (MODO=preparar), revelação única do token (MODO=revelar) e
+recebimento único do token do GitHub (MODO=receber).
 
 preparar (roda antes do servidor, como root, e sai):
 1. Cria as pastas de data/ com o dono certo (o servidor roda como node, uid 1000).
@@ -15,12 +16,23 @@ Se o token ainda não foi revelado, abre na porta 8790 um caminho aleatório de 
 que a portaria expõe em <PUBLIC_URL>/_revelar/<caminho>. A primeira visita mostra o token uma vez, marca
 data/segredos-gate/revelado e o processo sai. Pra revelar de novo: apagar o arquivo revelado (ou o
 gate.token, que gera um token novo) e reiniciar o app.
+
+receber (fica de pé até 60 min e sai):
+Se ainda não há data/segredos-web/github.token, abre na porta 8791 um caminho aleatório de 256 bits (aparece
+no log) que a portaria expõe em <PUBLIC_URL>/_github/<caminho>: um formulário com um campo de senha. O POST
+recebe o token (fine-grained, só leitura), confere o formato, testa no GitHub (GET /repos/<GITHUB_REPO>, 200)
+e só então grava data/segredos-web/github.token (400, uid 1000), com marcador O_EXCL (só um pedido grava).
+O valor nunca vai pro log nem volta na resposta. O servidor lê o arquivo como GITHUB_TOKEN ao subir, então
+depois de gravar é preciso reiniciar o app. Pra trocar: apagar github.token (e github.recebido) e reiniciar.
 """
-import http.server, json, os, secrets, socketserver, sys, threading, time, urllib.error, urllib.request
+import http.server, json, os, re, secrets, socketserver, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 D = "/data"
 WEB = D + "/segredos-web"; GATE = D + "/segredos-gate"
 K_WEB = WEB + "/litellm.key"; K_GATE = GATE + "/gate.token"; REVELADO = GATE + "/revelado"
+K_GH = WEB + "/github.token"; GH_RECEBIDO = GATE + "/github.recebido"
+GH_REPO = os.environ.get("GITHUB_REPO", "nancmd77/papaga")
+GH_FORMATO = re.compile(r"(github_pat_[A-Za-z0-9_]{40,255}|gh[pousr]_[A-Za-z0-9]{36,255})")
 LITELLM = os.environ.get("LITELLM_URL", "http://thainan-litellm_web_1:4000").rstrip("/")
 MODELO = os.environ.get("EMBED_MODEL", "voyage-4-large")
 DIM = int(os.environ.get("EMBED_DIM", "1024"))
@@ -227,6 +239,110 @@ def revelar():
         log("revelação expirou sem visita; reinicie o app pra abrir outra")
 
 
+def gh_testar(token):
+    """Devolve o status HTTP de GET /repos/<GH_REPO> com o token (0 = erro de rede). Nunca loga o token."""
+    req = urllib.request.Request("https://api.github.com/repos/" + GH_REPO)
+    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "thainan-grounded-docs")
+    try:
+        with _ABRIR(req, timeout=20) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception as e:
+        log("teste no GitHub falhou na rede:", type(e).__name__)
+        return 0
+
+
+def receber():
+    if os.path.exists(K_GH) and os.path.getsize(K_GH) > 0:
+        log("token do GitHub já gravado (data/segredos-web/github.token); pra trocar apague ele e github.recebido e reinicie o app")
+        return
+    try:
+        os.remove(GH_RECEBIDO)  # marcador velho sem token gravado (troca de token)
+    except FileNotFoundError:
+        pass
+    for _ in range(60):
+        if os.path.isdir(WEB) and os.path.isdir(GATE):
+            break
+        time.sleep(2)
+    tok = secrets.token_hex(32); alvo = ("/_github/" + tok).encode(); fim = threading.Event()
+    tentativas = {"n": 0}; trava = threading.Lock()
+    form = ("<!doctype html><meta charset=utf-8><meta name=robots content=noindex>"
+            "<title>Grounded Docs - token do GitHub</title><h1>Token do GitHub (só leitura)</h1>"
+            "<form method=post autocomplete=off><label for=token>Token</label> "
+            "<input type=password id=token name=token autocomplete=off required> "
+            "<button type=submit id=gravar>Gravar</button></form>").encode()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        timeout = 20
+
+        def log_message(self, *a):  # sem log de acesso (o caminho é segredo)
+            pass
+
+        def responder(self, st, texto):
+            b = ("<!doctype html><meta charset=utf-8><meta name=robots content=noindex>"
+                 f"<title>Grounded Docs - token do GitHub</title><p id=resultado>{texto}</p>").encode() if isinstance(texto, str) else texto
+            self.send_response(st)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store"); self.send_header("X-Robots-Tag", "noindex")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+        def caminho_certo(self):
+            return not fim.is_set() and secrets.compare_digest(self.path.encode("utf-8", "replace"), alvo)
+
+        def do_GET(self):
+            if not self.caminho_certo():
+                return self.responder(404, "nada aqui")
+            self.responder(200, form)
+
+        def do_POST(self):
+            if not self.caminho_certo():
+                return self.responder(404, "nada aqui")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 4096:
+                return self.responder(400, "pedido inválido")
+            campos = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+            valor = (campos.get("token") or [""])[0].strip()
+            if not GH_FORMATO.fullmatch(valor):
+                return self.responder(400, "formato de token não reconhecido; nada gravado")
+            with trava:
+                if fim.is_set():
+                    return self.responder(404, "nada aqui")
+                tentativas["n"] += 1
+                st = gh_testar(valor)
+                if st != 200:
+                    log(f"token recusado no teste do GitHub (HTTP {st}); nada gravado; tentativa {tentativas['n']} de 5")
+                    if tentativas["n"] >= 5:
+                        fim.set(); log("5 tentativas recusadas; recebimento fechado")
+                    return self.responder(422, f"o GitHub respondeu HTTP {st} para {GH_REPO}; nada gravado")
+                try:
+                    fd = os.open(GH_RECEBIDO, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "w") as f:
+                        f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                except FileExistsError:
+                    fim.set(); log("pedido extra recusado (token do GitHub já recebido)")
+                    return self.responder(404, "nada aqui")
+                gravar(K_GH, valor, 0o400, UID)
+                fim.set()
+            log(f"token do GitHub recebido, testado (HTTP 200 em {GH_REPO}) e gravado em data/segredos-web/github.token; reinicie o app pro servidor ler")
+            self.responder(200, f"gravado: o GitHub respondeu HTTP 200 para {GH_REPO}. Reinicie o app.")
+
+    srv = socketserver.ThreadingTCPServer(("0.0.0.0", 8791), H); srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log(f"recebimento único do token do GitHub aberto por 60 min: {PUBLIC_URL}/_github/{tok}")
+    fim.wait(3600)
+    time.sleep(2); srv.shutdown()
+    if not os.path.exists(K_GH):
+        log("recebimento fechou sem token gravado; reinicie o app pra abrir outro")
+
+
 if __name__ == "__main__":
     modo = os.environ.get("MODO", "preparar")
-    preparar() if modo == "preparar" else revelar()
+    {"preparar": preparar, "revelar": revelar, "receber": receber}[modo]()
