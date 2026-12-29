@@ -2,6 +2,15 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-supermemory-pt
+
+### 1.0.13 - (data da tag, no merge)
+
+- Tag: `thainan-supermemory-pt-v1.0.13` (criar no merge, anotada). `REF` do compose aponta pra ela: o container baixa `app/` dessa tag.
+- O que mudou: `download_supermemory.py` aplica mais um patch de mesmo tamanho no binário oficial `server-v0.0.9`: `oq5=1e4` -> `oq5=6e5`, o intervalo do despejo do banco (snapshot inteiro, ~260 MB) passa de 10 s para 10 min. A sequência tem de aparecer exatamente 1 vez (contexto `bp0="supermemory-pglite-v1",oq5=1e4;`); senão o script sai com código 3 e o servidor não sobe. O binário final é conferido pelo sha256 `66386fc5a9b54e25df052bb9d0cc10191c128bf77b73290580351f50dfdff3d1`; o binário em cache da 1.0.12 (só noSleep, `379d8400...`) recebe o patch novo na primeira partida, sem novo download. `mem_limit` 2g -> 4g e `stop_grace_period: 2m` (no SIGTERM o servidor drena e grava o banco antes de sair). Testes: `app/test_download_supermemory.py` (`SM_BIN_REAL=<binário oficial>` roda também no binário real).
+- Risco: queda brusca (falta de luz, OOM kill, segfault do Bun) perde até 10 min de mudanças. Restart e update normais gravam antes de sair.
+- Como desfazer: voltar à tag `thainan-supermemory-pt-v1.0.12` (`update_app`) E apagar `data/bin/supermemory-server` antes de subir: o `download_supermemory.py` da 1.0.12 aceita o binário já patchado (vê os alvos noSleep trocados) e manteria os 10 min; sem o arquivo, ele baixa o oficial de novo (311 MB) e volta aos 10 s. O banco em `data/data` fica.
+
 ## thainan-nod
 
 ### 0.11.4 - publicada pelo robô (tag `thainan-nod-v0.11.4`)
