@@ -21,6 +21,15 @@ c = c.replace(alvo, '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\n' + alvo)
 alvo = '    rem=0; remover || rem=$?'
 assert c.count(alvo) == 1
 c = c.replace(alvo, '    if [ -n "${TROCAR_NA_RECUSA:-}" ]; then printf "arquivo do admin\\n" > "$F"; fi\n' + alvo)
+alvo = 'sondar() {\n'
+assert c.count(alvo) == 1
+c = c.replace(alvo, alvo + '  [ ! -e "$T/falha-sondagem" ] || return 124\n')
+alvo = '  escrita=0\n'
+assert c.count(alvo) == 1
+c = c.replace(alvo, '  if [ -n "${TROCAR_NA_REGRAVACAO:-}" ]; then printf "arquivo do admin\\n" > "$F"; fi\n' + alvo)
+alvo = '      log "desfeito sem reiniciar o journald (ele não tinha mudado)"\n'
+assert c.count(alvo) == 1
+c = c.replace(alvo, alvo + '      [ -z "${PAUSA_NA_RECUSA:-}" ] || sleep 3\n')
 open(sys.argv[2], 'w').write(c)
 PY
 # Exercita a função do compose sem nsenter, antes dos cenários que exigem mount namespace.
@@ -138,6 +147,17 @@ cat > "$T/bin/rm" <<'EOF'
 #!/bin/bash
 if [ -e "$T/falha-rm" ]; then for a in "$@"; do [ "$a" = /run/systemd/journald.conf.d/90-hark-journal-volatil.conf ] && exit 1; done; fi
 exec /bin/rm "$@"
+EOF
+cat > "$T/bin/stat" <<'EOF'
+#!/bin/sh
+if [ -e "$T/falha-stat" ]; then
+  for arg do
+    case "$arg" in /run/hark-journal-volatil.responsavel|*/90-hark-journal-volatil.conf)
+      printf '%s\n' 'stat: Permission denied' >&2; exit 1 ;;
+    esac
+  done
+fi
+exec /usr/bin/stat "$@"
 EOF
 cat > "$T/bin/systemd-analyze" <<'EOF'
 #!/bin/bash
@@ -290,6 +310,34 @@ mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-admin.conf"
 TROCAR_NA_RECUSA=1 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 [ "$rc" != 0 ] && [ "$(cat "$F")" = 'arquivo do admin' ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && sem_restart && grep -q 'não é do app; não apago' "$T/o" || falha "rc=$rc"
 
+reset "timeout na sondagem da parada preserva o estado; próxima partida e parada recuperam"
+partir; j0=$(cat /run/fakej.pid); : > "$T/calls"; touch "$T/falha-sondagem"
+parar
+[ "$rc" != 0 ] && [ -e "$R" ] && [ -e "$F" ] && [ -e "$P" ] && [ -e /run/hark-journal-volatil.aplicado ] && [ "$(estado)" = volatil ] && [ "$(cat /run/fakej.pid)" = "$j0" ] && sem_restart || falha "timeout rc=$rc"
+grep -q 'não consegui verificar o estado do app no host (sondagem falhou: 124)' "$T/o" && ! grep -Eq 'nada do app para desfazer|parada ok' "$T/o" || falha "log da sondagem"
+rm -f "$T/falha-sondagem"
+partir; grep -q 'volátil ativo' "$T/o" || falha "não voltou a ativar"
+parar
+[ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] && grep -q 'parada ok' "$T/o" || falha "recuperação rc=$rc"
+
+reset "parada após recusa com ausência confirmada"
+mkdir -p "$ED"; printf '[Journal]\nRuntimeMaxUse=1G\n' > "$ED/99-admin.conf"
+PAUSA_NA_RECUSA=1 sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!
+for _ in $(seq 50); do grep -q 'desfeito sem reiniciar' "$T/o" && break; sleep 0.05; done
+grep -q 'desfeito sem reiniciar' "$T/o" || falha "não recusou"
+parar
+[ "$rc" = 0 ] && sem_rastro && sem_restart && grep -q 'nada do app para desfazer' "$T/o" || falha "parada rc=$rc"
+
+reset "drop-in trocado por arquivo alheio antes da regravação"
+mkdir -p "$D"; printf '%s\n' '# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para.' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=1G' > "$F"
+TROCAR_NA_REGRAVACAO=1 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$F")" = 'arquivo do admin' ] && [ ! -e "$R" ] && [ ! -e "$P" ] && [ ! -e /run/hark-journal-volatil.aplicado ] && sem_restart && grep -q 'arquivo alheio no caminho do app; não sobrescrevo' "$T/o" || falha "rc=$rc"
+
+reset "drop-in próprio divergente é regravado"
+mkdir -p "$D"; printf '%s\n' '# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para.' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=1G' > "$F"
+partir; grep -q 'RuntimeMaxUse=64M' "$F" && grep -q 'volátil ativo' "$T/o" || falha "não regravou"
+parar; [ "$rc" = 0 ] && sem_rastro || falha "parada rc=$rc"
+
 reset "leitura da configuração efetiva falha: desiste sem reiniciar"
 touch "$T/falha-analyze"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 [ $rc != 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart || falha "rc=$rc"
@@ -342,6 +390,14 @@ reset "hook depois de parada forçada"
 partir; forcar; [ "$(estado)" = volatil ] || falha "pré"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc = 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] || falha "hook rc=$rc"
+
+reset "hook com falha de leitura preserva estado e registra pendência"
+partir; forcar; : > "$T/calls"; touch "$T/falha-stat"
+bash "$T/hook" > "$T/o" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ -e "$F" ] && [ -e "$R" ] && [ -e "$P" ] && [ -e /run/hark-journal-volatil.aplicado ] && sem_restart && grep -q 'não consegui verificar o estado do app no host' "$T/o" || falha "hook rc=$rc"
+rm -f "$T/falha-stat"
+bash "$T/hook" > "$T/o" 2>&1; rc=$?
+[ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "recuperação do hook rc=$rc"
 
 reset "hook sem drop-in, com responsabilidade registrada e journald volátil"
 partir; forcar; rm -f "$F"

@@ -43,6 +43,25 @@ services:
             rm -f "$$1" && [ ! -e "$$1" ] && [ ! -L "$$1" ] || exit 1
           ' _ "$$F" "$$MARCA"
         }
+        # Só ENOENT confirma ausência; timeout, permissão e erro de leitura não são ausência.
+        sondar() {
+          H "$$TC" sh -c '
+            info() {
+              if tipo=$$(LC_ALL=C stat -c "%F:%u" -- "$$1" 2>&1); then printf "%s\n" "$$tipo"
+              else case "$$tipo" in *": No such file or directory") echo ausente ;; *) exit 1 ;; esac; fi
+            }
+            r=$$(info "$$1") && f=$$(info "$$2") || exit 1
+            case "$$r" in ausente) ;; "regular file:"*|"regular empty file:"*) r=presente ;; *) exit 1 ;; esac
+            case "$$f" in
+              ausente) ;;
+              "regular file:0"|"regular empty file:0")
+                marca=$$(head -n 1 "$$2") || exit 1
+                if [ "$$marca" = "$$3" ]; then f=nosso; else f=alheio; fi ;;
+              *) f=alheio ;;
+            esac
+            printf "%s %s\n" "$$r" "$$f"
+          ' _ "$$R" "$$F" "$$MARCA"
+        }
         responsavel() { H "$$TC" test -f "$$R"; }
         geracao() { H "$$TC" systemctl show -p InvocationID --value systemd-journald 2>/dev/null; }
         estado() {
@@ -94,10 +113,30 @@ services:
           sleep 3
           H "$$TL" systemctl restart systemd-journald
         }
+        registrar_pendencia() {
+          if printf '%s limpeza incompleta\n' "$$(date -u '+%F %T UTC')" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P"; then
+            log "ERRO: recuperação pendente registrada em $$P (o hook post-uninstall e a próxima partida repetem; reboot também desfaz)"
+          else
+            log "ERRO: limpeza incompleta e NÃO consegui registrar $$P (reboot desfaz; ver passo manual no app)"
+          fi
+          return 1
+        }
+        erro_sondagem() {
+          log "ERRO: não consegui verificar o estado do app no host ($$1); nada declarado como limpo"
+          registrar_pendencia
+        }
         # Desfaz só o que o app fez: sem drop-in próprio e sem registro de responsabilidade, não mexe no journald.
         limpar() {
-          if ! responsavel && ! nosso; then log "nada do app para desfazer; journald não foi tocado"; return 0; fi
-          anterior=$$(H "$$TC" sed -n 's/^anterior=//p' "$$R" 2>/dev/null)
+          sonda=$$(sondar) || { erro_sondagem "sondagem falhou: $$?"; return 1; }
+          anterior=
+          case "$$sonda" in
+            'ausente ausente') log "nada do app para desfazer; journald não foi tocado"; return 0 ;;
+            'ausente alheio') log "aviso: $$F não é do app; não apago"; return 0 ;;
+            'ausente nosso') ;;
+            'presente ausente'|'presente nosso'|'presente alheio')
+              anterior=$$(H "$$TC" sed -n 's/^anterior=//p' "$$R" 2>/dev/null) || { erro_sondagem "leitura de $$R falhou"; return 1; } ;;
+            *) erro_sondagem "resposta inválida da sondagem"; return 1 ;;
+          esac
           ok=0
           alheio=0
           rem=0; remover || rem=$$?
@@ -128,12 +167,7 @@ services:
             log "parada ok: journald $$e (antes do app: $${anterior:-?}); /var/log/journal intacto"
             return 0
           fi
-          if printf '%s limpeza incompleta\n' "$$(date -u '+%F %T UTC')" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P"; then
-            log "ERRO: recuperação pendente registrada em $$P (o hook post-uninstall e a próxima partida repetem; reboot também desfaz)"
-          else
-            log "ERRO: limpeza incompleta e NÃO consegui registrar $$P (reboot desfaz; ver passo manual no app)"
-          fi
-          return 1
+          registrar_pendencia
         }
         parar() { trap - TERM INT; log "parando"; limpar; exit $$?; }
         trap parar TERM INT
@@ -172,9 +206,23 @@ services:
             || { log "ERRO: não consegui criar $$F; desfazendo"; limpar; exit 1; }
           mudou=1
         elif [ "$$(H "$$TC" cat "$$F")" != "$$CONTEUDO" ]; then
-          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && mv -f "$$t" "$$1"' _ "$$F" \
-            || { log "ERRO: não consegui regravar $$F; desfazendo"; limpar; exit 1; }
-          mudou=1
+          escrita=0
+          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c '
+            [ -f "$$1" ] && [ ! -L "$$1" ] || exit 2
+            dono=$$(stat -c %u "$$1") && marca=$$(head -n 1 "$$1") || exit 1
+            [ "$$dono" = 0 ] && [ "$$marca" = "$$2" ] || exit 2
+            umask 022
+            t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") || exit 1
+            cat > "$$t" && chmod 0644 "$$t" && mv -f "$$t" "$$1" && exit 0
+            rm -f "$$t"; exit 1
+          ' _ "$$F" "$$MARCA" || escrita=$$?
+          case "$$escrita" in
+            0) mudou=1 ;;
+            2) log "ERRO: arquivo alheio no caminho do app; não sobrescrevo"
+               [ "$$criou_r" = 0 ] || H "$$TC" rm -f "$$R"
+               exit 1 ;;
+            *) log "ERRO: não consegui regravar $$F; desfazendo"; limpar; exit 1 ;;
+          esac
         fi
         if [ "$$mudou" = 1 ]; then log "drop-in gravado: $$F"; else log "drop-in já igual: $$F"; fi
         # o drop-in do app tem de ser o que vale: outro com prioridade maior (nome depois na ordem) mudando Storage ou
