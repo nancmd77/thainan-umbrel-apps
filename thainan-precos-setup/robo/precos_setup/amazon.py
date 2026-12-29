@@ -59,14 +59,17 @@ def preco_a_pagar(bloco):
     if candidato:
         if any(len(textos_de(candidato, marca)) > 1 for marca in ("a-offscreen", "a-price-whole", "a-price-fraction")):
             return None  # Valores diferentes no mesmo preço: falha sem preço, nunca com o errado.
-        if m := VALOR.fullmatch(texto_de(candidato, "a-offscreen")):
-            if valor := centavos(m[1]):
-                return valor
+        m = VALOR.fullmatch(texto_de(candidato, "a-offscreen"))
+        offscreen = centavos(m[1]) if m else None
         inteiro = texto_de(candidato, "a-price-whole").removesuffix(",").strip()
         fracao = texto_de(candidato, "a-price-fraction")
+        visual = None
         if re.fullmatch(r"[0-9]{2}", fracao) and BRL.fullmatch(f"{inteiro},{fracao}"):
-            if valor := centavos(f"{inteiro},{fracao}"):
-                return valor
+            visual = centavos(f"{inteiro},{fracao}")
+        if offscreen and visual and offscreen != visual:
+            return None  # O rótulo não desempata preços válidos que discordam.
+        if offscreen or visual:
+            return offscreen or visual
     if len(textos_de(bloco, "apex-pricetopay-accessibility-label")) > 1:
         return None
     if m := ROTULO_PRECO.fullmatch(texto_de(bloco, "apex-pricetopay-accessibility-label")):
