@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parent.parent
 compose = (ROOT / "docker-compose.yml").read_text()
 script = compose.split("        set -e\n", 1)[1].split("\n\n  db:", 1)[0]
 script = "set -e\n" + "\n".join(line[8:] for line in script.splitlines())
+# Compose interpola o comando antes do shell: "$nome"/"${nome}" sozinhos viram vazio e "$$" vira "$".
+# Sem isto o teste roda um script diferente do que o container recebe.
+import re
+assert not re.search(r"\$[A-Za-z_{]", script.replace("$$", "")), "init com $ sem escape: Compose interpolaria"
+script = script.replace("$$", "$")
 required = [
     "default.conf", "00-registro.conf", "registro/funcoes.sh",
     "registro/inicio.sh", "registro/vigia.sh", "registro/preserva.sh",
