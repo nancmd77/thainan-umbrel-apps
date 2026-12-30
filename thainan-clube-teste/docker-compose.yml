@@ -33,15 +33,22 @@ services:
             cfg*.tgz)
               # Pacote que mexe no portão: só com o .sha256 do preflight (registro/preflight.sh) conferido
               # e com todos os arquivos do registro; senão fica em incoming e nada do cfg é tocado.
-              if tar tzf "$$f" | grep -Eq '^(\./)?nginx-portao/'; then
-                ok=1
-                (cd /data/incoming && [ -f "$$f.sha256" ] && sha256sum -c "$$f.sha256" >/dev/null) || ok=0
-                for r in default.conf 00-registro.conf registro/funcoes.sh registro/inicio.sh registro/vigia.sh registro/preserva.sh registro/ler.sh registro/operador.sh registro/acesso.inc; do
-                  tar tzf "$$f" | grep -Eqx "(\./)?nginx-portao/$$r" || ok=0
-                done
-                if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido ou sem os arquivos do registro); cfg não tocado"; continue; fi
+              if ! lista=$(tar tzf "$f"); then
+                echo "init: $f recusado (tar ilegível); cfg não tocado"; continue
               fi
-              tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg && { [ ! -f "$$f.sha256" ] || mv -f "$$f.sha256" /data/done/; } ;;
+              if printf '%s\n' "$lista" | grep -Eq '^(\./)?nginx-portao(/|$)'; then
+                ok=1
+                # Conferir a linha exata do pacote, não caminhos arbitrários escritos no .sha256.
+                if [ ! -f "$f.sha256" ] || ! linha=$(sha256sum "$f") ||
+                   [ "$linha" != "$(cat "$f.sha256")" ]; then ok=0; fi
+                for r in default.conf 00-registro.conf registro/funcoes.sh registro/inicio.sh registro/vigia.sh registro/preserva.sh registro/ler.sh registro/operador.sh registro/acesso.inc; do
+                  printf '%s\n' "$lista" | grep -Fxq -e "nginx-portao/$r" -e "./nginx-portao/$r" || ok=0
+                done
+                if [ "$ok" != 1 ]; then echo "init: $f recusado (sem .sha256 do preflight conferido ou sem os arquivos do registro); cfg não tocado"; continue; fi
+              fi
+              tar xzf "$f" -C /data/cfg ||
+                { echo "init: extração de $f falhou; interrompendo inicialização"; exit 1; }
+              [ ! -f "$f.sha256" ] || mv -f "$f.sha256" /data/done/ ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
             pgdump15*.tgz) tar tzf "$$f" >/dev/null && rm -rf /data/pgdump15.new && mkdir /data/pgdump15.new && tar xzf "$$f" --no-same-owner -C /data/pgdump15.new && chmod -R a+rX /data/pgdump15.new && rm -rf /data/pgdump15 && mv /data/pgdump15.new /data/pgdump15 ;;
