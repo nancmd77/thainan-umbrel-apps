@@ -29,7 +29,19 @@ services:
         for f in *; do
           [ -f "$$f" ] || continue
           case "$$f" in
-            cfg*.tgz)      tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg ;;
+            *.sha256)      continue ;;
+            cfg*.tgz)
+              # Pacote que mexe no portão: só com o .sha256 do preflight (registro/preflight.sh) conferido
+              # e com todos os arquivos do registro; senão fica em incoming e nada do cfg é tocado.
+              if tar tzf "$$f" | grep -Eq '^(\./)?nginx-portao/'; then
+                ok=1
+                (cd /data/incoming && [ -f "$$f.sha256" ] && sha256sum -c "$$f.sha256" >/dev/null) || ok=0
+                for r in default.conf 00-registro.conf registro/funcoes.sh registro/inicio.sh registro/vigia.sh registro/preserva.sh registro/ler.sh registro/operador.sh registro/acesso.inc; do
+                  tar tzf "$$f" | grep -Eqx "(\./)?nginx-portao/$$r" || ok=0
+                done
+                if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido ou sem os arquivos do registro); cfg não tocado"; continue; fi
+              fi
+              tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg && { [ ! -f "$$f.sha256" ] || mv -f "$$f.sha256" /data/done/; } ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
             pgdump15*.tgz) tar tzf "$$f" >/dev/null && rm -rf /data/pgdump15.new && mkdir /data/pgdump15.new && tar xzf "$$f" --no-same-owner -C /data/pgdump15.new && chmod -R a+rX /data/pgdump15.new && rm -rf /data/pgdump15 && mv /data/pgdump15.new /data/pgdump15 ;;
@@ -184,6 +196,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    # clube-borda: o proxy chega ao backend por 10.250.21.12 (TRUST_PROXY_IPS=10.250.21.11, #305).
+    # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
+    networks:
+      default:
+      clube-borda:
+        ipv4_address: 10.250.21.12
 
   # agenda do backup: 1x por dia às 06:30 UTC (03:30 em São Paulo) faz POST /api/backup/automated no backend
   # com o BACKUP_SECRET_TOKEN do backend.env (lido na hora, nunca impresso). Se falhar, tenta de novo 1x depois de 15 min.
@@ -239,6 +257,10 @@ services:
       - kong
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-proxy:/etc/nginx/conf.d:ro
+    networks:
+      default:
+      clube-borda:
+        ipv4_address: 10.250.21.11
 
   # portão com senha (basic auth + noindex) na porta 8693 da LAN, para o Cloudflare Tunnel.
   portao:
@@ -250,11 +272,12 @@ services:
     depends_on:
       - proxy
     # Registro de acesso: supervisor do nginx e do vigia (cfg nginx-portao/registro, pagina-bio #301).
-    entrypoint: ["/bin/sh", "/etc/nginx/conf.d/registro/inicio.sh"]
+    # Sem o cfg do registro (pacote recusado), sobe o nginx comum avisando; sem batida, fica unhealthy.
+    entrypoint: ["/bin/sh", "-c", "if [ -f /etc/nginx/conf.d/registro/inicio.sh ]; then exec /bin/sh /etc/nginx/conf.d/registro/inicio.sh; fi; echo 'portão: cfg sem registro/inicio.sh; nginx sem registro de acesso (unhealthy)'; exec /docker-entrypoint.sh nginx -g 'daemon off;'"]
     environment:
       REGISTRO_SALTO_NOME: cloudflared_connector_1
       REGISTRO_PORTA: "0"
-    # O vigia toca /var/run/registro/vigia.batida a cada rodada (60 s); parado há mais de 5 min = unhealthy.
+    # O vigia toca /var/run/registro/vigia.batida só em rodada boa (60 s); sem batida há 5 min = unhealthy.
     healthcheck:
       test: ["CMD-SHELL", "find /var/run/registro/vigia.batida -mmin -5 | grep -q ."]
       interval: 60s
@@ -264,3 +287,17 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-portao:/etc/nginx/conf.d:ro
       - ${APP_DATA_DIR}/data/registros:/registros
+    # Rede principal: recebe o cloudflared. clube-borda: só o upstream para o proxy (10.250.21.11).
+    networks:
+      default:
+      clube-borda:
+        ipv4_address: 10.250.21.10
+
+# Rede clube-borda (pagina-bio #301/#305, decisão da central 30/12): interna (sem saída), faixa fixa
+# fora da 10.21.0.0/16 do Umbrel; só portão .10, proxy .11 e backend .12.
+networks:
+  clube-borda:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.250.21.0/24
