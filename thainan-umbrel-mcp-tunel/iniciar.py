@@ -23,6 +23,7 @@ SEC = D + "/secrets"
 BIN = D + "/bin"
 VER = os.environ["TC_VERSION"]
 ZIP_SHA = os.environ["TC_ZIP_SHA256"].lower()
+BIN_SHA = os.environ["TC_BIN_SHA256"].lower()
 TUNNEL = os.environ["TUNNEL_ID"]
 UPSTREAM = os.environ["UPSTREAM_URL"]
 HEALTH = os.environ.get("HEALTH_ADDR", "0.0.0.0:8080")
@@ -61,10 +62,18 @@ def log(*a):
 
 def garantir_binario():
     os.makedirs(BIN, exist_ok=True)
-    alvo, marca = BIN + "/tunnel-client", BIN + "/.zip-sha256"
-    if os.path.exists(alvo) and os.path.exists(marca) and open(marca).read().strip() == ZIP_SHA:
-        log(f"tunnel-client v{VER} já baixado (zip sha256 {ZIP_SHA[:12]}... confere)")
-        return alvo
+    alvo = BIN + "/tunnel-client"
+    try:
+        with open(alvo, "rb") as f:
+            confere = hashlib.file_digest(f, "sha256").hexdigest() == BIN_SHA
+    except FileNotFoundError:
+        pass
+    else:
+        if confere:
+            log(f"tunnel-client v{VER} em cache (SHA256 do executável confere)")
+            return alvo
+        os.unlink(alvo)
+        log("SHA256 do executável em cache não confere; baixando novamente")
     arq = os.environ.get("TC_ARCH", "amd64")
     url = f"https://github.com/openai/tunnel-client/releases/download/v{VER}/tunnel-client-v{VER}-linux-{arq}.zip"
     log("baixando", url)
@@ -74,11 +83,14 @@ def garantir_binario():
         log(f"SHA256 do zip NÃO confere: {h} (esperado {ZIP_SHA}); não vou rodar")
         time.sleep(300); sys.exit(2)
     with zipfile.ZipFile(io.BytesIO(dados)) as z:
-        with z.open("tunnel-client") as f, open(alvo + ".novo", "wb") as o:
-            o.write(f.read())
+        executavel = z.read("tunnel-client")
+    if hashlib.sha256(executavel).hexdigest() != BIN_SHA:
+        log("SHA256 do executável extraído não confere; não vou rodar")
+        sys.exit(2)
+    with open(alvo + ".novo", "wb") as o:
+        o.write(executavel)
     os.chmod(alvo + ".novo", 0o755); os.replace(alvo + ".novo", alvo)
-    open(marca, "w").write(ZIP_SHA)
-    log(f"tunnel-client v{VER} instalado (zip sha256 {h} confere com o SHA256SUMS.txt da release)")
+    log(f"tunnel-client v{VER} instalado (SHA256 do zip e do executável conferem)")
     return alvo
 
 

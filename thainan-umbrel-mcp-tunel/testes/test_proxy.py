@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -101,7 +102,7 @@ class TesteProxy(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("iniciar_teste", APP / "iniciar.py")
         self.app = importlib.util.module_from_spec(spec)
         with patch.dict(os.environ, {"DATA_DIR": tmp.name, "TC_VERSION": "0", "TC_ZIP_SHA256": "0",
-                                     "TUNNEL_ID": "teste", "PROXY_PORTA": "0",
+                                     "TC_BIN_SHA256": "0", "TUNNEL_ID": "teste", "PROXY_PORTA": "0",
                                      "REGISTRO_MAX_BYTES": "1048576", "REGISTRO_ARQUIVOS": "2",
                                      "UPSTREAM_URL": f"http://127.0.0.1:{self.umbrel.server_port}/mcp"}):
             spec.loader.exec_module(self.app)
@@ -302,6 +303,45 @@ class TesteProxy(unittest.TestCase):
                 with self.subTest(erro=erro), self.assertRaisesRegex(ValueError, erro):
                     self.umbrel.evento = evento
                     self.app.mcp_ferramentas(url, AUTH)
+
+    def zip_falso(self, executavel):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zip_:
+            zip_.writestr("tunnel-client", executavel)
+        dados = buffer.getvalue()
+        self.app.ZIP_SHA = hashlib.sha256(dados).hexdigest()
+        self.app.BIN_SHA = hashlib.sha256(b"executavel correto").hexdigest()
+        return io.BytesIO(dados)
+
+    def test_cache_alterado_mesmo_com_marca_valida(self):
+        download = self.zip_falso(b"executavel correto")
+        pasta = Path(self.app.BIN)
+        pasta.mkdir()
+        alvo = pasta / "tunnel-client"
+        alvo.write_bytes(b"executavel alterado")
+        (pasta / ".zip-sha256").write_text(self.app.ZIP_SHA)
+
+        def baixar(*args, **kwargs):
+            self.assertFalse(alvo.exists())
+            return download
+
+        with patch.object(self.app.urllib.request, "urlopen", side_effect=baixar) as baixar_mock:
+            self.assertEqual(Path(self.app.garantir_binario()), alvo)
+            self.assertEqual(alvo.read_bytes(), b"executavel correto")
+            self.assertEqual(Path(self.app.garantir_binario()), alvo)
+        baixar_mock.assert_called_once()
+
+    def test_zip_valido_com_executavel_de_hash_errado(self):
+        download = self.zip_falso(b"executavel errado")
+        with (patch.object(self.app.urllib.request, "urlopen", return_value=download),
+              patch.object(self.app.subprocess, "run") as doctor,
+              patch.object(self.app.subprocess, "Popen") as run,
+              self.assertRaises(SystemExit) as falha):
+            self.app.main()
+        self.assertEqual(falha.exception.code, 2)
+        self.assertFalse((Path(self.app.BIN) / "tunnel-client").exists())
+        doctor.assert_not_called()
+        run.assert_not_called()
 
     def test_espera_pelos_dois_segredos(self):
         runtime = Path(self.app.K_RUNTIME)
