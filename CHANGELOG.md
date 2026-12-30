@@ -7,6 +7,7 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 ### 1.0.0 - (data da tag, no merge)
 
 - Tag: `thainan-umbrel-mcp-tunel-v1.0.0` (criar no merge, anotada).
+- REF fixado no commit do pacote; merge por merge commit (squash perderia o SHA)
 - O que mudou: app novo para conectar o MCP do umbrelOS ao ChatGPT pelo Secure MCP Tunnel da OpenAI, sem publicar portas. Repassa todos os métodos e ferramentas; o Umbrel controla as permissões. Registra só metadados das chamadas com rotação e guarda as credenciais em `data/secrets`, fora do repositório.
 - Como desfazer: parar/desinstalar o app; apagar o tunnel umbrel-nonve na Platform; remover o plugin no ChatGPT.
 

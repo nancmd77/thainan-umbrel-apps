@@ -23,7 +23,7 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:
-      REF: main
+      REF: 04970f20e2489bb12759f8dfb82b36b8a1629072
       TZ: America/Sao_Paulo
       TC_VERSION: "0.0.23"
       TC_ZIP_SHA256: efec9415c4a565f569d93cb535782428bf53d0ec9566afbb80a352e8525c192f
