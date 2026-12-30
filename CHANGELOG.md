@@ -27,6 +27,7 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 - Tag: `thainan-vagas-clube-v0.2.2` (criar no merge, anotada). Merge por merge commit (o `REF` aponta pro commit do pacote).
 - O que mudou: a IA passa a usar só o alias `coletor-team(low)` do CLIProxy, publicado apenas nas 5 contas Codex Team (alias por credencial `model_aliases`, `fork: true`); Plus e wandapi não publicam esse nome. `MODELO` aceita apenas `coletor-team` ou `coletor-team(<esforço>)`: `clube-ia` (que hoje também atende Plus e wandapi) passa a ser recusado, também por variável de ambiente. Sem conta Team, o proxy responde 429/5xx, a classificação conta como "ia indisponível" e a rodada para em 3 candidatos seguidos, sem trocar de modelo. `__version__` 0.2.2 (User-Agent `thainan-vagas-clube/0.2.2`). Testes sem rede em `scripts/test-thainan-vagas-clube.py` (workflow `thainan-vagas-clube-testes.yml`). Mudança feita no pacote da loja: levar o mesmo diff para pagina-bio `robos/vagas-coletor` antes do próximo `montar-pacote.sh`.
+- `REF` do compose = `17edff8e795c17c2ff799672809eb7a7018194c9` (commit do pacote nesta loja).
 - Imagem do robô igual à 0.2.1.
 - Como desfazer: voltar à tag `thainan-vagas-clube-v0.2.1` (`update_app`); o estado em `data/` fica. No CLIProxy, tirar só a entrada `coletor-team` do `model_aliases` das contas Team.
 
