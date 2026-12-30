@@ -270,6 +270,43 @@ class TesteProxy(unittest.TestCase):
         self.assertEqual(self.umbrel.vistos[-1][1]["Mcp-Session-Id"], "sessao-ficticia")
         self.assertEqual(self.umbrel.vistos[-1][1]["MCP-Protocol-Version"], "2025-06-18")
 
+    def test_autoteste_sse_sem_esperar_fim_do_fluxo(self):
+        liberar = threading.Event()
+
+        class SSEAberto(UmbrelFalso):
+            def responder(self, status, corpo, tipo="application/json", tamanho=True):
+                if status != 200:
+                    return super().responder(status, corpo, tipo, tamanho)
+                sse = b'data: {"id": -1, "result": {}}\n\ndata: ' + corpo + b"\n\n"
+                super().responder(status, sse, "text/event-stream; charset=utf-8", None)
+                liberar.wait(4)
+
+        self.umbrel.RequestHandlerClass = SSEAberto
+        url = f"http://127.0.0.1:{self.umbrel.server_port}/mcp"
+        inicio = time.monotonic()
+        try:
+            self.assertEqual(self.app.mcp_ferramentas(url, AUTH), len(FERRAMENTAS))
+            self.assertLess(time.monotonic() - inicio, 3)
+        finally:
+            liberar.set()
+
+    def test_autoteste_sse_invalido(self):
+        class SSEInvalido(UmbrelFalso):
+            def responder(self, status, corpo, tipo="application/json", tamanho=True):
+                super().responder(status, self.server.evento, "text/event-stream", None)
+
+        self.umbrel.RequestHandlerClass = SSEInvalido
+        url = f"http://127.0.0.1:{self.umbrel.server_port}/mcp"
+        with patch.object(self.app, "MAX_CORPO", 100):
+            for evento, erro in (
+                (b'data: {"id": 1, "error": {}}\n\n', "JSON-RPC"),
+                (b'data: {"id": 2, "result": {}}\n\n', "não chegou"),
+                (b": " + b"x" * 101 + b"\n\n", "excede o limite"),
+            ):
+                with self.subTest(erro=erro), self.assertRaisesRegex(ValueError, erro):
+                    self.umbrel.evento = evento
+                    self.app.mcp_ferramentas(url, AUTH)
+
     def test_receptor_cabecalho_prefixo_e_uso_unico(self):
         srv, caminho = self.receptor()
         with contextlib.redirect_stdout(io.StringIO()) as logs:

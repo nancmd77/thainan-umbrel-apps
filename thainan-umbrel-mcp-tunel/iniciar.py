@@ -381,6 +381,21 @@ class Servidor(socketserver.ThreadingMixIn, http.server.HTTPServer):
         log("falha interna ao atender pedido HTTP")
 
 
+def _eventos_sse(resposta, tipo):
+    restante = MAX_CORPO
+    evento = bytearray()
+    while linha := resposta.readline(restante + 1):
+        restante -= len(linha)
+        if restante < 0:
+            raise ValueError("resposta do teste excede o limite")
+        if linha in (b"\n", b"\r\n"):
+            msgs, _ = mensagens(evento, tipo)
+            yield from msgs
+            evento.clear()
+        elif linha.startswith(b"data:"):
+            evento.extend(linha)
+
+
 def mcp_ferramentas(url, auth=None):
     """Abre uma sessão de teste, diretamente ou pelo proxy, e conta as ferramentas."""
     cab = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -398,11 +413,20 @@ def mcp_ferramentas(url, auth=None):
                 cab["Mcp-Session-Id"] = sessao
             if id_ is None:
                 return None
-            bruto = r.read(MAX_CORPO + 1)
-            if len(bruto) > MAX_CORPO:
-                raise ValueError("resposta do teste excede o limite")
-            msgs, _ = mensagens(bruto, r.headers.get("Content-Type", ""))
-        return next(m["result"] for m in msgs if isinstance(m, dict) and m.get("id") == id_ and "error" not in m)
+            tipo = r.headers.get("Content-Type", "").lower()
+            if "text/event-stream" in tipo:
+                msgs = _eventos_sse(r, tipo)
+            else:
+                bruto = r.read(MAX_CORPO + 1)
+                if len(bruto) > MAX_CORPO:
+                    raise ValueError("resposta do teste excede o limite")
+                msgs, _ = mensagens(bruto, tipo)
+            for m in msgs:
+                if isinstance(m, dict) and m.get("id") == id_:
+                    if "error" in m or "result" not in m:
+                        raise ValueError("resposta JSON-RPC inválida ou com erro")
+                    return m["result"]
+            raise ValueError("resposta esperada do teste não chegou")
 
     res = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                              "clientInfo": {"name": NOME, "version": VERSAO}}, 1)
