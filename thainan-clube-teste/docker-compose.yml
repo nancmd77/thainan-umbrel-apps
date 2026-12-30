@@ -196,14 +196,17 @@ services:
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-    # clube-borda: o proxy chega ao backend por 10.250.21.12 (TRUST_PROXY_IPS=10.250.21.11, #305).
+    # clube-borda (#305): o proxy chega ao backend por 10.250.21.12; confiar nos IPs reservados do proxy
+    # (.11) E do portão (.10). O entrypoint os fixa depois de ler backend.env, inclusive ao restaurar.
+    # Pré-requisito de deploy: cfg/nginx-proxy/default.conf real com /api/ para 10.250.21.12:3001,
+    # além do cfg do portão #301 e do preflight. Conferir o pacote em cópia antes de instalar.
     # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
     networks:
       default:
