@@ -2,6 +2,13 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-journal-volatil
+
+### 0.1.0 - (data da tag, no merge)
+
+- O que mudou: app novo. Ao iniciar grava no host `/run/systemd/journald.conf.d/90-hark-journal-volatil.conf` (tmpfs: some no boot; linha de marca + `Storage=volatile`, `RuntimeMaxUse=64M`) e reinicia o `systemd-journald` (container alpine fixado por digest, privileged + pid: host, `network_mode: none`, `nsenter -t 1 -m` só no mount namespace, sem porta). Antes da 1ª alteração registra em `/run/hark-journal-volatil.responsavel` o modo do journald de antes. Recusa sem alterar nada se o caminho já tiver arquivo ou symlink que não seja do app. Ao parar/desinstalar, só se houver algo do app: remove o drop-in próprio, reinicia, `journalctl --flush` e confere que voltou ao modo de antes (outro drop-in volátil legítimo continua valendo); falha = erro e `/run/hark-journal-volatil.pendente`; `hooks/post-uninstall` repete com as mesmas regras e não toca no journald sem rastro do app. Reboot desfaz tudo. O journal persistente antigo em `/var/log/journal` não é apagado. Testes: 20 cenários com journald falso e e2e numa VM descartável do GitHub Actions.
+- Como desfazer: parar ou desinstalar o app, ou reiniciar o servidor.
+
 ## thainan-nod
 
 ### Robô do workflow (sem versão nova do app) - correção pós-#97

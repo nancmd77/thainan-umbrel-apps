@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Rede de segurança do thainan-journal-volatil (roda no host pelo umbreld, como root, depois da desinstalação).
+# Só age se o app deixou rastro: drop-in próprio (root, arquivo comum, linha de marca), registro de responsabilidade
+# ou recuperação pendente. Aí repete a limpeza mesmo sem o drop-in e confere que o journald voltou ao modo de antes
+# do app. Sem rastro do app, não reinicia nada (configuração volátil de outro dono fica como está).
+# Saída 0 = nada a fazer ou recuperado; 1 = recuperação ainda pendente (registrada em $P).
+set -u
+D=/run/systemd/journald.conf.d
+F=$D/90-hark-journal-volatil.conf
+R=/run/hark-journal-volatil.responsavel
+P=/run/hark-journal-volatil.pendente
+A=/run/hark-journal-volatil.aplicado
+MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
+log() { echo "thainan-journal-volatil post-uninstall: $*"; }
+nosso() { [ -f "$F" ] && [ ! -L "$F" ] && [ "$(stat -c %u "$F")" = 0 ] && [ "$(head -n 1 "$F")" = "$MARCA" ]; }
+# A mesma distinção da sondagem do compose: só ENOENT confirma ausência.
+info() {
+  local tipo
+  if tipo=$(LC_ALL=C stat -c '%F:%u' -- "$1" 2>&1); then printf '%s\n' "$tipo"
+  else case "$tipo" in *': No such file or directory') echo ausente ;; *) return 1 ;; esac; fi
+}
+pendencia() {
+  if date -u '+%F %T UTC hook: limpeza incompleta' 2>/dev/null > "$P"; then log "ERRO: pendente registrada em $P (reboot desfaz)"
+  else log "ERRO: limpeza incompleta e não consegui registrar $P (reboot desfaz)"; fi
+  exit 1
+}
+erro_sondagem() {
+  log "ERRO: não consegui verificar o estado do app no host ($1); nada declarado como limpo"
+  pendencia
+}
+estado() {
+  local p fds
+  p=$(timeout 10 systemctl show -p MainPID --value systemd-journald 2>/dev/null) && [ "${p:-0}" -gt 0 ] || { echo desconhecido; return; }
+  fds=$(for f in /proc/"$p"/fd/*; do readlink "$f"; done 2>/dev/null)
+  if grep -q '^/run/log/journal/.*/system\.journal$' <<<"$fds"; then echo volatil
+  elif grep -q '^/var/log/journal/.*/system\.journal$' <<<"$fds"; then echo persistente
+  else echo desconhecido; fi
+}
+if ! { r=$(info "$R") && f=$(info "$F") && p=$(info "$P"); }; then
+  erro_sondagem 'sondagem falhou'
+fi
+anterior=
+case "$r" in
+  ausente) ;;
+  'regular file:'*|'regular empty file:'*) anterior=$(sed -n 's/^anterior=//p' "$R" 2>/dev/null) || erro_sondagem "leitura de $R falhou" ;;
+  *) erro_sondagem "tipo inesperado de $R" ;;
+esac
+case "$f" in
+  ausente) ;;
+  'regular file:0'|'regular empty file:0')
+    marca=$(head -n 1 "$F") || erro_sondagem "leitura de $F falhou"
+    if [ "$marca" = "$MARCA" ]; then f=nosso; else f=alheio; fi ;;
+  *) f=alheio ;;
+esac
+if [ "$r" = ausente ] && [ "$p" = ausente ] && [ "$f" != nosso ]; then
+  if [ "$f" = alheio ]; then log "aviso: $F não é do app; não apago"; else log "nada do app para desfazer"; fi
+  exit 0
+fi
+ok=0
+alheio=0
+case "$f" in
+  nosso) nosso || erro_sondagem "$F mudou antes da remoção"
+         rm -f "$F" || { log "ERRO: rm de $F falhou"; ok=1; } ;;
+  alheio) log "aviso: $F não é do app; não apago"; alheio=1 ;;
+esac
+rmdir "$D" 2>/dev/null || true
+# sem a marca "flushed", o --flush copia o journal da RAM para /var (mesmo caminho do boot)
+if [ "${anterior:-}" != volatil ]; then
+  rm -f /run/systemd/journal/flushed || { log "ERRO: não consegui tirar a marca flushed"; ok=1; }
+fi
+if ! timeout 25 systemctl restart systemd-journald; then
+  log "aviso: restart falhou; reset-failed e nova tentativa em 3 s"
+  timeout 5 systemctl reset-failed systemd-journald || true
+  sleep 3
+  timeout 25 systemctl restart systemd-journald || { log "ERRO: restart do journald falhou"; ok=1; }
+fi
+timeout 25 journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
+e=$(estado)
+if [ "$alheio" = 1 ]; then log "aviso: arquivo alheio no caminho do app; modo '$e' não é conferido"
+else case "${anterior:-}" in
+  volatil) [ "$e" = volatil ] || { log "ERRO: journald '$e', antes do app era volatil"; ok=1; } ;;
+  *) [ "$e" = persistente ] || { log "ERRO: journald '$e', antes do app era '${anterior:-?}'"; ok=1; } ;;
+esac; fi
+if [ "$ok" = 0 ]; then
+  for marcador in "$A" "$P" "$R"; do
+    if ! { rm -f -- "$marcador" && saida=$(info "$marcador") && [ "$saida" = ausente ]; }; then
+      log "ERRO: não confirmei a remoção de $marcador"
+      pendencia
+    fi
+  done
+  log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
+fi
+pendencia
