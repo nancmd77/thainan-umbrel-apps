@@ -35,6 +35,7 @@ if [ ! -f "$NOVO/.completo" ]; then
   done < "$RT_SRC/.modelos"
   mv "$NOVO.tmp" "$NOVO"
 fi
+ANTERIOR=$(readlink "$DEST/atual" 2>/dev/null || true)
 ln -sfn "$VERSAO" "$DEST/atual.novo"
 mv -Tf "$DEST/atual.novo" "$DEST/atual"
 if [ ! -f "$NOVO/.completo" ]; then
@@ -45,10 +46,15 @@ if [ ! -f "$NOVO/.completo" ]; then
   touch "$NOVO/.completo"
   log "runtime pronto em $DEST/atual -> $VERSAO"
 fi
-# versões antigas saem (o CPA só usa o que /opt/rt/atual aponta)
+# Limpeza: fica a versão atual e a imediatamente anterior (um Camoufox aberto antes da troca do link usa o
+# caminho físico dela); as mais velhas saem. Troca de versão só vem com update do app, que reinicia o CPA junto.
 for d in "$DEST"/*; do
   b=$(basename "$d")
-  case "$b" in atual|"$VERSAO") ;; *) [ -d "$d" ] && [ ! -L "$d" ] && { log "removendo runtime antigo $b"; rm -rf "$d"; } ;; esac
+  case "$b" in
+    atual|"$VERSAO") ;;
+    "$ANTERIOR") [ "$ANTERIOR" != "$VERSAO" ] && log "mantendo o runtime anterior $b até a próxima troca" ;;
+    *) [ -d "$d" ] && [ ! -L "$d" ] && { log "removendo runtime antigo $b"; rm -rf "$d"; } ;;
+  esac
 done
 
 # --- 2. tela ----------------------------------------------------------------------------------------

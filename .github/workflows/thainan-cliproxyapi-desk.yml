@@ -57,13 +57,6 @@ jobs:
           echo "cpa=$cpa" >> "$GITHUB_OUTPUT"
           echo "imagem do desk: $IMG:$tag | CPA oficial: $cpa"
 
-      - name: Login no GHCR
-        if: env.PODE_PUBLICAR == 'true'
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
-        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-
       - name: Build (ou pull, se a tag já existe)
         id: build
         env:
@@ -97,6 +90,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Login só depois dos testes: o código do PR (scripts de teste) nunca roda com a credencial de escrita gravada.
+      # Pull e manifest da imagem pública não precisam de login. Só PRs do próprio repo (quem já tem push) publicam.
+      - name: Login no GHCR
+        if: env.PODE_PUBLICAR == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
       - name: Publicar no GHCR
         id: push
         if: env.PODE_PUBLICAR == 'true'
@@ -109,6 +111,7 @@ jobs:
           test -n "$ref"
           echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
           echo "publicado: $IMG:$TAG@${ref#*@}" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io >/dev/null
 
       - name: Compose aponta para esta imagem com digest
         if: env.PODE_PUBLICAR == 'true'

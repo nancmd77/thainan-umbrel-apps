@@ -6,8 +6,8 @@ set -euo pipefail
 DESK="$1"; CPA="$2"; W="$3"
 A="$W/artefatos"; SENHA="senha-de-teste-ci1"
 mkdir -p "$W/rt" "$W/info" "$A"
-X11=/tmp/.X11-unix
-sudo rm -rf "$X11"; sudo mkdir -p "$X11"; sudo chmod 1777 "$X11"
+# pasta própria do teste para o socket (não mexe no /tmp/.X11-unix do runner)
+X11=$(mktemp -d "$W/x11.XXXXXX"); chmod 1777 "$X11"
 falha() { echo "::error::$*"; docker logs desk > "$A/desk.log" 2>&1 || true; docker logs cpa-navegador > "$A/navegador.log" 2>&1 || true; exit 1; }
 limpar() { docker rm -f desk cpa-navegador >/dev/null 2>&1 || true; }
 trap limpar EXIT
@@ -53,7 +53,20 @@ PY
 echo "== 4. Camoufox headful na imagem oficial do CPA, tela :99 do desk, sem IPC compartilhado"
 docker run -d --name cpa-navegador --network host --shm-size 256m --memory 1536m \
   -e DISPLAY=:99 -e MOZ_NO_REMOTE=1 -v "$X11:/tmp/.X11-unix" -v "$W/rt:/opt/rt:ro" \
-  --entrypoint sh "$CPA" -c 'mkdir -p /tmp/p && exec /opt/rt/atual/camoufox/camoufox-hark --remote-debugging-port=0 -no-remote -profile /tmp/p' >/dev/null
+  --entrypoint sh "$CPA" -c '
+    # mesmo perfil que o plugin monta (camoufox_login.go: buildCamoufoxUserPrefs + buildCamoufoxLaunchArgs)
+    mkdir -p /tmp/p/tmp && cat > /tmp/p/user.js <<JS
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("devtools.chrome.enabled", true);
+user_pref("devtools.debugger.remote-enabled", true);
+user_pref("media.sanity-test.disabled", true);
+user_pref("remote.active-protocols", 1);
+user_pref("webgl.force-enabled", true);
+JS
+    export TMPDIR=/tmp/p/tmp TMP=/tmp/p/tmp TEMP=/tmp/p/tmp
+    exec /opt/rt/atual/camoufox/camoufox-hark --remote-debugging-port=0 -no-remote -profile /tmp/p' >/dev/null
 ws=""; t0=$(date +%s)
 until [ -n "$ws" ]; do
   [ $(( $(date +%s) - t0 )) -gt 180 ] && falha "Camoufox não publicou o endpoint WebDriver BiDi em 3 min"
@@ -65,6 +78,9 @@ echo "BiDi: $ws ($(( $(date +%s) - t0 )) s)"
 python3 .github/scripts/test_cliproxyapi_desk_bidi.py "$ws" "$A" || falha "teste BiDi falhou"
 sleep 2
 docker inspect -f '{{.State.Running}}' cpa-navegador | grep -q true || falha "Camoufox caiu depois de navegar"
+# print da tela real (o que o nan vê no noVNC): o xwd do runner procura /tmp/.X11-unix/X99
+sudo mkdir -p /tmp/.X11-unix
+[ -e /tmp/.X11-unix/X99 ] || sudo ln -s "$X11/X99" /tmp/.X11-unix/X99
 DISPLAY=:99 xwd -root -silent 2>/dev/null | convert xwd:- "$A/tela-99.png" 2>/dev/null && echo "print da tela :99 salvo" || echo "aviso: xwd do runner não conectou na :99 (só diagnóstico)"
 docker stats --no-stream --format 'memória: {{.Name}} {{.MemUsage}}' desk cpa-navegador | tee "$A/memoria.txt"
 docker logs cpa-navegador > "$A/navegador.log" 2>&1 || true
