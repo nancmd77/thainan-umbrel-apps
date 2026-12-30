@@ -25,7 +25,7 @@ if grep -Ev '^(\./)?nginx-portao(/|$)' "$tmp/lista" | grep -q . || grep -Eq '(^/
 fi
 for f in default.conf 00-registro.conf registro/acesso.inc registro/funcoes.sh registro/inicio.sh \
   registro/vigia.sh registro/ler.sh registro/operador.sh registro/preserva.sh; do
-  grep -Eqx "(\./)?nginx-portao/$f" "$tmp/lista" || { echo "preflight: falta nginx-portao/$f; nada tocado"; exit 1; }
+  grep -Fxq -e "nginx-portao/$f" -e "./nginx-portao/$f" "$tmp/lista" || { echo "preflight: falta nginx-portao/$f; nada tocado"; exit 1; }
 done
 # 3) o mesmo que o init fará (extração por cima do nginx-portao atual), numa cópia: nginx -t e a
 #    preparação do registro (inicio.sh só prepara) no nginx:alpine, sem rede e com /registros temporário.
