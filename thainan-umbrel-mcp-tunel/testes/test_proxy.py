@@ -34,13 +34,14 @@ class UmbrelFalso(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def responder(self, status, corpo, tipo="application/json"):
+    def responder(self, status, corpo, tipo="application/json", tamanho=True):
         self.send_response(status)
         self.send_header("Mcp-Session-Id", "sessao-ficticia")
         self.send_header("Mcp-Authorization", "resposta-ficticia")
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(corpo)))
+        if tamanho is not None:
+            self.send_header("Content-Length", str(len(corpo) if tamanho is True else tamanho))
         self.end_headers()
         self.wfile.write(corpo)
 
@@ -66,6 +67,8 @@ class UmbrelFalso(http.server.BaseHTTPRequestHandler):
             resposta["result"] = {"tools": FERRAMENTAS}
         elif metodo == "teste/erro-rpc":
             resposta["error"] = {"code": -32603, "message": MARCADOR}
+        elif metodo == "teste/corte":
+            return self.responder(200, b"a" * 10, tamanho=100)
         elif metodo == "teste/erro-ferramenta":
             resposta["result"] = {"isError": True}
             tipo = "text/event-stream"
@@ -74,7 +77,7 @@ class UmbrelFalso(http.server.BaseHTTPRequestHandler):
         corpo = json.dumps(resposta).encode()
         if tipo == "text/event-stream":
             corpo = b": comentario\r\nevent: message\r\ndata: " + corpo + b"\r\n\r\n"
-        self.responder(200, corpo, tipo)
+        self.responder(200, corpo, tipo, tamanho=None if tipo == "text/event-stream" else True)
 
     do_POST = receber
     do_DELETE = receber
@@ -158,23 +161,43 @@ class TesteProxy(unittest.TestCase):
             self.assertEqual(cab["Mcp-Session-Id"], "sessao-ficticia")
             self.assertEqual(cab["Mcp-Authorization"], "resposta-ficticia")
             self.assertEqual(cab["Cache-Control"], "no-store")
+            self.assertEqual(cab["Content-Length"], str(len(corpo)))
+            self.assertIsNone(cab["Transfer-Encoding"])
         self.assertEqual(json.loads(self.post(rpc("tools/list"))[2])["result"]["tools"], FERRAMENTAS)
         self.assertEqual(self.post(rpc("resources/read"))[0], 200)
         linha = self.linhas()[0]
-        self.assertEqual(set(linha), {"hora", "metodo", "ferramenta", "status", "erro", "ms"})
+        self.assertEqual(set(linha), {"hora", "metodo", "ferramenta", "status", "erro", "corte", "ms"})
         self.assertIsNotNone(datetime.fromisoformat(linha["hora"]).utcoffset())
         self.assertGreaterEqual(linha["ms"], 0)
+        self.assertIs(linha["corte"], False)
         self.assertEqual((linha["metodo"], linha["ferramenta"], linha["status"], linha["erro"]),
                          ("tools/call", "uninstall_app", 200, False))
         self.assertNotIn(MARCADOR, self.log.read_text())
+
+    def test_corte_no_corpo(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=3)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/mcp", body=json.dumps(rpc("teste/corte")))
+        with conn.getresponse() as resposta:
+            self.assertEqual(resposta.status, 200)
+            self.assertEqual(resposta.headers["Content-Length"], "100")
+            with self.assertRaises(http.client.IncompleteRead) as falha:
+                resposta.read()
+            self.assertEqual(falha.exception.partial, b"a" * 10)
+        linha, = self.linhas()
+        self.assertEqual(linha["status"], 200)
+        self.assertIs(linha["corte"], True)
+        self.assertIs(linha["erro"], True)
 
     def test_erros_e_preservacao_sse(self):
         self.post(rpc("teste/erro-rpc"))
         status, cab, corpo = self.post(rpc("teste/erro-ferramenta"))
         self.assertEqual(status, 200)
         self.assertEqual(cab["Content-Type"], "text/event-stream")
+        self.assertEqual(cab["Transfer-Encoding"], "chunked")
+        self.assertIsNone(cab["Content-Length"])
         self.assertEqual(corpo, b': comentario\r\nevent: message\r\ndata: {"jsonrpc": "2.0", "id": 1, "result": {"isError": true}}\r\n\r\n')
-        self.assertEqual([l["erro"] for l in self.linhas()], [True, True])
+        self.assertEqual([(l["erro"], l["corte"]) for l in self.linhas(2)], [(True, False), (True, False)])
         self.assertNotIn(MARCADOR, self.log.read_text())
 
     def test_lote(self):

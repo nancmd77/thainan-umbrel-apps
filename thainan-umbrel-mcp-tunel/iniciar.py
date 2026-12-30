@@ -203,10 +203,11 @@ def abrir_registro():
                             backupCount=REGISTRO_ARQUIVOS - 1, encoding="utf-8", delay=True)
 
 
-def registrar(arquivo, metodo, ferramenta, status, erro, inicio):
+def registrar(arquivo, metodo, ferramenta, status, erro, inicio, corte=False):
     try:
         linha = dict(hora=datetime.now().astimezone().isoformat(timespec="seconds"), metodo=metodo,
-                     ferramenta=ferramenta, status=status, erro=erro, ms=int((time.monotonic() - inicio) * 1000))
+                     ferramenta=ferramenta, status=status, erro=erro, corte=corte,
+                     ms=int((time.monotonic() - inicio) * 1000))
         texto = json.dumps(linha)
         if len(texto) + 1 >= arquivo.maxBytes:
             # Um lote adversarial não pode gerar uma linha maior que o arquivo.
@@ -280,7 +281,7 @@ class Proxy(HTTP):
     def _encaminhar(self, http_metodo):
         inicio = time.monotonic()
         metodo, ferramenta = ("DELETE" if http_metodo == "DELETE" else None), None
-        status, erro = 400, None
+        status, erro, corte = 400, None, False
         self.close_connection = True
         fim = [("Connection", "close")]
         json_cab = fim + [("Content-Type", "application/json")]
@@ -331,21 +332,45 @@ class Proxy(HTTP):
                 for k, v in resposta.headers.items():
                     if k.lower() in CAB_VOLTA or k.lower().startswith("mcp-"):
                         self.send_header(k, v)
+                sem_corpo = status in (204, 304) or 100 <= status < 200
+                origem = resposta.fp if isinstance(resposta, urllib.error.HTTPError) else resposta
+                tamanhos = resposta.headers.get_all("Content-Length", [])
+                restante = origem.length if (not origem.chunked and len(tamanhos) == 1
+                                              and re.fullmatch(r"[0-9]+", tamanhos[0].strip())) else None
+                if sem_corpo:
+                    restante = 0
+                elif restante is None:
+                    self.send_header("Transfer-Encoding", "chunked")
+                else:
+                    self.send_header("Content-Length", str(restante))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 # Não espere o fim do SSE para devolver bytes. Limite só a cópia da auditoria.
                 amostra = bytearray()
-                while trecho := resposta.read1(65536):
-                    self.wfile.write(trecho)
+                try:
+                    while restante != 0:
+                        trecho = resposta.read1(65536 if restante is None else min(restante, 65536))
+                        if not trecho:
+                            if restante is not None:
+                                raise http.client.IncompleteRead(b"", restante)
+                            self.wfile.write(b"0\r\n\r\n")
+                            break
+                        if restante is None:
+                            self.wfile.write(f"{len(trecho):X}\r\n".encode("ascii") + trecho + b"\r\n")
+                        else:
+                            self.wfile.write(trecho)
+                            restante -= len(trecho)
+                        if len(amostra) <= MAX_CORPO:
+                            amostra.extend(trecho[:MAX_CORPO + 1 - len(amostra)])
+                except (OSError, http.client.HTTPException):
+                    corte = erro = True
+                else:
                     if len(amostra) <= MAX_CORPO:
-                        amostra.extend(trecho[:MAX_CORPO + 1 - len(amostra)])
-                if len(amostra) <= MAX_CORPO:
-                    erro = tem_erro(amostra, resposta.headers.get("Content-Type", ""))
+                        erro = tem_erro(amostra, resposta.headers.get("Content-Type", ""))
         except (OSError, http.client.HTTPException):
-            # A conexão pode ter caído depois de os cabeçalhos já terem saído.
             pass
         finally:
-            registrar(self.server.registro, metodo, ferramenta, status, erro, inicio)
+            registrar(self.server.registro, metodo, ferramenta, status, erro, inicio, corte)
 
 
 class Servidor(socketserver.ThreadingMixIn, http.server.HTTPServer):
