@@ -94,7 +94,8 @@ def garantir_binario():
     arq = os.environ.get("TC_ARCH", "amd64")
     url = f"https://github.com/openai/tunnel-client/releases/download/v{VER}/tunnel-client-v{VER}-linux-{arq}.zip"
     log("baixando", url)
-    dados = urllib.request.urlopen(url, timeout=300).read()
+    with urllib.request.urlopen(url, timeout=300) as download:
+        dados = download.read()
     h = hashlib.sha256(dados).hexdigest()
     if h != ZIP_SHA:
         log(f"SHA256 do zip NÃO confere: {h} (esperado {ZIP_SHA}); não vou rodar")
