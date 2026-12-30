@@ -2,6 +2,9 @@
 # Volta do portão e do proxy para 0.1.3: troca o nginx-portao e o nginx-proxy INTEIROS pelo backup do preflight
 # (não extrai por cima: arquivos novos como 00-registro.conf e registro/ não sobram). Rodar no host, como root, junto
 # com o compose 0.1.3 no mesmo update. Nunca mexe em data/registros (registros, ordens, inventário).
+# OBRIGATÓRIO: esta volta e o compose 0.1.3 andam JUNTOS (volta-cfg.sh e, em seguida, update_app para a 0.1.3, sem
+# restart no meio). Só a volta com o compose 0.1.4 = portão sem registro/inicio.sh = falha fechada (503 a tudo);
+# só o compose 0.1.3 com o cfg 0.1.4 = upstream pela clube-borda que a 0.1.3 não tem.
 # Uso: sh volta-cfg.sh <data/done/cfg-nginx-portao-antes-*.tgz> [APP_DATA_DIR]
 set -eu
 backup=${1:?backup}; app=${2:-/home/umbrel/umbrel/app-data/thainan-clube-teste}
@@ -28,3 +31,4 @@ if [ -d "$tmp/nginx-proxy" ]; then
 else
   echo "volta: backup sem nginx-proxy (preflight antigo); proxy não tocado"
 fi
+echo "volta: AGORA, no mesmo passo, update_app thainan-clube-teste para a 0.1.3 (compose 0.1.3); sem isso o portão 0.1.4 fica em 503"
