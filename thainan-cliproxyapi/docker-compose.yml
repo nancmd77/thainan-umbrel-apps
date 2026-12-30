@@ -64,7 +64,7 @@ services:
   # O CPA NÃO depende dele: se o desk falhar, a API segue no ar (só o login por navegador fica indisponível).
   # Porta 8318 só em IPv4 (LAN e Tailscale); nenhuma rota do túnel Cloudflare aponta para ela.
   desk:
-    image: ghcr.io/nancmd77/thainan-cliproxyapi-desk:desk-PENDENTE
+    image: ghcr.io/nancmd77/thainan-cliproxyapi-desk:desk-52aed86757a4@sha256:88785bc2b5b2c0aad0286555fc6242ab53adc492206bfba7960668544be3d11c
     restart: unless-stopped
     stop_grace_period: 10s
     mem_limit: 512m
