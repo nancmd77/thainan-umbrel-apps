@@ -18,6 +18,11 @@ on:
       - 'thainan-cliproxyapi/desk/**'
       - '.github/workflows/thainan-cliproxyapi-desk.yml'
   workflow_dispatch:
+    inputs:
+      pular_testes:
+        description: 'Só build e push no GHCR, sem os testes (publicação manual por ordem do nan)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,6 +78,7 @@ jobs:
           docker image ls "$IMG"
 
       - name: Testes (Camoufox dentro da imagem oficial do CPA)
+        if: ${{ !inputs.pular_testes }}
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           CPA: ${{ steps.tag.outputs.cpa }}
@@ -114,7 +120,7 @@ jobs:
           docker logout ghcr.io >/dev/null
 
       - name: Compose aponta para esta imagem com digest
-        if: env.PODE_PUBLICAR == 'true'
+        if: env.PODE_PUBLICAR == 'true' && !inputs.pular_testes
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           DIGEST: ${{ steps.push.outputs.digest }}
