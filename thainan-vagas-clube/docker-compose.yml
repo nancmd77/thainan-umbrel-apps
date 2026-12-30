@@ -32,7 +32,7 @@ services:
       FREELLM_URL: http://thainan-freellmapi_web_1:3001/v1
       CLIPROXY_URL: https://cliproxy.thainancaldeira.com.br/v1
       CLUBE_URL: http://thainan-clube-teste_backend_1:3001
-      MODELO: "clube-ia(low)"
+      MODELO: "coletor-team(low)"
       # Igual ao padrão do código; explícito pra cota do Firecrawl (6/dia) não acabar nas primeiras rodadas.
       FIRECRAWL_POR_RODADA: "1"
       # SHA completo do commit desta loja que tem robo/ (o laço baixa raw.githubusercontent.com/.../<REF>/thainan-vagas-clube/robo/).

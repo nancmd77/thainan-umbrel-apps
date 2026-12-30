@@ -1,0 +1,27 @@
+name: Testes thainan-vagas-clube (modelo da IA)
+
+# Testes sem rede do coletor de vagas (scripts/test-thainan-vagas-clube.py): MODELO só coletor-team(<esforço>),
+# clube-ia recusado e, sem conta Team (429/5xx), "ia indisponível" sem trocar de modelo.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/thainan-vagas-clube-testes.yml
+      - scripts/test-thainan-vagas-clube.py
+      - thainan-vagas-clube/**
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Testes (sem rede)
+        run: python3 scripts/test-thainan-vagas-clube.py
