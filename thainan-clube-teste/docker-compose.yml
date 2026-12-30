@@ -285,14 +285,48 @@ services:
     depends_on:
       - proxy
     # Registro de acesso: supervisor do nginx e do vigia (cfg nginx-portao/registro, pagina-bio #301).
-    # Sem o cfg do registro (pacote recusado), sobe o nginx comum avisando; sem batida, fica unhealthy.
-    entrypoint: ["/bin/sh", "-c", "if [ -f /etc/nginx/conf.d/registro/inicio.sh ]; then exec /bin/sh /etc/nginx/conf.d/registro/inicio.sh; fi; echo 'portão: cfg sem registro/inicio.sh; nginx sem registro de acesso (unhealthy)'; exec /docker-entrypoint.sh nginx -g 'daemon off;'"]
+    # FALHA FECHADA (decisão da central 30/12 13:47): sem registro/inicio.sh (cfg do registro recusado
+    # ou ausente) o portão NÃO serve o clube: responde 503 a tudo, grava saude.ruim (healthcheck falha na
+    # hora), loga "registro: ERRO: ..." e, se REGISTRO_AVISO_URL estiver preenchido, manda um POST
+    # text/plain com o aviso. Volta com volta-cfg.sh + restart. Este bloco é a fonte: a loja copia igual.
+    # $$ = $ para o shell (o compose interpola $). teste_nginx.sh extrai e roda este bloco.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cfg=$${REGISTRO_CFG:-/etc/nginx/conf.d}
+        if [ -f "$$cfg/registro/inicio.sh" ]; then exec /bin/sh "$$cfg/registro/inicio.sh"; fi
+        run=$${REGISTRO_RUN:-/var/run/registro}
+        d503=$${PORTAO_503_DIR:-/tmp/portao-503}
+        m='portão: cfg do registro recusado ou ausente (sem registro/inicio.sh); respondendo 503 a tudo; voltar com volta-cfg.sh'
+        echo "registro: ERRO: $$m" >&2
+        mkdir -p "$$run" "$$d503"
+        printf '%s\n' 'cfg do registro ausente: portão em 503 (falha fechada)' > "$$run/saude.ruim" ||
+          echo 'registro: ERRO: não consegui gravar saude.ruim' >&2
+        if [ -n "$${REGISTRO_AVISO_URL:-}" ]; then
+          { if command -v wget >/dev/null 2>&1; then
+              wget -q -T 10 -O /dev/null --header 'Content-Type: text/plain' --post-data "$$m" "$$REGISTRO_AVISO_URL"
+            else
+              curl -fsS -m 10 -o /dev/null -H 'Content-Type: text/plain' --data-binary "$$m" "$$REGISTRO_AVISO_URL"
+            fi || echo 'registro: ERRO: aviso ao nan não entregue' >&2; } &
+        else
+          echo 'registro: ERRO: REGISTRO_AVISO_URL vazio; aviso só no log e no healthcheck' >&2
+        fi
+        t=$$d503/tmp
+        mkdir -p "$$t"
+        printf 'pid %s/nginx.pid;\nerror_log stderr;\nevents {}\nhttp {\n  access_log off;\n  client_body_temp_path %s/corpo;\n  proxy_temp_path %s/proxy;\n  fastcgi_temp_path %s/fcgi;\n  uwsgi_temp_path %s/uwsgi;\n  scgi_temp_path %s/scgi;\n  server {\n    listen %s default_server;\n    location / { default_type text/plain; return 503 "portao sem registro de acesso\\n"; }\n  }\n}\n' \
+          "$$d503" "$$t" "$$t" "$$t" "$$t" "$$t" "$${PORTAO_503_LISTEN:-8693}" > "$$d503/nginx.conf" ||
+          echo 'registro: ERRO: não consegui gravar a configuração 503' >&2
+        exec $${PORTAO_NGINX:-nginx} -c "$$d503/nginx.conf" -g 'daemon off;'
     environment:
       REGISTRO_SALTO_NOME: cloudflared_connector_1
       REGISTRO_PORTA: "0"
-    # O vigia toca /var/run/registro/vigia.batida só em rodada boa (60 s); sem batida há 5 min = unhealthy.
+      # Destino do aviso imediato da falha fechada (POST text/plain). Vazio = só log + unhealthy.
+      REGISTRO_AVISO_URL: ""
+    # Unhealthy quando: saude.ruim existe (rodada do vigia com falha, disco > 80% ou falha fechada; o
+    # motivo sai no docker inspect) ou a batida do vigia tem mais de 5 min.
     healthcheck:
-      test: ["CMD-SHELL", "find /var/run/registro/vigia.batida -mmin -5 | grep -q ."]
+      test: ["CMD-SHELL", "if [ -s /var/run/registro/saude.ruim ]; then cat /var/run/registro/saude.ruim; exit 1; fi; find /var/run/registro/vigia.batida -mmin -5 | grep -q . || { echo 'sem batida do vigia há 5 min'; exit 1; }"]
       interval: 60s
       timeout: 10s
       retries: 2
