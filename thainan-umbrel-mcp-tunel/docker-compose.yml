@@ -2,7 +2,9 @@ version: "3.7"
 
 # ChatGPT (neo) -> Secure MCP Tunnel da OpenAI -> tunnel-client (long-poll de saída)
 # -> proxy local 127.0.0.1:8767/mcp -> MCP do umbrelOS no gateway da rede interna.
-# Nenhuma porta é publicada no host. O receptor temporário só escuta na rede do Umbrel.
+# Nenhuma porta é publicada no host.
+# O receptor e o proxy falam HTTP só na rede interna do Umbrel (bridge do Docker no próprio host),
+# risco aceito; o receptor só existe enquanto falta o token e fecha em 30 minutos.
 # Segredos fora do repo, em data/secrets: runtime.key (Tunnels Read+Use, copiada pelo
 # operador no Nonve) e umbrel.token (Bearer recebido uma vez e relido a cada chamada).
 

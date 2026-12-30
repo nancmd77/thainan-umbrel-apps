@@ -14,6 +14,8 @@ description: >-
 
   Os segredos ficam em data/secrets, fora do repositório. Copie runtime.key (Tunnels Read+Use) dentro do Nonve e envie o token do Umbrel ao receptor temporário pela rede interna, seguindo o caminho mostrado no log do app.
 
+  O receptor e o proxy falam HTTP só na rede interna do Umbrel (bridge do Docker no próprio host), risco aceito; o receptor só existe enquanto falta o token e fecha em 30 minutos.
+
   Para desligar, pare o app. Para desfazer, desinstale o app, apague o túnel umbrel-nonve na Platform da OpenAI e remova o plugin no ChatGPT.
 developer: OpenAI
 website: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
