@@ -41,15 +41,40 @@ services:
     image: eceasy/cli-proxy-api:v8.1.41
     restart: unless-stopped
     stop_grace_period: 20s
-    mem_limit: 768m
+    # 1536m/256m: o Camoufox do login isolado (Gemini-Web2API Plus) roda como filho do CPA (400-700 MB)
+    mem_limit: 1536m
+    shm_size: 256m
     depends_on:
       init:
         condition: service_completed_successfully
     command: ["./CLIProxyAPI", "-config", "/data/config.yaml"]
     environment:
       TZ: America/Sao_Paulo
+      # tela do serviço desk (socket Unix em /tmp/.X11-unix) e Camoufox exportado pelo desk
+      DISPLAY: ":99"
+      GEMINI_CAMOUFOX_PATH: /opt/rt/atual/camoufox/camoufox-hark
     volumes:
       - ${APP_DATA_DIR}/data:/data
       - ${APP_DATA_DIR}/data/auths:/root/.cli-proxy-api
       - ${APP_DATA_DIR}/data/logs:/CLIProxyAPI/logs
       - ${APP_DATA_DIR}/data/plugins:/CLIProxyAPI/plugins
+      - ${APP_DATA_DIR}/desk/x11:/tmp/.X11-unix
+      - ${APP_DATA_DIR}/desk/rt:/opt/rt:ro
+  # Tela virtual para o login isolado do plugin Gemini-Web2API Plus (Xvfb :99 só por socket Unix) + noVNC.
+  # O CPA NÃO depende dele: se o desk falhar, a API segue no ar (só o login por navegador fica indisponível).
+  # Porta 8318 só em IPv4 (LAN e Tailscale); nenhuma rota do túnel Cloudflare aponta para ela.
+  desk:
+    image: ghcr.io/nancmd77/thainan-cliproxyapi-desk:desk-PENDENTE
+    restart: unless-stopped
+    stop_grace_period: 10s
+    mem_limit: 512m
+    environment:
+      TZ: America/Sao_Paulo
+      SENHA_NOVNC: "${APP_THAINAN_CLIPROXYAPI_NOVNC_PASSWORD}"
+      RESOLUCAO: 1920x1080x24
+    ports:
+      - "0.0.0.0:8318:6080"
+    volumes:
+      - ${APP_DATA_DIR}/desk/x11:/tmp/.X11-unix
+      - ${APP_DATA_DIR}/desk/rt:/opt/rt
+      - ${APP_DATA_DIR}/desk/info:/info

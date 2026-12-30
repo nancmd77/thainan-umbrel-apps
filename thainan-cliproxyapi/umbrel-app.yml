@@ -4,7 +4,7 @@ name: CLIProxyAPI
 tagline: Suas assinaturas de IA como uma API compatível com OpenAI, Claude e Gemini
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-cliproxyapi/icon.png
 category: AI
-version: "8.1.41"
+version: "8.1.41-r1"
 port: 8317
 description: >-
   CLIProxyAPI transforma logins OAuth de Claude Code, Codex, Antigravity/Gemini CLI, Grok e Kimi num endpoint compatível com OpenAI, Claude e Gemini, com várias contas em rodízio. É o projeto original que inspirou o 9Router e o OmniRoute.
@@ -18,8 +18,19 @@ repo: https://github.com/router-for-me/CLIProxyAPI
 support: https://github.com/router-for-me/CLIProxyAPI/issues
 gallery: []
 releaseNotes: >-
-  Atualizado automaticamente para v8.1.41. (2026-12-30)
+  Login isolado por navegador do plugin Gemini-Web2API Plus. Novo serviço "desk": tela virtual
+  (sem porta de rede, só socket interno) e Camoufox 158.0.1-beta.41 que o CLIProxyAPI usa para abrir
+  a janela de login do Google. Para ver e usar essa janela, abra o noVNC na porta 8318 do Nonve,
+  só pela rede de casa ou pelo Tailscale (ex.: http://100.72.135.102:8318); não existe endereço público.
+  Usuário: nan. Senha: arquivo senha-novnc.txt em Arquivos > Apps > thainan-cliproxyapi > desk > info
+  (ou peça ao Hark); digite a mesma senha nas duas telas que pedirem. Depois clique em
+  "Launch Isolated Camoufox Login" no painel do plugin e faça o login na janela que aparece no noVNC.
+  O CLIProxyAPI continua na imagem oficial e com atualização automática; o limite de memória subiu
+  para 1,5 GB por causa do navegador. A primeira partida copia ~3 GB do navegador (alguns minutos).
 dependencies: []
 path: "/management.html"
+backupIgnore:
+  - desk/rt/*
+  - desk/x11/*
 deterministicPassword: true
 defaultUsername: ""
