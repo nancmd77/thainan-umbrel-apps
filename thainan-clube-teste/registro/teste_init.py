@@ -2,6 +2,7 @@
 """Exercise the compose's real init command on disposable files, never Umbrel."""
 import hashlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import tarfile
@@ -72,3 +73,23 @@ def run_case(case):
 
 for case in ("valid", "wrong-artifact", "wrong-hash", "missing-hash", "incomplete", "near-name", "corrupt", "extract-failure"):
     run_case(case)
+
+
+def testar_borda_backend():
+    """O entrypoint final deve usar os dois endereços mesmo com env antigo."""
+    backend = compose.split("\n  backend:\n", 1)[1].split("\n  backup:", 1)[0]
+    line = next(line for line in backend.splitlines() if line.lstrip().startswith("entrypoint:"))
+    entrypoint = json.loads(line.split("entrypoint:", 1)[1])
+    for conteudo in ("NODE_ENV=production\n", "NODE_ENV=production\nTRUST_PROXY_IPS=10.250.21.11\n"):
+        with tempfile.TemporaryDirectory(prefix="neo-env-") as name:
+            env = Path(name) / "backend.env"
+            env.write_text(conteudo)
+            sh = entrypoint[2].replace("$$", "$").replace("/cfg/env/backend.env", str(env))
+            assert "exec node dist/index.js" in sh
+            sh = sh.replace("exec node dist/index.js", 'printf "%s\\n" "${TRUST_PROXY_IPS:-}"')
+            result = subprocess.run(["sh", "-c", sh], text=True, capture_output=True, check=True)
+            assert result.stdout == "10.250.21.11,10.250.21.10\n", result.stdout
+    print("borda backend OK (sem env e env antigo)")
+
+
+testar_borda_backend()
