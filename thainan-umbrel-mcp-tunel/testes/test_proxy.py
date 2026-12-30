@@ -165,7 +165,7 @@ class TesteProxy(unittest.TestCase):
             self.assertIsNone(cab["Transfer-Encoding"])
         self.assertEqual(json.loads(self.post(rpc("tools/list"))[2])["result"]["tools"], FERRAMENTAS)
         self.assertEqual(self.post(rpc("resources/read"))[0], 200)
-        linha = self.linhas()[0]
+        linha = self.linhas(len(FERRAMENTAS) + 2)[0]
         self.assertEqual(set(linha), {"hora", "metodo", "ferramenta", "status", "erro", "corte", "ms"})
         self.assertIsNotNone(datetime.fromisoformat(linha["hora"]).utcoffset())
         self.assertGreaterEqual(linha["ms"], 0)
@@ -221,7 +221,11 @@ class TesteProxy(unittest.TestCase):
     def test_falha_no_registro_nao_muda_resposta(self):
         with patch.object(self.registro, "handle", side_effect=OSError), contextlib.redirect_stdout(io.StringIO()) as logs:
             self.assertEqual(self.post(rpc("tools/list"))[0], 200)
-        self.assertIn("não consegui escrever o registro", logs.getvalue())
+            mensagem = "não consegui escrever o registro"
+            prazo = time.monotonic() + 3
+            while mensagem not in logs.getvalue() and time.monotonic() < prazo:
+                time.sleep(0.02)
+            self.assertIn(mensagem, logs.getvalue())
 
     def test_enquadramento_invalido(self):
         for dados in (b"Transfer-Encoding: chunked\r\n\r\nxyz\r\n",
