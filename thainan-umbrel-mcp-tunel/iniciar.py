@@ -45,6 +45,11 @@ NOME = "thainan-umbrel-mcp-tunel"
 VERSAO = "1.0.0"
 
 
+def _passa(nome, fixos):
+    n = nome.lower()
+    return n in fixos or (n.startswith("mcp-") and n != "mcp-authorization")
+
+
 class _SemRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):  # nunca reenviar o Authorization pra outro lugar
         return None
@@ -96,7 +101,7 @@ def mensagens(corpo, tipo):
 def montar(msgs, formato):
     if formato == "sse":
         return "".join(f"event: message\ndata: {json.dumps(m, ensure_ascii=False)}\n\n" for m in msgs).encode()
-    return json.dumps(msgs[0], ensure_ascii=False).encode() if msgs else b""
+    return json.dumps(msgs[0]).encode() if msgs else b""
 
 
 def erro_rpc(id_, msg, codigo=-32601):

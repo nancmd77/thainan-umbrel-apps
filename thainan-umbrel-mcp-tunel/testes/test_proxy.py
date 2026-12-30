@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Testes sem serviços externos: loopback, portas efêmeras e dados fictícios."""
+import contextlib
+import hashlib
+import http.client
+import http.server
+import importlib.util
+import io
+import json
+import os
+import re
+import socket
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+APP = Path(__file__).resolve().parents[1]
+MARCADOR = "marcador-ficticio-123456"
+AUTH = "Bearer " + MARCADOR
+FERRAMENTAS = [{"name": "uninstall_app"}, {"name": "list_apps"}]
+
+
+def rpc(metodo, **campos):
+    return {"jsonrpc": "2.0", "id": 1, "method": metodo, **campos}
+
+
+class UmbrelFalso(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def responder(self, status, corpo, tipo="application/json"):
+        self.send_response(status)
+        self.send_header("Mcp-Session-Id", "sessao-ficticia")
+        self.send_header("Mcp-Authorization", "resposta-ficticia")
+        self.send_header("Content-Type", tipo)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def receber(self):
+        bruto = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.vistos.append((self.command, self.headers, bruto))
+        if self.headers.get("Authorization") not in self.server.autorizacoes:
+            return self.responder(401, b"token recusado", "text/plain")
+        if self.command == "DELETE":
+            return self.responder(204, b"")
+        pedido = json.loads(bruto)
+        if isinstance(pedido, list):
+            respostas = [{"jsonrpc": "2.0", "id": p["id"], "result": {}} for p in pedido]
+            return self.responder(200, json.dumps(respostas).encode())
+        metodo = pedido["method"]
+        if metodo == "notifications/initialized":
+            return self.responder(202, b"")
+        resposta = {"jsonrpc": "2.0", "id": pedido["id"]}
+        tipo = "application/json"
+        if metodo == "initialize":
+            resposta["result"] = {"protocolVersion": "2025-06-18"}
+        elif metodo == "tools/list":
+            resposta["result"] = {"tools": FERRAMENTAS}
+        elif metodo == "teste/erro-rpc":
+            resposta["error"] = {"code": -32603, "message": MARCADOR}
+        elif metodo == "teste/erro-ferramenta":
+            resposta["result"] = {"isError": True}
+            tipo = "text/event-stream"
+        else:
+            resposta["result"] = {"eco": pedido}
+        corpo = json.dumps(resposta).encode()
+        if tipo == "text/event-stream":
+            corpo = b": comentario\r\nevent: message\r\ndata: " + corpo + b"\r\n\r\n"
+        self.responder(200, corpo, tipo)
+
+    do_POST = receber
+    do_DELETE = receber
+
+
+class TesteProxy(unittest.TestCase):
+    def subir(self, srv):
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(srv.shutdown)
+        return srv
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dados = Path(tmp.name)
+        self.umbrel = self.subir(http.server.ThreadingHTTPServer(("127.0.0.1", 0), UmbrelFalso))
+        self.umbrel.vistos = []
+        self.umbrel.autorizacoes = {AUTH}
+        spec = importlib.util.spec_from_file_location("iniciar_teste", APP / "iniciar.py")
+        self.app = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, {"DATA_DIR": tmp.name, "TC_VERSION": "0", "TC_ZIP_SHA256": "0",
+                                     "TUNNEL_ID": "teste", "PROXY_PORTA": "0", "RECEPTOR_PORTA": "0",
+                                     "REGISTRO_MAX_BYTES": "1048576", "REGISTRO_ARQUIVOS": "2",
+                                     "UPSTREAM_URL": f"http://127.0.0.1:{self.umbrel.server_port}/mcp"}):
+            spec.loader.exec_module(self.app)
+        Path(self.app.SEC).mkdir(mode=0o700)
+        self.token = Path(self.app.K_UMBREL)
+        self.app.gravar(self.token.as_posix(), AUTH)
+        self.registro = self.app.abrir_registro()
+        self.addCleanup(self.registro.close)
+        self.proxy = self.subir(self.app.Servidor(("127.0.0.1", 0), self.app.Proxy))
+        self.proxy.registro = self.registro
+        self.log = Path(self.registro.baseFilename)
+
+    def pedido(self, metodo, caminho="/mcp", corpo=None, cab=None, srv=None):
+        srv = srv or self.proxy
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+        try:
+            conn.request(metodo, caminho, body=corpo, headers=cab or {})
+            res = conn.getresponse()
+            return res.status, res.headers, res.read()
+        finally:
+            conn.close()
+
+    def post(self, pedido, cab=None):
+        bruto = json.dumps(pedido, indent=2).encode()
+        return self.pedido("POST", corpo=bruto, cab={"Content-Type": "application/json", **(cab or {})})
+
+    def linhas(self, minimo=1):
+        prazo = time.monotonic() + 2
+        while True:
+            texto = self.log.read_text() if self.log.exists() else ""
+            linhas = [json.loads(linha) for linha in texto.splitlines(keepends=True) if linha.endswith("\n")]
+            if len(linhas) >= minimo or time.monotonic() >= prazo:
+                return linhas
+            time.sleep(0.01)
+
+    def receptor(self, prazo=60):
+        self.token.unlink()
+        tok = "a" * 64
+        handler = self.app.handler_receptor(tok, threading.Event(), threading.Lock(), time.monotonic() + prazo)
+        return self.subir(self.app.Servidor(("127.0.0.1", 0), handler)), "/" + tok
+
+    def test_acesso_total_cabecalhos_e_auditoria(self):
+        for ferramenta in FERRAMENTAS:
+            pedido = rpc("tools/call", id=MARCADOR, params={"name": ferramenta["name"], "arguments": {"dado": MARCADOR}})
+            status, cab, corpo = self.post(pedido, {"Authorization": "Bearer falso", "Mcp-Authorization": MARCADOR,
+                                                   "Mcp-Session-Id": MARCADOR, "Last-Event-Id": MARCADOR})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(corpo)["result"]["eco"], pedido)
+            _, ida, bruto = self.umbrel.vistos[-1]
+            self.assertEqual(bruto, json.dumps(pedido, indent=2).encode())
+            self.assertEqual(ida["Authorization"], AUTH)
+            self.assertIsNone(ida["Mcp-Authorization"])
+            self.assertEqual(ida["Mcp-Session-Id"], MARCADOR)
+            self.assertEqual(ida["Last-Event-Id"], MARCADOR)
+            self.assertEqual(ida["User-Agent"], "thainan-umbrel-mcp-tunel/1.0.0")
+            self.assertEqual(cab["Mcp-Session-Id"], "sessao-ficticia")
+            self.assertEqual(cab["Mcp-Authorization"], "resposta-ficticia")
+            self.assertEqual(cab["Cache-Control"], "no-store")
+        self.assertEqual(json.loads(self.post(rpc("tools/list"))[2])["result"]["tools"], FERRAMENTAS)
+        self.assertEqual(self.post(rpc("resources/read"))[0], 200)
+        linha = self.linhas()[0]
+        self.assertEqual(set(linha), {"hora", "metodo", "ferramenta", "status", "erro", "ms"})
+        self.assertIsNotNone(datetime.fromisoformat(linha["hora"]).utcoffset())
+        self.assertGreaterEqual(linha["ms"], 0)
+        self.assertEqual((linha["metodo"], linha["ferramenta"], linha["status"], linha["erro"]),
+                         ("tools/call", "uninstall_app", 200, False))
+        self.assertNotIn(MARCADOR, self.log.read_text())
+
+    def test_erros_e_preservacao_sse(self):
+        self.post(rpc("teste/erro-rpc"))
+        status, cab, corpo = self.post(rpc("teste/erro-ferramenta"))
+        self.assertEqual(status, 200)
+        self.assertEqual(cab["Content-Type"], "text/event-stream")
+        self.assertEqual(corpo, b': comentario\r\nevent: message\r\ndata: {"jsonrpc": "2.0", "id": 1, "result": {"isError": true}}\r\n\r\n')
+        self.assertEqual([l["erro"] for l in self.linhas()], [True, True])
+        self.assertNotIn(MARCADOR, self.log.read_text())
+
+    def test_lote(self):
+        lote = [rpc("tools/call", params={"name": "inválido!"}), rpc("resources/list", id=2)]
+        self.assertEqual(self.post(lote)[0], 200)
+        self.assertEqual(json.loads(self.umbrel.vistos[0][2]), lote)
+        linha, = self.linhas()
+        self.assertEqual(linha["metodo"], ["tools/call", "resources/list"])
+        self.assertEqual(linha["ferramenta"], ["?", None])
+
+    def test_rotacao(self):
+        inicio = time.monotonic()
+        metodo = "teste/" + "a" * 8000
+        for _ in range(420):
+            self.app.registrar(self.registro, metodo, None, 200, False, inicio)
+        arquivos = sorted(self.log.parent.iterdir())
+        self.assertEqual(arquivos, [self.log, self.log.with_suffix(".log.1")])
+        self.assertTrue(all(0 < p.stat().st_size <= 1048576 for p in arquivos))
+        self.assertEqual(stat.S_IMODE(self.log.parent.stat().st_mode), 0o700)
+
+    def test_falha_no_registro_nao_muda_resposta(self):
+        with patch.object(self.registro, "handle", side_effect=OSError), contextlib.redirect_stdout(io.StringIO()) as logs:
+            self.assertEqual(self.post(rpc("tools/list"))[0], 200)
+        self.assertIn("não consegui escrever o registro", logs.getvalue())
+
+    def test_enquadramento_invalido(self):
+        for dados in (b"Transfer-Encoding: chunked\r\n\r\nxyz\r\n",
+                      b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}"):
+            with self.subTest(dados=dados), socket.create_connection(("127.0.0.1", self.proxy.server_port), timeout=3) as s:
+                s.sendall(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n" + dados)
+                with http.client.HTTPResponse(s) as r:
+                    r.begin()
+                    self.assertEqual(r.status, 400)
+        self.assertEqual(self.umbrel.vistos, [])
+        self.assertEqual([l["status"] for l in self.linhas(2)], [400, 400])
+
+    def test_delete_get_e_caminhos(self):
+        self.assertEqual(self.pedido("DELETE", cab={"Mcp-Session-Id": "teste"})[0], 204)
+        cmd, cab, bruto = self.umbrel.vistos[0]
+        self.assertEqual((cmd, cab["Mcp-Session-Id"], cab["Authorization"], bruto), ("DELETE", "teste", AUTH, b""))
+        self.assertEqual(self.linhas()[0]["metodo"], "DELETE")
+        status, cab, _ = self.pedido("GET")
+        self.assertEqual((status, cab["Allow"]), (405, "POST, DELETE"))
+        self.assertEqual(self.pedido("GET", "/saude")[0::2], (200, b"ok\n"))
+        self.assertEqual(self.pedido("POST", "/outro")[0], 404)
+
+    def test_json_invalido_e_servidor_indisponivel(self):
+        status, _, corpo = self.pedido("POST", corpo=b"{")
+        self.assertEqual((status, json.loads(corpo)["error"]["code"]), (400, -32700))
+        with patch.object(self.app, "_ABRIR", side_effect=ConnectionRefusedError), contextlib.redirect_stdout(io.StringIO()):
+            status, _, corpo = self.post(rpc("qualquer/metodo"))
+        self.assertEqual((status, json.loads(corpo)["error"]["code"]), (502, -32603))
+
+    def test_token_relido_e_erro_http_repassado(self):
+        novo = "Bearer outro-token-ficticio-123"
+        self.app.gravar(self.token.as_posix(), novo)
+        with contextlib.redirect_stdout(io.StringIO()) as logs:
+            status, cab, corpo = self.post(rpc("tools/list"))
+        self.assertEqual((status, corpo), (401, b"token recusado"))
+        self.assertEqual(cab["Mcp-Session-Id"], "sessao-ficticia")
+        self.assertEqual(self.umbrel.vistos[-1][1]["Authorization"], novo)
+        self.assertIn("servidor recusou o token (401)", logs.getvalue())
+        self.assertIsNone(self.linhas()[-1]["erro"])
+
+    def test_autoteste_pelo_proxy(self):
+        url = f"http://127.0.0.1:{self.proxy.server_port}/mcp"
+        self.assertEqual(self.app.mcp_ferramentas(url), len(FERRAMENTAS))
+        self.assertEqual([json.loads(p)["method"] for _, _, p in self.umbrel.vistos],
+                         ["initialize", "notifications/initialized", "tools/list"])
+        self.assertEqual(self.umbrel.vistos[-1][1]["Mcp-Session-Id"], "sessao-ficticia")
+        self.assertEqual(self.umbrel.vistos[-1][1]["MCP-Protocol-Version"], "2025-06-18")
+
+    def test_receptor_cabecalho_prefixo_e_uso_unico(self):
+        srv, caminho = self.receptor()
+        with contextlib.redirect_stdout(io.StringIO()) as logs:
+            self.assertEqual(self.pedido("GET", "/errado", srv=srv)[0], 404)
+            status, cab, corpo = self.pedido("GET", "/qualquer" + caminho + "?x=1", cab={"Authorization": AUTH}, srv=srv)
+            self.assertEqual((status, corpo), (200, b"ok, token guardado; MCP com 2 ferramentas"))
+            self.assertEqual(cab["Cache-Control"], "no-store")
+            self.assertEqual(cab["X-Robots-Tag"], "noindex")
+            self.assertEqual(self.pedido("POST", caminho, cab={"Authorization": AUTH}, srv=srv)[0], 404)
+        self.assertEqual(self.token.read_text(), AUTH)
+        self.assertEqual(stat.S_IMODE(self.token.stat().st_mode), 0o600)
+        self.assertNotIn(MARCADOR, logs.getvalue())
+
+    def test_receptor_recusa_e_formulario(self):
+        srv, caminho = self.receptor()
+        rejeitado = "outro-token-ficticio-987"
+        with contextlib.redirect_stdout(io.StringIO()) as logs:
+            status, _, corpo = self.pedido("POST", caminho, cab={"Authorization": rejeitado}, srv=srv)
+            self.assertEqual(status, 400)
+            self.assertEqual(corpo.decode(), "o token não abriu o MCP (nada gravado)")
+            self.assertFalse(self.token.exists())
+            status, _, corpo = self.pedido("GET", caminho, srv=srv)
+            self.assertEqual(status, 200)
+            self.assertIn(b'type="password" name="t"', corpo)
+            cab = {"Content-Type": "application/x-www-form-urlencoded"}
+            self.assertEqual(self.pedido("POST", caminho, "t=" + "x" * 8192, cab, srv)[0], 400)
+            self.assertEqual(self.pedido("POST", caminho, urllib.parse.urlencode({"t": MARCADOR}), cab, srv)[0], 200)
+        self.assertNotIn(rejeitado, logs.getvalue())
+        self.assertNotIn(MARCADOR, logs.getvalue())
+        self.assertEqual(self.token.read_text(), AUTH)
+
+    def test_receptor_expirado(self):
+        srv, caminho = self.receptor(prazo=0)
+        self.assertEqual(self.pedido("GET", caminho, cab={"Authorization": AUTH}, srv=srv)[0], 404)
+        self.assertFalse(self.token.exists())
+        self.assertEqual(self.umbrel.vistos, [])
+
+
+class TesteCompose(unittest.TestCase):
+    def test_integridade_e_portas(self):
+        texto = (APP / "docker-compose.yml").read_text()
+        hash_script = hashlib.sha256((APP / "iniciar.py").read_bytes()).hexdigest()
+        self.assertEqual(re.findall(r"^\s*INICIAR_SHA256: ([a-f0-9]{64})$", texto, re.M), [hash_script])
+        self.assertNotRegex(texto, r"(?m)^\s*ports:")
+        self.assertRegex(texto, r"(?m)^\s*image: python:3\.12-alpine@sha256:[a-f0-9]{64}$")
+
+
+if __name__ == "__main__":
+    unittest.main()
