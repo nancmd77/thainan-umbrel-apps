@@ -34,7 +34,7 @@ services:
       RECEPTOR_PORTA: "8791"
       REGISTRO_MAX_BYTES: "1048576"
       REGISTRO_ARQUIVOS: "2"
-      INICIAR_SHA256: 06787f6a1b1f0c7183d59f707e15200bae607da3751766d07c359f1a334f5b4c
+      INICIAR_SHA256: b79b8f7e58651eb66028455cf08e1764c4317c4e4105973a2326f8ebed9dc38b
     # O iniciar.py vem do repo (REF) e só roda se o SHA256 bater com INICIAR_SHA256 (o cache também é conferido).
     entrypoint: ["python3", "-u", "-c"]
     command:

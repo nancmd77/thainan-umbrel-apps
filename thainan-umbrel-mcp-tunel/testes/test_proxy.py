@@ -348,6 +348,8 @@ class TesteProxy(unittest.TestCase):
 class TesteCompose(unittest.TestCase):
     def test_integridade_e_portas(self):
         texto = (APP / "docker-compose.yml").read_text()
+        self.assertRegex(texto, r"(?m)^\s*REF: [a-f0-9]{40}$")
+        self.assertNotRegex(texto, r"(?m)^\s*REF: main\s*$")
         hash_script = hashlib.sha256((APP / "iniciar.py").read_bytes()).hexdigest()
         self.assertEqual(re.findall(r"^\s*INICIAR_SHA256: ([a-f0-9]{64})$", texto, re.M), [hash_script])
         self.assertNotRegex(texto, r"(?m)^\s*ports:")
