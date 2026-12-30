@@ -104,6 +104,31 @@ rc=0; efetiva >/dev/null || rc=$?
 printf 'parser — marcador repetido dentro de [Journal]: ambígua (status %s)\n' "$rc"
 EOF
 sh "$T/efetiva.sh"
+awk '/^bytes_de\(\) \{/ { copia = 1 } copia { print } copia && /^}/ { exit }' "$T/run.sh" > "$T/bytes.sh"
+cat >> "$T/bytes.sh" <<'EOF'
+set -eu
+caso() {
+  if saida=$(bytes_de "$1"); then
+    [ "$saida" = "$2" ] && [ -n "$2" ]
+  else
+    [ -z "$2" ] && [ -z "$saida" ]
+  fi || { printf 'bytes_de <%s>: esperado <%s>, obtido <%s>\n' "$1" "$2" "$saida" >&2; exit 1; }
+}
+caso 64M 67108864
+caso 64.0M 67108864
+caso 64.0MiB 67108864
+caso 64MB 67108864
+caso 1G 1073741824
+caso 1.0G 1073741824
+caso 65536K 67108864
+caso 64.5M 67633152
+caso '' ''
+caso abc ''
+caso 64.00M ''
+caso 1.1K ''
+printf 'bytes_de — 12 casos ok\n'
+EOF
+sh "$T/bytes.sh"
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
 sed -i 's/timeout 25 /timeout 3 /g; s/^  sleep 3$/  sleep 0.2/' "$T/hook"
 cat > "$T/bin/systemctl" <<'EOF'
@@ -194,7 +219,10 @@ fi
 [ "$(cat /run/fakej.storage)" = volatile ] || exit 0
 [ ! -e "$T/sem-anuncio" ] || { rm -f "$T/sem-anuncio"; exit 0; }
 mx=$(cat /run/fakej.max)
-case "$mx" in *[MG]) mx="${mx%?}.0${mx#${mx%?}}" ;; esac
+if [ "${FAKE_FORMATO:-255}" != 257 ]; then
+  case "$mx" in *[MG]) mx="${mx%?}.0${mx#${mx%?}}" ;; esac
+fi
+mx=${FAKE_MAX:-$mx}
 printf 'Runtime Journal (/run/log/journal/m) is 1.0M, max %s, 0B free.\n' "$mx"
 EOF
 chmod +x "$T/bin/"*
@@ -313,10 +341,24 @@ sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 rm -f "$T/forca-max"
 [ "$rc" != 0 ] && sem_rastro && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -q "ERRO: limite carregado pelo journald: '1.0G'" "$T/o" || falha "rc=$rc"
 
+reset "formato 257: max 64M confirma na ativação e na mesma geração"
+FAKE_FORMATO=257 partir
+[ "$(estado)" = volatil ] && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64M)' "$T/o" || falha "não ativou"
+forcar; : > "$T/calls"
+FAKE_FORMATO=257 partir
+sem_restart && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64M)' "$T/o" || falha "não reconfirmou"
+parar; [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "parada rc=$rc"
+
+for max in 1G 64.5M '?'; do
+  reset "formato 257: max $max recusa e restaura o journald"
+  FAKE_FORMATO=257 FAKE_MAX="$max" sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+  [ "$rc" != 0 ] && sem_rastro && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -Fq "ERRO: limite carregado pelo journald: '$max' (esperado 64M (64 MiB))" "$T/o" || falha "rc=$rc"
+done
+
 reset "mesma geração sem anúncio: reinicia e confirma o novo processo"
 partir; forcar; j0=$(cat /run/fakej.pid); : > "$T/calls"; touch "$T/sem-anuncio"
 partir
-[ "$(cat /run/fakej.pid)" != "$j0" ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] && grep -q 'limite 64.0M confirmado pelo journald em execução' "$T/o" || falha "não reconfirmou"
+[ "$(cat /run/fakej.pid)" != "$j0" ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64.0M)' "$T/o" || falha "não reconfirmou"
 parar; [ "$rc" = 0 ] && sem_rastro || falha "parada rc=$rc"
 
 reset "drop-in trocado por arquivo alheio antes da remoção na recusa"

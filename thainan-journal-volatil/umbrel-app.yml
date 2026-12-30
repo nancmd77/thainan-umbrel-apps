@@ -4,7 +4,7 @@ name: Journal na RAM
 tagline: Deixa o log do sistema (systemd-journald) do Nonve só na memória para poupar o SSD
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-journal-volatil/icon.png
 category: developer
-version: "0.1.0"
+version: "0.1.1"
 port: 0
 description: >-
   Ao iniciar, grava no host /run/systemd/journald.conf.d/90-hark-journal-volatil.conf (em /run, que é tmpfs e
@@ -38,7 +38,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "0.1.0: primeira versão. journald do host em Storage=volatile (RAM, 64 MB) enquanto o app estiver ligado; ao parar/desinstalar volta ao persistente."
+releaseNotes: "0.1.1: confirma o limite de 64 MiB também quando o journald anuncia 64M, sem casa decimal."
 dependencies: []
 path: ""
 defaultUsername: ""

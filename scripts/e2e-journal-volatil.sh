@@ -13,7 +13,7 @@ ED=/etc/systemd/journald.conf.d
 VJ=/var/log/journal/$(cat /etc/machine-id)
 dc() { docker compose -p hjv -f "$C" "$@"; }
 logs() { dc logs --no-color journal 2>/dev/null; }
-confirmado='limite 64\.0M confirmado pelo journald em execução'
+confirmado='limite 64 MiB confirmado pelo journald em execução'
 cid() { dc ps -aq journal; }
 jpid() { systemctl show -p MainPID --value systemd-journald; }
 estado() {

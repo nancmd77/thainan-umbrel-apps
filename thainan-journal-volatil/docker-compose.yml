@@ -280,12 +280,25 @@ services:
           fi
           exit 1
         fi
+        # O systemd pode omitir a casa decimal. Compare o valor, não a grafia.
+        bytes_de() {
+          LC_ALL=C anuncio="$$1" awk 'BEGIN {
+            v = ENVIRON["anuncio"]
+            if (v !~ /^[0-9]+(\.[0-9])?(B|[KMGT](i?B)?)$$/) exit 1
+            unidade = v
+            sub(/^[0-9]+(\.[0-9])?/, "", unidade)
+            n = (v + 0) * 1024 ^ (index("BKMGT", substr(unidade, 1, 1)) - 1)
+            if (n != int(n)) exit 1
+            printf "%.0f\n", n
+          }'
+        }
         # só pula o restart se o journald em execução é a mesma geração em que o drop-in já foi carregado (registro em $$A);
         # arquivo igual sem esse registro (app morto entre gravar e reiniciar) = reinicia, porque cat-config prova o arquivo,
         # não o que o processo carregou
         g=$$(geracao)
         if [ "$$mudou" = 0 ] && [ "$$(estado)" = volatil ] && [ -n "$$g" ] &&
-           [ "$$(H "$$TC" cat "$$A" 2>/dev/null)" = "$$g" ] && [ "$$(limite_carregado "$$g")" = 64.0M ]; then
+           [ "$$(H "$$TC" cat "$$A" 2>/dev/null)" = "$$g" ] &&
+           max=$$(limite_carregado "$$g") && [ "$$(bytes_de "$$max")" = 67108864 ]; then
           log "journald já está na geração em que o drop-in foi carregado ($$g); sem restart"
         else
           reiniciar || { log "ERRO: restart do journald falhou; desfazendo"; limpar; exit 1; }
@@ -298,8 +311,8 @@ services:
               [ "$$tentativa" = 3 ] || sleep 1
             done
           fi
-          if [ "$$max" != 64.0M ]; then
-            log "ERRO: limite carregado pelo journald: '$${max:-ausente}' (esperado 64.0M); desfazendo"
+          if [ "$$(bytes_de "$$max")" != 67108864 ]; then
+            log "ERRO: limite carregado pelo journald: '$${max:-ausente}' (esperado 64M (64 MiB)); desfazendo"
             limpar; exit 1
           fi
         fi
@@ -308,5 +321,5 @@ services:
           log "ERRO: journald '$$e' ou geração mudou durante a confirmação; desfazendo"; limpar; exit 1
         fi
         if [ -n "$$g" ] && printf '%s\n' "$$g" | H "$$TC" sh -c 'cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$A"; then :; else log "aviso: não consegui registrar a geração aplicada; a próxima partida reinicia o journald"; fi
-        log "journal volátil ativo em /run/log/journal (limite 64.0M confirmado pelo journald em execução; pode passar um pouco na rotação); /var/log/journal não é apagado"
+        log "journal volátil ativo em /run/log/journal (limite 64 MiB confirmado pelo journald em execução (anúncio: $$max); pode passar um pouco na rotação); /var/log/journal não é apagado"
         while :; do sleep 3600 & wait $$!; done
