@@ -1,0 +1,133 @@
+name: thainan-cliproxyapi desk (imagem e testes)
+
+# Builda a imagem do serviço desk (Xvfb + noVNC + runtime do Camoufox) e prova, com a imagem OFICIAL do CPA
+# lida do compose, que o Camoufox exportado roda dentro dela: ldd sem "not found", navegador headful na tela
+# :99 por socket Unix (contêineres separados, como no Umbrel), WebDriver BiDi no stdout, navegação e print.
+# Tag da imagem = hash do conteúdo de thainan-cliproxyapi/desk; se a tag já existe no GHCR, testa a imagem
+# publicada em vez de buildar de novo. O compose precisa apontar para essa tag com o digest do GHCR.
+on:
+  pull_request:
+    paths:
+      - 'thainan-cliproxyapi/**'
+      - '.github/workflows/thainan-cliproxyapi-desk.yml'
+      - '.github/scripts/test-cliproxyapi-desk.sh'
+      - '.github/scripts/test_cliproxyapi_desk_bidi.py'
+  push:
+    branches: [main]
+    paths:
+      - 'thainan-cliproxyapi/desk/**'
+      - '.github/workflows/thainan-cliproxyapi-desk.yml'
+  workflow_dispatch:
+    inputs:
+      pular_testes:
+        description: 'Só build e push no GHCR, sem os testes (publicação manual por ordem do nan)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cliproxyapi-desk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      packages: write # só ghcr.io/nancmd77/thainan-cliproxyapi-desk
+    env:
+      IMG: ghcr.io/nancmd77/thainan-cliproxyapi-desk
+      PODE_PUBLICAR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Liberar disco (imagem ~3 GB + zip de 1,3 GB no build)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af >/dev/null
+          df -h /
+
+      - name: Tag e imagem do CPA
+        id: tag
+        run: |
+          tag="desk-$(git ls-files -s thainan-cliproxyapi/desk | sha256sum | cut -c1-12)"
+          cpa=$(sed -n 's/^ *image: *\(eceasy\/cli-proxy-api:[^ ]*\) *$/\1/p' thainan-cliproxyapi/docker-compose.yml)
+          test -n "$cpa"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "cpa=$cpa" >> "$GITHUB_OUTPUT"
+          echo "imagem do desk: $IMG:$tag | CPA oficial: $cpa"
+
+      - name: Build (ou pull, se a tag já existe)
+        id: build
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if docker manifest inspect "$IMG:$TAG" >/dev/null 2>&1; then
+            echo "tag já publicada: testando a imagem do GHCR"
+            docker pull -q "$IMG:$TAG"
+            echo "buildou=false" >> "$GITHUB_OUTPUT"
+          else
+            docker build --pull -t "$IMG:$TAG" thainan-cliproxyapi/desk
+            echo "buildou=true" >> "$GITHUB_OUTPUT"
+          fi
+          docker image ls "$IMG"
+
+      - name: Testes (Camoufox dentro da imagem oficial do CPA)
+        if: ${{ !inputs.pular_testes }}
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          CPA: ${{ steps.tag.outputs.cpa }}
+        run: |
+          pip install -q websockets==15.0.1
+          sudo apt-get update -qq && sudo apt-get install -y -qq x11-apps imagemagick >/dev/null
+          bash .github/scripts/test-cliproxyapi-desk.sh "$IMG:$TAG" "$CPA" "$RUNNER_TEMP/desk-teste"
+
+      - name: Prints e logs do teste
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desk-teste
+          path: ${{ runner.temp }}/desk-teste/artefatos
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Login só depois dos testes: o código do PR (scripts de teste) nunca roda com a credencial de escrita gravada.
+      # Pull e manifest da imagem pública não precisam de login. Só PRs do próprio repo (quem já tem push) publicam.
+      - name: Login no GHCR
+        if: env.PODE_PUBLICAR == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Publicar no GHCR
+        id: push
+        if: env.PODE_PUBLICAR == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          BUILDOU: ${{ steps.build.outputs.buildou }}
+        run: |
+          if [ "$BUILDOU" = "true" ]; then docker push -q "$IMG:$TAG"; fi
+          ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMG:$TAG" | grep "^$IMG@" | head -n1)
+          test -n "$ref"
+          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          echo "publicado: $IMG:$TAG@${ref#*@}" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io >/dev/null
+
+      - name: Compose aponta para esta imagem com digest
+        if: env.PODE_PUBLICAR == 'true' && !inputs.pular_testes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          esperado="image: $IMG:$TAG@$DIGEST"
+          if ! grep -qF "$esperado" thainan-cliproxyapi/docker-compose.yml; then
+            echo "::error::thainan-cliproxyapi/docker-compose.yml precisa da linha do desk: $esperado"
+            exit 1
+          fi
+          echo "ok: compose usa $IMG:$TAG@$DIGEST"

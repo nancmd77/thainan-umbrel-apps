@@ -1,0 +1,47 @@
+#!/bin/sh
+# Wrapper do Camoufox para rodar DENTRO do contêiner do CLIProxyAPI (imagem oficial, sem GTK/X).
+# As libs do desk entram só no ambiente deste processo (e dos filhos do navegador), nunca no CPA.
+# Uso pelo plugin Gemini-Web2API Plus: GEMINI_CAMOUFOX_PATH=/opt/rt/atual/camoufox/camoufox-hark
+# Diagnóstico: camoufox-hark --hark-verifica  (ldd de tudo; sai 1 se faltar lib)
+AQUI=$(cd "$(dirname "$0")" && pwd -P)
+RT=$(dirname "$AQUI")
+SYS="$RT/sys"
+export LD_LIBRARY_PATH="$AQUI:$SYS/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export GDK_PIXBUF_MODULE_FILE="$SYS/loaders.cache"
+export GTK_IM_MODULE_FILE="$SYS/immodules.cache"
+export GIO_MODULE_DIR="$SYS/lib/gio/modules"
+export GTK_PATH="$SYS/lib/gtk-3.0"
+export XDG_DATA_DIRS="$SYS/share"
+export GSETTINGS_SCHEMA_DIR="$SYS/share/glib-2.0/schemas"
+export GSETTINGS_BACKEND=memory
+export XLOCALEDIR="$SYS/share/X11/locale"
+export LIBGL_DRIVERS_PATH="$SYS/lib/dri"
+export __EGL_VENDOR_LIBRARY_DIRS="$SYS/share/glvnd/egl_vendor.d"
+export NO_AT_BRIDGE=1
+export XDG_CACHE_HOME="$RT/cache"
+# Fontes: o plugin gera impressão digital de Windows; o Camoufox traz as fontes e o fontconfig dele
+# (<dir prefix="cwd">fonts</dir>), por isso o cd para a pasta do Camoufox. Respeita se já vier definido.
+if [ -z "${FONTCONFIG_PATH:-}${FONTCONFIG_FILE:-}" ]; then
+  if [ -f "$AQUI/fontconfig/windows/fonts.conf" ] && [ -d "$AQUI/fonts" ]; then
+    export FONTCONFIG_PATH="$AQUI/fontconfig/windows"
+  else
+    export FONTCONFIG_FILE="$SYS/etc/fonts/fonts.conf"
+  fi
+fi
+cd "$AQUI" || exit 1
+
+if [ "${1:-}" = "--hark-verifica" ]; then
+  falhou=0
+  for f in "$AQUI/camoufox-bin" "$AQUI"/*.so "$SYS"/lib/libgtk-3.so.0 "$SYS"/lib/dri/swrast_dri.so \
+           "$SYS"/lib/libEGL_mesa.so.0 "$SYS"/lib/libGLX_mesa.so.0 "$SYS"/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do
+    [ -e "$f" ] || continue
+    saida=$(ldd "$f" 2>&1)
+    if printf '%s\n' "$saida" | grep -q -e 'not found' -e 'version .* not found'; then
+      echo "FALTA em $f:"; printf '%s\n' "$saida" | grep -e 'not found'; falhou=1
+    fi
+  done
+  [ "$falhou" = 0 ] && echo "ok: nenhuma lib faltando ($(ldd --version 2>&1 | head -n1))"
+  exit "$falhou"
+fi
+
+exec "$AQUI/camoufox-bin" "$@"
