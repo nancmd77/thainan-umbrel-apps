@@ -201,6 +201,30 @@ class TesteProxy(unittest.TestCase):
         self.assertEqual(linha["metodo"], ["tools/call", "resources/list"])
         self.assertEqual(linha["ferramenta"], ["?", None])
 
+    def test_metodos_invalidos_e_lote_limitado_so_no_registro(self):
+        validos = ["a_1/.:-", "x" * 64]
+        invalidos = ["", "x" * 65, "método", "a\nb", {}, None]
+        for metodo in invalidos:
+            pedido = rpc(metodo)
+            self.assertEqual(json.loads(self.post(pedido)[2])["result"]["eco"], pedido)
+        lote = [rpc(m) for m in validos + invalidos + ["ok"] * 42 + ["fora/do/registro"]]
+        self.assertEqual(self.post(lote)[0], 200)
+        self.assertEqual(json.loads(self.umbrel.vistos[-1][2]), lote)
+        *individuais, linha = self.linhas(len(invalidos) + 1)
+        self.assertEqual([l["metodo"] for l in individuais], ["?"] * len(invalidos))
+        self.assertEqual(linha["lote"], 51)
+        self.assertEqual(linha["metodo"], validos + ["?"] * len(invalidos) + ["ok"] * 42)
+        self.assertEqual(linha["ferramenta"], [None] * 50)
+
+    def test_intervalo_e_contagem_dos_diagnosticos_por_tipo(self):
+        with patch.object(self.app.time, "monotonic", side_effect=[0, 1, 599, 599, 600, 601, 1200]), \
+                patch.object(self.app, "log") as log:
+            for tipo in ("servidor fora:", "servidor fora:", "401", "servidor fora:",
+                         "servidor fora:", "401", "servidor fora:"):
+                self.app.diagnostico(tipo)
+        self.assertEqual([chamada.args for chamada in log.call_args_list],
+                         [("servidor fora:",), ("401",), ("servidor fora:", "(+2 iguais)"), ("servidor fora:",)])
+
     def test_rotacao(self):
         inicio = time.monotonic()
         metodo = "teste/" + "a" * 8000

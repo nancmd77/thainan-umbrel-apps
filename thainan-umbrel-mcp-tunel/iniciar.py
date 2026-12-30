@@ -60,6 +60,22 @@ def log(*a):
     print("[umbrel-tunel]", time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), *a, flush=True)
 
 
+_DIAGNOSTICOS = {}
+_TRAVA_DIAGNOSTICOS = threading.Lock()
+
+
+def diagnostico(mensagem, *detalhes):
+    with _TRAVA_DIAGNOSTICOS:
+        agora = time.monotonic()
+        proximo, suprimidos = _DIAGNOSTICOS.get(mensagem, (agora, 0))
+        if agora < proximo:
+            _DIAGNOSTICOS[mensagem] = proximo, suprimidos + 1
+            return
+        _DIAGNOSTICOS[mensagem] = agora + 600, 0
+        sufixo = (f"(+{suprimidos} iguais)",) if suprimidos else ()
+        log(mensagem, *detalhes, *sufixo)
+
+
 def garantir_binario():
     os.makedirs(BIN, exist_ok=True)
     alvo = BIN + "/tunnel-client"
@@ -199,7 +215,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
 
 class _ArquivoRegistro(logging.handlers.RotatingFileHandler):
     def handleError(self, record):
-        log("não consegui escrever o registro de chamadas")
+        diagnostico("não consegui escrever o registro de chamadas")
 
 
 def abrir_registro():
@@ -212,11 +228,13 @@ def abrir_registro():
                             backupCount=REGISTRO_ARQUIVOS - 1, encoding="utf-8", delay=True)
 
 
-def registrar(arquivo, metodo, ferramenta, status, erro, inicio, corte=False):
+def registrar(arquivo, metodo, ferramenta, status, erro, inicio, corte=False, lote=None):
     try:
         linha = dict(hora=datetime.now().astimezone().isoformat(timespec="seconds"), metodo=metodo,
                      ferramenta=ferramenta, status=status, erro=erro, corte=corte,
                      ms=int((time.monotonic() - inicio) * 1000))
+        if lote is not None:
+            linha["lote"] = lote
         texto = json.dumps(linha)
         if len(texto) + 1 >= arquivo.maxBytes:
             # Um lote adversarial não pode gerar uma linha maior que o arquivo.
@@ -224,15 +242,16 @@ def registrar(arquivo, metodo, ferramenta, status, erro, inicio, corte=False):
             texto = json.dumps(linha)
         arquivo.handle(logging.LogRecord(NOME, logging.INFO, "", 0, texto, (), None))
     except Exception:
-        log("não consegui escrever o registro de chamadas")
+        diagnostico("não consegui escrever o registro de chamadas")
 
 
 def metadados(pedido):
     if isinstance(pedido, list):
-        pares = [metadados(p) for p in pedido]
+        pares = [metadados(p) for p in pedido[:50]]
         return [m for m, _ in pares], [f for _, f in pares]
     metodo = pedido.get("method")
-    metodo = metodo if isinstance(metodo, str) else None
+    if not isinstance(metodo, str) or not re.fullmatch(r"[A-Za-z0-9_/.:\-]{1,64}", metodo):
+        metodo = "?"
     params = pedido.get("params")
     nome = params.get("name") if isinstance(params, dict) else None
     if metodo != "tools/call":
@@ -289,7 +308,7 @@ class Proxy(HTTP):
 
     def _encaminhar(self, http_metodo):
         inicio = time.monotonic()
-        metodo, ferramenta = ("DELETE" if http_metodo == "DELETE" else None), None
+        metodo, ferramenta, lote = ("DELETE" if http_metodo == "DELETE" else "?"), None, None
         status, erro, corte = 400, None, False
         self.close_connection = True
         fim = [("Connection", "close")]
@@ -315,6 +334,8 @@ class Proxy(HTTP):
                     erro = True
                     return self._resp(status, montar([erro_rpc(None, "envelope JSON-RPC inválido", -32600)], "json"), json_cab)
                 metodo, ferramenta = metadados(pedido)
+                if isinstance(pedido, list) and len(pedido) > 50:
+                    lote = len(pedido)
             cab = {k: v for k, v in self.headers.items()
                    if _passa(k, CAB_IDA)}
             status = 502
@@ -329,14 +350,14 @@ class Proxy(HTTP):
                 except urllib.error.HTTPError as e:
                     resposta = e
             except (OSError, ValueError, http.client.HTTPException) as e:
-                log("servidor fora:", type(e).__name__)
+                diagnostico("servidor fora:", type(e).__name__)
                 id_ = pedido.get("id") if isinstance(pedido, dict) else None
                 erro = True
                 return self._resp(status, montar([erro_rpc(id_, "MCP do Umbrel fora do ar", -32603)], "json"), json_cab)
             with resposta:
                 status = resposta.status
                 if status == 401:
-                    log("servidor recusou o token (401): umbrel.token desatualizado?")
+                    diagnostico("servidor recusou o token (401): umbrel.token desatualizado?")
                 self.send_response(status)
                 for k, v in resposta.headers.items():
                     if k.lower() in CAB_VOLTA or k.lower().startswith("mcp-"):
@@ -379,7 +400,7 @@ class Proxy(HTTP):
         except (OSError, http.client.HTTPException):
             pass
         finally:
-            registrar(self.server.registro, metodo, ferramenta, status, erro, inicio, corte)
+            registrar(self.server.registro, metodo, ferramenta, status, erro, inicio, corte, lote)
 
 
 class Servidor(socketserver.ThreadingMixIn, http.server.HTTPServer):
