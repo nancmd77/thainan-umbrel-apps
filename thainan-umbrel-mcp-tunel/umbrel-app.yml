@@ -12,9 +12,9 @@ description: >-
 
   O acesso é total: o app não filtra métodos nem ferramentas. O dono controla as permissões no próprio Umbrel. O registro de auditoria guarda só metadados das chamadas, com rotação de até dois arquivos de 1 MiB.
 
-  Os segredos ficam em data/secrets, fora do repositório. Copie runtime.key (Tunnels Read+Use) dentro do Nonve e envie o token do Umbrel ao receptor temporário pela rede interna, seguindo o caminho mostrado no log do app.
+  Provisione dentro do Nonve os arquivos data/secrets/runtime.key (Tunnels Read+Use) e data/secrets/umbrel.token (token puro ou com prefixo Bearer), ambos com modo 0600 e fora do repositório.
 
-  O receptor e o proxy falam HTTP só na rede interna do Umbrel (bridge do Docker no próprio host), risco aceito; o receptor só existe enquanto falta o token e fecha em 30 minutos.
+  Fora do loopback, o único HTTP em claro no trajeto MCP é o transporte nativo do umbrelOS no gateway da bridge interna (10.21.0.1:80); risco aceito.
 
   Para desligar, pare o app. Para desfazer, desinstale o app, apague o túnel umbrel-nonve na Platform da OpenAI e remova o plugin no ChatGPT.
 developer: OpenAI

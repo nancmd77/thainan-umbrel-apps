@@ -15,7 +15,6 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -102,22 +101,21 @@ class TesteProxy(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("iniciar_teste", APP / "iniciar.py")
         self.app = importlib.util.module_from_spec(spec)
         with patch.dict(os.environ, {"DATA_DIR": tmp.name, "TC_VERSION": "0", "TC_ZIP_SHA256": "0",
-                                     "TUNNEL_ID": "teste", "PROXY_PORTA": "0", "RECEPTOR_PORTA": "0",
+                                     "TUNNEL_ID": "teste", "PROXY_PORTA": "0",
                                      "REGISTRO_MAX_BYTES": "1048576", "REGISTRO_ARQUIVOS": "2",
                                      "UPSTREAM_URL": f"http://127.0.0.1:{self.umbrel.server_port}/mcp"}):
             spec.loader.exec_module(self.app)
         Path(self.app.SEC).mkdir(mode=0o700)
         self.token = Path(self.app.K_UMBREL)
-        self.app.gravar(self.token.as_posix(), AUTH)
+        self.token.write_text(AUTH)
         self.registro = self.app.abrir_registro()
         self.addCleanup(self.registro.close)
         self.proxy = self.subir(self.app.Servidor(("127.0.0.1", 0), self.app.Proxy))
         self.proxy.registro = self.registro
         self.log = Path(self.registro.baseFilename)
 
-    def pedido(self, metodo, caminho="/mcp", corpo=None, cab=None, srv=None):
-        srv = srv or self.proxy
-        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+    def pedido(self, metodo, caminho="/mcp", corpo=None, cab=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=3)
         try:
             conn.request(metodo, caminho, body=corpo, headers=cab or {})
             res = conn.getresponse()
@@ -137,12 +135,6 @@ class TesteProxy(unittest.TestCase):
             if len(linhas) >= minimo or time.monotonic() >= prazo:
                 return linhas
             time.sleep(0.01)
-
-    def receptor(self, prazo=60):
-        self.token.unlink()
-        tok = "a" * 64
-        handler = self.app.handler_receptor(tok, threading.Event(), threading.Lock(), time.monotonic() + prazo)
-        return self.subir(self.app.Servidor(("127.0.0.1", 0), handler)), "/" + tok
 
     def test_acesso_total_cabecalhos_e_auditoria(self):
         for ferramenta in FERRAMENTAS:
@@ -257,7 +249,7 @@ class TesteProxy(unittest.TestCase):
 
     def test_token_relido_e_erro_http_repassado(self):
         novo = "Bearer outro-token-ficticio-123"
-        self.app.gravar(self.token.as_posix(), novo)
+        self.token.write_text(novo.removeprefix("Bearer "))
         with contextlib.redirect_stdout(io.StringIO()) as logs:
             status, cab, corpo = self.post(rpc("tools/list"))
         self.assertEqual((status, corpo), (401, b"token recusado"))
@@ -311,42 +303,23 @@ class TesteProxy(unittest.TestCase):
                     self.umbrel.evento = evento
                     self.app.mcp_ferramentas(url, AUTH)
 
-    def test_receptor_cabecalho_prefixo_e_uso_unico(self):
-        srv, caminho = self.receptor()
-        with contextlib.redirect_stdout(io.StringIO()) as logs:
-            self.assertEqual(self.pedido("GET", "/errado", srv=srv)[0], 404)
-            status, cab, corpo = self.pedido("GET", "/qualquer" + caminho + "?x=1", cab={"Authorization": AUTH}, srv=srv)
-            self.assertEqual((status, corpo), (200, b"ok, token guardado; MCP com 2 ferramentas"))
-            self.assertEqual(cab["Cache-Control"], "no-store")
-            self.assertEqual(cab["X-Robots-Tag"], "noindex")
-            self.assertEqual(self.pedido("POST", caminho, cab={"Authorization": AUTH}, srv=srv)[0], 404)
-        self.assertEqual(self.token.read_text(), AUTH)
-        self.assertEqual(stat.S_IMODE(self.token.stat().st_mode), 0o600)
-        self.assertNotIn(MARCADOR, logs.getvalue())
+    def test_espera_pelos_dois_segredos(self):
+        runtime = Path(self.app.K_RUNTIME)
+        self.token.write_text("")
+        Path(self.app.SEC).chmod(0o755)
 
-    def test_receptor_recusa_e_formulario(self):
-        srv, caminho = self.receptor()
-        rejeitado = "outro-token-ficticio-987"
-        with contextlib.redirect_stdout(io.StringIO()) as logs:
-            status, _, corpo = self.pedido("POST", caminho, cab={"Authorization": rejeitado}, srv=srv)
-            self.assertEqual(status, 400)
-            self.assertEqual(corpo.decode(), "o token não abriu o MCP (nada gravado)")
-            self.assertFalse(self.token.exists())
-            status, _, corpo = self.pedido("GET", caminho, srv=srv)
-            self.assertEqual(status, 200)
-            self.assertIn(b'type="password" name="t"', corpo)
-            cab = {"Content-Type": "application/x-www-form-urlencoded"}
-            self.assertEqual(self.pedido("POST", caminho, "t=" + "x" * 8192, cab, srv)[0], 400)
-            self.assertEqual(self.pedido("POST", caminho, urllib.parse.urlencode({"t": MARCADOR}), cab, srv)[0], 200)
-        self.assertNotIn(rejeitado, logs.getvalue())
-        self.assertNotIn(MARCADOR, logs.getvalue())
-        self.assertEqual(self.token.read_text(), AUTH)
+        def provisionar(_):
+            runtime.write_text("chave-ficticia")
+            self.token.write_text(AUTH)
+            for arquivo in (runtime, self.token):
+                arquivo.chmod(0o644)
 
-    def test_receptor_expirado(self):
-        srv, caminho = self.receptor(prazo=0)
-        self.assertEqual(self.pedido("GET", caminho, cab={"Authorization": AUTH}, srv=srv)[0], 404)
-        self.assertFalse(self.token.exists())
-        self.assertEqual(self.umbrel.vistos, [])
+        with patch.object(self.app.time, "sleep", side_effect=provisionar), patch.object(self.app, "log") as log:
+            self.app.esperar_segredos()
+        log.assert_called_once_with("faltam segredos em data/secrets: runtime.key, umbrel.token (provisionar dentro do Nonve)")
+        self.assertEqual(stat.S_IMODE(Path(self.app.SEC).stat().st_mode), 0o700)
+        for arquivo in (runtime, self.token):
+            self.assertEqual(stat.S_IMODE(arquivo.stat().st_mode), 0o600)
 
 
 class TesteCompose(unittest.TestCase):

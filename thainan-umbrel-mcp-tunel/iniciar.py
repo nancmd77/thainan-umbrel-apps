@@ -8,14 +8,12 @@ import json
 import logging.handlers
 import os
 import re
-import secrets
 import socketserver
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -30,7 +28,6 @@ UPSTREAM = os.environ["UPSTREAM_URL"]
 HEALTH = os.environ.get("HEALTH_ADDR", "0.0.0.0:8080")
 PROXY_PORTA = int(os.environ.get("PROXY_PORTA", "8767"))
 PROXY_URL = f"http://127.0.0.1:{PROXY_PORTA}/mcp"
-RECEPTOR_PORTA = int(os.environ.get("RECEPTOR_PORTA", "8791"))
 K_RUNTIME = SEC + "/runtime.key"
 K_UMBREL = SEC + "/umbrel.token"
 REGISTRO_MAX_BYTES = int(os.environ.get("REGISTRO_MAX_BYTES", "1048576"))
@@ -445,79 +442,6 @@ def mcp_ferramentas(url, auth=None):
     raise ValueError("lista de ferramentas não terminou")
 
 
-def gravar(caminho, valor):
-    novo = caminho + ".novo-" + secrets.token_hex(8)
-    fd = os.open(novo, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(valor)
-        os.replace(novo, caminho)
-    finally:
-        if os.path.exists(novo):
-            os.unlink(novo)
-
-
-FORM = """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Token do MCP do Umbrel</title>
-<form method="post" autocomplete="off">
-<label>Token do MCP do Umbrel <input type="password" name="t" required></label>
-<button type="submit">Enviar</button></form>"""
-
-
-def handler_receptor(tok, pronto, trava, prazo):
-    class Receptor(HTTP):
-        timeout = 20
-        limite_corpo = 8192
-
-        def _texto(self, status, texto, tipo="text/plain"):
-            self._resp(status, texto.encode("utf-8"), [("Content-Type", tipo + "; charset=utf-8"),
-                       ("Cache-Control", "no-store"), ("X-Robots-Tag", "noindex"),
-                       ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"),
-                       ("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")])
-
-        def _receber(self):
-            segmento = self.path.split("?", 1)[0].rsplit("/", 1)[-1]
-            if (not secrets.compare_digest(segmento.encode("utf-8"), tok.encode("ascii"))
-                    or pronto.is_set() or time.monotonic() >= prazo):
-                return self._texto(404, "não")
-            autorizacoes = self.headers.get_all("Authorization", [])
-            try:
-                bruto = self._ler_corpo() if self.command == "POST" else b""
-                if len(autorizacoes) == 1:
-                    valor = autorizacoes[0]
-                elif not autorizacoes and self.command == "GET":
-                    return self._texto(200, FORM, "text/html")
-                elif not autorizacoes and self.headers.get_content_type() == "application/x-www-form-urlencoded":
-                    campos = urllib.parse.parse_qs(bruto.decode("utf-8"), errors="strict", max_num_fields=32)
-                    valor, = campos.get("t", [])
-                else:
-                    raise ValueError("envio inválido")
-                auth = normalizar_token(valor)
-            except (ValueError, _ErroFraming):
-                return self._texto(400, "envio inválido (nada gravado)")
-            except OSError:
-                return
-            try:
-                total = mcp_ferramentas(UPSTREAM, auth)
-            except Exception:
-                log("teste do token do Umbrel falhou")
-                return self._texto(400, "o token não abriu o MCP (nada gravado)")
-            with trava:
-                if pronto.is_set() or time.monotonic() >= prazo:
-                    return self._texto(404, "não")
-                try:
-                    gravar(K_UMBREL, auth)
-                except OSError:
-                    log("não consegui gravar umbrel.token")
-                    return self._texto(500, "não consegui guardar o token")
-                pronto.set()
-            self._texto(200, f"ok, token guardado; MCP com {total} ferramentas")
-
-        do_GET = _receber
-        do_POST = _receber
-
-    return Receptor
-
-
 def presente(caminho):
     return os.path.isfile(caminho) and os.path.getsize(caminho) > 0
 
@@ -525,31 +449,16 @@ def presente(caminho):
 def esperar_segredos():
     os.makedirs(SEC, mode=0o700, exist_ok=True)
     os.chmod(SEC, 0o700)
-    while not presente(K_UMBREL):
-        tok = secrets.token_hex(32)
-        pronto, trava = threading.Event(), threading.Lock()
-        prazo = time.monotonic() + 1800
-        handler = handler_receptor(tok, pronto, trava, prazo)
-        with Servidor(("0.0.0.0", RECEPTOR_PORTA), handler) as srv:
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
-            thread.start()
-            log(f"faltam segredos: receptor de uso único em :{RECEPTOR_PORTA}/{tok} (vale 30 min)")
-            pronto.wait(max(0, prazo - time.monotonic()))
-            with trava:
-                pronto.set()
-            srv.shutdown()
-            thread.join()
-        if not presente(K_UMBREL):
-            log("receptor expirou sem envio; abrindo outro")
-    os.chmod(K_UMBREL, 0o600)
+    caminhos = (K_RUNTIME, K_UMBREL)
     avisar = time.monotonic()
-    while not presente(K_RUNTIME):
-        if time.monotonic() >= avisar:
-            log("falta runtime.key em data/secrets (copiar dentro do Nonve)")
-            avisar = time.monotonic() + 600
+    while faltam := [os.path.basename(c) for c in caminhos if not presente(c)]:
+        agora = time.monotonic()
+        if agora >= avisar:
+            log(f"faltam segredos em data/secrets: {', '.join(faltam)} (provisionar dentro do Nonve)")
+            avisar = agora + 600
         time.sleep(15)
-    os.chmod(K_RUNTIME, 0o600)
-    log("segredos presentes (runtime.key e umbrel.token)")
+    for caminho in caminhos:
+        os.chmod(caminho, 0o600)
 
 
 def main():
