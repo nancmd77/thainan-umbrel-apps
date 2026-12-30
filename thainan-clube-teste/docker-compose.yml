@@ -261,7 +261,7 @@ services:
       - ${APP_DATA_DIR}/data/cfg/nginx-front:/etc/nginx/conf.d:ro
 
   proxy:
-    image: nginx:alpine
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     restart: unless-stopped
     mem_limit: 48m
     depends_on:
@@ -277,7 +277,7 @@ services:
 
   # portão com senha (basic auth + noindex) na porta 8693 da LAN, para o Cloudflare Tunnel.
   portao:
-    image: nginx:alpine
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     restart: unless-stopped
     mem_limit: 48m
     ports:
