@@ -16,7 +16,8 @@ description: >-
   registra em
   /run/hark-journal-volatil.responsavel o modo do journald de antes do app. Depois fica parado, sem rede e sem
   porta. Se o journald não registrar o anúncio INFO do limite em RAM (por exemplo, por causa de MaxLevelStore),
-  o app não consegue confirmar os 64M e desfaz a ativação.
+  o app não consegue confirmar os 64M e desfaz a ativação. Se a ativação falhar após tentar reiniciar o journald,
+  novas partidas ficam bloqueadas até apagar /run/hark-journal-volatil.bloqueado, desinstalar ou reiniciar o servidor.
 
   Ao parar ou desinstalar, se houver algo do app, remove o drop-in, reinicia o journald, roda journalctl --flush
   e confere que o journald voltou ao modo de antes do app (outro drop-in volátil de quem já existia continua
@@ -38,7 +39,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "0.1.1: confirma o limite de 64 MiB também quando o journald anuncia 64M, sem casa decimal."
+releaseNotes: "0.1.1: aceita o anúncio 64M e bloqueia novas partidas no mesmo boot após uma falha de ativação que reiniciou o journald."
 dependencies: []
 path: ""
 defaultUsername: ""

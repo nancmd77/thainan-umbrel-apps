@@ -2,13 +2,14 @@
 # Rede de segurança do thainan-journal-volatil (roda no host pelo umbreld, como root, depois da desinstalação).
 # Só age se o app deixou rastro: drop-in próprio (root, arquivo comum, linha de marca), registro de responsabilidade
 # ou recuperação pendente. Aí repete a limpeza mesmo sem o drop-in e confere que o journald voltou ao modo de antes
-# do app. Sem rastro do app, não reinicia nada (configuração volátil de outro dono fica como está).
-# Saída 0 = nada a fazer ou recuperado; 1 = recuperação ainda pendente (registrada em $P).
+# do app. O bloqueio de partida sozinho não pede recuperação: o hook só remove o bloqueio.
+# Saída 0 = nada a fazer ou recuperado; 1 = falha na limpeza.
 set -u
 D=/run/systemd/journald.conf.d
 F=$D/90-hark-journal-volatil.conf
 R=/run/hark-journal-volatil.responsavel
 P=/run/hark-journal-volatil.pendente
+B=/run/hark-journal-volatil.bloqueado
 A=/run/hark-journal-volatil.aplicado
 MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
 log() { echo "thainan-journal-volatil post-uninstall: $*"; }
@@ -18,6 +19,13 @@ info() {
   local tipo
   if tipo=$(LC_ALL=C stat -c '%F:%u' -- "$1" 2>&1); then printf '%s\n' "$tipo"
   else case "$tipo" in *': No such file or directory') echo ausente ;; *) return 1 ;; esac; fi
+}
+remover_marcador() {
+  local saida
+  if ! { rm -f -- "$1" && saida=$(info "$1") && [ "$saida" = ausente ]; }; then
+    log "ERRO: não confirmei a remoção de $1"
+    return 1
+  fi
 }
 pendencia() {
   if date -u '+%F %T UTC hook: limpeza incompleta' 2>/dev/null > "$P"; then log "ERRO: pendente registrada em $P (reboot desfaz)"
@@ -53,6 +61,7 @@ case "$f" in
   *) f=alheio ;;
 esac
 if [ "$r" = ausente ] && [ "$p" = ausente ] && [ "$f" != nosso ]; then
+  remover_marcador "$B" || exit 1
   if [ "$f" = alheio ]; then log "aviso: $F não é do app; não apago"; else log "nada do app para desfazer"; fi
   exit 0
 fi
@@ -83,11 +92,9 @@ else case "${anterior:-}" in
 esac; fi
 if [ "$ok" = 0 ]; then
   for marcador in "$A" "$P" "$R"; do
-    if ! { rm -f -- "$marcador" && saida=$(info "$marcador") && [ "$saida" = ausente ]; }; then
-      log "ERRO: não confirmei a remoção de $marcador"
-      pendencia
-    fi
+    remover_marcador "$marcador" || pendencia
   done
+  remover_marcador "$B" || exit 1
   log "ok: journald $e (antes do app: ${anterior:-?})"; exit 0
 fi
 pendencia

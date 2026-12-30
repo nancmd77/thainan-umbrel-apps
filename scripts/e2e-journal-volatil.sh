@@ -9,6 +9,7 @@ D=/run/systemd/journald.conf.d
 F=$D/90-hark-journal-volatil.conf
 R=/run/hark-journal-volatil.responsavel
 P=/run/hark-journal-volatil.pendente
+B=/run/hark-journal-volatil.bloqueado
 ED=/etc/systemd/journald.conf.d
 VJ=/var/log/journal/$(cat /etc/machine-id)
 dc() { docker compose -p hjv -f "$C" "$@"; }
@@ -16,6 +17,17 @@ logs() { dc logs --no-color journal 2>/dev/null; }
 confirmado='limite 64 MiB confirmado pelo journald em execução'
 cid() { dc ps -aq journal; }
 jpid() { systemctl show -p MainPID --value systemd-journald; }
+jinv() { systemctl show -p InvocationID --value systemd-journald; }
+# RestartCount conta reinícios, não a partida inicial: on-failure:1 permite duas execuções.
+espera_saida() {
+  local esperado="exited $1 $2" st=''
+  for _ in $(seq 90); do
+    st=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}' "$(cid)")
+    [ "$st" != "$esperado" ] || return 0
+    sleep 1
+  done
+  falha "esperado '$esperado' (estado, código, reinícios), veio '$st'"
+}
 estado() {
   local l; l=$(for f in /proc/"$(jpid)"/fd/*; do readlink "$f"; done 2>/dev/null)
   if grep -q '^/run/log/journal/.*/system\.journal$' <<<"$l"; then echo volatil
@@ -36,15 +48,14 @@ cen="pré-condição"
 [ -d "$VJ" ] || falha "runner sem $VJ"
 [ "$(estado)" = persistente ] || falha "journald não começou persistente: $(estado)"
 [ "$(findmnt -n -o FSTYPE /run)" = tmpfs ] || falha "/run não é tmpfs (o drop-in não sumiria no boot)"
-[ ! -e "$F" ] && [ ! -e "$R" ] || falha "rastro de execução anterior"
+[ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$B" ] || falha "rastro de execução anterior"
 n0=$(arquivos_journal)
 dc pull -q
 
 cen="arquivo alheio antes da 1ª partida: erro sem nenhuma alteração; desinstalação não toca no journald"
 mkdir -p "$D"; printf '[Journal]\nStorage=persistent\n' > "$F"; chmod 600 "$F"; h=$(sha256sum "$F"); j0=$(jpid)
 dc up -d
-st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
-[ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+espera_saida 1 1
 [ "$(sha256sum "$F")" = "$h" ] && [ "$(stat -c %a "$F")" = 600 ] || falha "mexeu no arquivo alheio"
 [ "$(jpid)" = "$j0" ] && [ ! -e "$R" ] || falha "reiniciou o journald ou registrou responsabilidade"
 [ -z "$(find "$D" -name '.hark-journal-volatil.*')" ] || falha "sobrou temporário"
@@ -53,6 +64,17 @@ dc down -t 5
 bash "$HOOK" || falha "hook saiu com erro"
 [ "$(jpid)" = "$j0" ] && [ -e "$F" ] || falha "hook tocou no journald ou no arquivo alheio"
 rm -f "$F"; rmdir "$D"
+
+cen="bloqueio de partida no mesmo boot"
+# O mock cobre a falha pós-restart. Na VM, simula só o marcador deixado por essa falha.
+printf 'falha pós-restart simulada pelo e2e\n' > "$B"
+j0=$(jpid); inv0=$(jinv)
+[ -n "$inv0" ] || falha "InvocationID vazio antes da partida"
+dc up -d
+espera_saida 0 0
+[ "$(jpid)" = "$j0" ] && [ "$(jinv)" = "$inv0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ ! -e "$P" ] || falha "partida bloqueada mexeu no journald"
+grep -Fq 'tentativa anterior falhou neste boot (falha pós-restart simulada pelo e2e); não reinicio o journald de novo' <<<"$(logs)" || falha "sem log do bloqueio"
+rm -f "$B"; dc down -t 5
 
 respira
 cen="partida: responsabilidade, drop-in em /run, journald volátil, isolamento"
@@ -153,8 +175,7 @@ for conflito in limite outra-secao marcador; do
   if [ "$conflito" = outra-secao ]; then printf '[Outra]\nRuntimeMaxUse=64M\n' >> "$admin"; fi
   j0=$(jpid)
   dc up -d
-  st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
-  [ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+  espera_saida 1 1
   if [ "$conflito" = marcador ]; then
     grep -q 'ERRO: configuração do journald ambígua' <<<"$(logs)" || falha "não detectou o marcador ambíguo"
   else
@@ -170,8 +191,7 @@ mkdir -p "$ED"; printf '[Journal]\nStorage=none\n' > "$ED/50-hjv-e2e-none.conf";
 [ "$(estado)" = desconhecido ] || falha "pré: Storage=none deveria deixar o journald sem system.journal aberto ($(estado))"
 respira; j0=$(jpid)
 dc up -d
-st=""; for _ in $(seq 90); do st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$(cid)"); [ "$st" = "exited 3" ] && break; sleep 1; done
-[ "$st" = "exited 3" ] || falha "esperado exited após 3 tentativas, veio '$st'"
+espera_saida 1 1
 grep -q "não reconhecido" <<<"$(logs)" || falha "sem log da recusa"
 [ "$(jpid)" = "$j0" ] && [ ! -e "$F" ] && [ ! -e "$R" ] || falha "mexeu no journald ou sobrou rastro"
 dc down -t 5

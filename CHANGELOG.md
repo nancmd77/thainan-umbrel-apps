@@ -6,7 +6,7 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ### 0.1.1 - (data da tag, no merge)
 
-- O que mudou: confirma o limite carregado pelo journald por valor (64 MiB), aceitando tanto `64.0M` (systemd 255) quanto `64M` (systemd 257). Anúncios inválidos ou que indicam outro limite continuam sem confirmação.
+- O que mudou: confirma o limite carregado pelo journald por valor (64 MiB), aceitando tanto `64.0M` (systemd 255) quanto `64M` (systemd 257). Anúncios inválidos ou que indicam outro limite continuam sem confirmação. Se a ativação falhar após uma tentativa de reiniciar o journald, o app desfaz a ativação e bloqueia novas partidas no mesmo boot para evitar reinícios em sequência.
 - Como desfazer: voltar à versão 0.1.0; ela não reconhece o anúncio `64M` do systemd 257.
 
 ### 0.1.0 - (data da tag, no merge)
