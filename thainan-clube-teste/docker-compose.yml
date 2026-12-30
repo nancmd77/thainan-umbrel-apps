@@ -23,6 +23,8 @@ services:
       - |
         set -e
         mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
+        # Registro de acesso do portão (Marco Civil art. 15; pagina-bio infra/registros-acesso): só root.
+        mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -247,5 +249,18 @@ services:
       - "8693:8693"
     depends_on:
       - proxy
+    # Registro de acesso: supervisor do nginx e do vigia (cfg nginx-portao/registro, pagina-bio #301).
+    entrypoint: ["/bin/sh", "/etc/nginx/conf.d/registro/inicio.sh"]
+    environment:
+      REGISTRO_SALTO_NOME: cloudflared_connector_1
+      REGISTRO_PORTA: "0"
+    # O vigia toca /var/run/registro/vigia.batida a cada rodada (60 s); parado há mais de 5 min = unhealthy.
+    healthcheck:
+      test: ["CMD-SHELL", "find /var/run/registro/vigia.batida -mmin -5 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 2
+      start_period: 2m
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-portao:/etc/nginx/conf.d:ro
+      - ${APP_DATA_DIR}/data/registros:/registros
