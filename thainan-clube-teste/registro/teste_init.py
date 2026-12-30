@@ -20,6 +20,7 @@ required = [
     "default.conf", "00-registro.conf", "registro/funcoes.sh",
     "registro/inicio.sh", "registro/vigia.sh", "registro/preserva.sh",
     "registro/ler.sh", "registro/operador.sh", "registro/acesso.inc",
+    "nginx-proxy/default.conf",
 ]
 
 def digest(path):
@@ -38,14 +39,18 @@ def run_case(case):
             for path in required:
                 if case == "incomplete" and path == "registro/vigia.sh":
                     continue
+                if case == "no-proxy" and path.startswith("nginx-proxy/"):
+                    continue
+                if case == "proxy-only" and not path.startswith("nginx-proxy/"):
+                    continue
                 payload = b"after\n"
                 if case == "near-name" and path == "registro/vigia.sh":
                     path = "registro/vigiaXsh"
-                entry = tarfile.TarInfo("nginx-portao/" + path)
+                entry = tarfile.TarInfo(("" if path.startswith("nginx-proxy/") else "nginx-portao/") + path)
                 entry.size = len(payload)
                 tar.addfile(entry, io.BytesIO(payload))
         sidecar = archive.with_name(archive.name + ".sha256")
-        if case in ("valid", "incomplete", "near-name", "extract-failure"):
+        if case in ("valid", "incomplete", "near-name", "extract-failure", "no-proxy"):
             sidecar.write_text(f"{digest(archive)}  {archive.name}\n")
         elif case == "wrong-artifact":
             reference = incoming / "unrelated.txt"
@@ -72,8 +77,10 @@ def run_case(case):
         if result.returncode:
             raise AssertionError((case, result.returncode, result.stdout, result.stderr))
         assert old.read_text() == ("after\n" if case == "valid" else "before\n"), (case, result.stdout, result.stderr)
+        proxy = root / "cfg/nginx-proxy/default.conf"
+        assert proxy.exists() == (case == "valid"), (case, "proxy", result.stdout)
         assert archive.exists() == (case != "valid"), (case, result.stdout, result.stderr)
         print(case, "OK")
 
-for case in ("valid", "wrong-artifact", "wrong-hash", "missing-hash", "incomplete", "near-name", "corrupt", "extract-failure"):
+for case in ("valid", "wrong-artifact", "wrong-hash", "missing-hash", "incomplete", "near-name", "corrupt", "extract-failure", "no-proxy", "proxy-only"):
     run_case(case)

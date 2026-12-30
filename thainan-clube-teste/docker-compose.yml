@@ -25,18 +25,21 @@ services:
         mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
         # Registro de acesso do portão (Marco Civil art. 15; pagina-bio infra/registros-acesso): só root.
         mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
+        # Token do túnel dedicado (cloudflared, uid 65532): pasta root:65532 750; o arquivo tunel-token entra 0440 root:65532.
+        mkdir -p /data/segredos-tunel && chown 0:65532 /data/segredos-tunel && chmod 750 /data/segredos-tunel
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
           case "$$f" in
             *.sha256)      continue ;;
             cfg*.tgz)
-              # Pacote que mexe no portão: só com o .sha256 do preflight (registro/preflight.sh) conferido
-              # e com todos os arquivos do registro; senão fica em incoming e nada do cfg é tocado.
+              # Pacote que mexe no portão ou no proxy (borda): só com o .sha256 do preflight (registro/preflight.sh)
+              # conferido, com todos os arquivos do registro e com nginx-proxy/default.conf; senão fica em
+              # incoming e nada do cfg é tocado.
               if ! lista=$$(tar tzf "$$f"); then
                 echo "init: $$f recusado (tar ilegível); cfg não tocado"; continue
               fi
-              if printf '%s\n' "$$lista" | grep -Eq '^(\./)?nginx-portao(/|$)'; then
+              if printf '%s\n' "$$lista" | grep -Eq '^(\./)?nginx-(portao|proxy)(/|$)'; then
                 ok=1
                 # Conferir a linha exata do pacote, não caminhos arbitrários escritos no .sha256.
                 if [ ! -f "$$f.sha256" ] || ! linha=$$(sha256sum "$$f") ||
@@ -44,7 +47,8 @@ services:
                 for r in default.conf 00-registro.conf registro/funcoes.sh registro/inicio.sh registro/vigia.sh registro/preserva.sh registro/ler.sh registro/operador.sh registro/acesso.inc; do
                   printf '%s\n' "$$lista" | grep -Fxq -e "nginx-portao/$$r" -e "./nginx-portao/$$r" || ok=0
                 done
-                if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido ou sem os arquivos do registro); cfg não tocado"; continue; fi
+                printf '%s\n' "$$lista" | grep -Fxq -e "nginx-proxy/default.conf" -e "./nginx-proxy/default.conf" || ok=0
+                if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido, sem os arquivos do registro ou sem nginx-proxy/default.conf); cfg não tocado"; continue; fi
               fi
               tar xzf "$$f" -C /data/cfg ||
                 { echo "init: extração de $$f falhou; interrompendo inicialização"; exit 1; }
@@ -203,8 +207,13 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    # clube-borda: o proxy chega ao backend por 10.250.21.12 (TRUST_PROXY_IPS=10.250.21.11, #305).
-    # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
+    # clube-borda: o proxy chega ao backend por 10.250.21.12. TRUST_PROXY_IPS (pagina-bio #305) = proxy .11 E portão .10:
+    # o proxy usa $proxy_add_x_forwarded_for e acrescenta o IP do portão ao XFF; só com .11 todo visitante viraria
+    # 10.250.21.10 (cota única). Os dois IPs só existem na clube-borda (interna); nenhuma confiança por nome.
+    # O backend da #305 não sobe sem esta variável. Rede principal: robôs e backup chamam o backend pelo nome,
+    # sem confiança de proxy (req.ip = IP do container que chamou).
+    environment:
+      TRUST_PROXY_IPS: "10.250.21.11,10.250.21.10"
     networks:
       default:
       clube-borda:
@@ -300,11 +309,38 @@ services:
       clube-borda:
         ipv4_address: 10.250.21.10
 
+  # Conector do túnel Cloudflare DEDICADO ao clube (clube-nonve, b7aa9c9f-f413-4d47-85ad-305adb9cc24a; decisão da
+  # central 30/12 13:47). Nunca o token do túnel nonve: réplica do mesmo túnel recebe as rotas de todos os apps.
+  # Token só em data/segredos-tunel/tunel-token (fora do repo, 0440 root:65532; a pasta é montada inteira para o Docker
+  # nunca criar diretório no lugar do arquivo), lido por TUNNEL_TOKEN_FILE. Sem o arquivo o conector sai e reinicia,
+  # e nada é servido por ele. Ingress remoto: clube e clube-teste ->
+  # http://10.250.21.10:8693 (portão pela clube-borda). O DNS público só passa para este túnel no deploy 1.
+  # Rede: clube-borda (10.250.21.9, a única origem que o portão aceita como salto) + clube-saida (só saída
+  # pra Cloudflare; a clube-borda é interna). Fora da rede principal do Umbrel: nenhum outro app o alcança.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN_FILE: /segredos/tunel-token
+    volumes:
+      - ${APP_DATA_DIR}/data/segredos-tunel:/segredos:ro
+    networks:
+      clube-saida:
+      clube-borda:
+        ipv4_address: 10.250.21.9
+
 # Rede clube-borda (pagina-bio #301/#305, decisão da central 30/12): interna (sem saída), faixa fixa
-# fora da 10.21.0.0/16 do Umbrel; só portão .10, proxy .11 e backend .12.
+# fora da 10.21.0.0/16 do Umbrel; só cloudflared .9, portão .10, proxy .11 e backend .12.
+# Rede clube-saida: só o cloudflared, para sair até a Cloudflare.
 networks:
   clube-borda:
     internal: true
     ipam:
       config:
         - subnet: 10.250.21.0/24
+  clube-saida:

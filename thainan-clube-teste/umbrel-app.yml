@@ -19,7 +19,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "portão: registro de acesso de 6 meses (Marco Civil art. 15) em data/registros (root 700), com supervisor do nginx e do vigia e healthcheck; rede interna clube-borda (portão, proxy, backend). Antes do update: registro/preflight.sh com o pacote cfg da pagina-bio #301 (hash, conteúdo, nginx -t descartável, backup). Volta: registro/volta-cfg.sh + compose 0.1.3."
+releaseNotes: "portão: registro de acesso de 6 meses (Marco Civil art. 15) em data/registros (root 700), com supervisor do nginx e do vigia e healthcheck; rede interna clube-borda (cloudflared do túnel dedicado .9, portão .10, proxy .11, backend .12 com TRUST_PROXY_IPS=10.250.21.11,10.250.21.10). Antes do update: registro/preflight.sh com o pacote cfg (nginx-portao da pagina-bio #301 + nginx-proxy/default.conf com /api/ para 10.250.21.12; hash, conteúdo, nginx -t descartável, backup dos dois) e o token do túnel em data/segredos-tunel/tunel-token. Volta: registro/volta-cfg.sh + compose 0.1.3."
 dependencies: []
 path: "/login"
 defaultUsername: ""
