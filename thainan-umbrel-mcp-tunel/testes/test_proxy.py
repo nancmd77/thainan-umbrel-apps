@@ -4,6 +4,8 @@ import contextlib
 import hashlib
 import http.client
 import http.server
+import inspect
+import ipaddress
 import importlib.util
 import io
 import json
@@ -167,6 +169,24 @@ class TesteProxy(unittest.TestCase):
                          ("tools/call", "uninstall_app", 200, False))
         self.assertNotIn(MARCADOR, self.log.read_text())
 
+    def test_main_usa_loopback(self):
+        self.assertIn('Servidor(("127.0.0.1", PROXY_PORTA), Proxy)', inspect.getsource(self.app.main))
+        self.assertEqual(self.proxy.server_address[0], "127.0.0.1")
+
+    def test_proxy_recusa_ipv4_fora_do_loopback(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect(("192.0.2.1", 9))  # Seleciona a rota sem enviar dados.
+                ip = ipaddress.IPv4Address(s.getsockname()[0])
+            except OSError:
+                self.skipTest("sem rota IPv4 para descobrir o endereço local")
+        if ip.is_loopback or ip.is_unspecified:
+            self.skipTest("sem IPv4 não-loopback")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            with self.assertRaises(OSError):
+                s.connect((str(ip), self.proxy.server_port))
+
     def test_corte_no_corpo(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=3)
         self.addCleanup(conn.close)
@@ -314,14 +334,36 @@ class TesteProxy(unittest.TestCase):
 
     def test_token_relido_e_erro_http_repassado(self):
         novo = "Bearer outro-token-ficticio-123"
-        self.token.write_text(novo.removeprefix("Bearer "))
+        cliente = {"Authorization": "Bearer token-ficticio-do-cliente"}
         with contextlib.redirect_stdout(io.StringIO()) as logs:
-            status, cab, corpo = self.post(rpc("tools/list"))
+            ok = self.post(rpc("tools/list"), cliente)
+            self.token.write_text(novo.removeprefix("Bearer "))
+            recusado = self.post(rpc("tools/list"), cliente)
+            linhas = self.linhas(2)
+        self.assertEqual(ok[0], 200)
+        status, cab, corpo = recusado
         self.assertEqual((status, corpo), (401, b"token recusado"))
         self.assertEqual(cab["Mcp-Session-Id"], "sessao-ficticia")
-        self.assertEqual(self.umbrel.vistos[-1][1]["Authorization"], novo)
+        self.assertEqual([h["Authorization"] for _, h, _ in self.umbrel.vistos], [AUTH, novo])
         self.assertIn("servidor recusou o token (401)", logs.getvalue())
-        self.assertIsNone(self.linhas()[-1]["erro"])
+        self.assertEqual([linha["status"] for linha in linhas], [200, 401])
+        self.assertIsNone(linhas[-1]["erro"])
+        for segredo in (MARCADOR, novo.removeprefix("Bearer ")):
+            for _, cab, corpo in (ok, recusado):
+                self.assertNotIn(segredo, cab.as_string())
+                self.assertNotIn(segredo.encode(), corpo)
+            self.assertNotIn(segredo, self.log.read_text())
+            self.assertNotIn(segredo, logs.getvalue())
+
+    def test_sem_arquivo_de_token_nao_encaminha(self):
+        self.token.unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            for cab in ({}, {"Authorization": "Bearer token-ficticio-do-cliente"}):
+                with self.subTest(cab=cab):
+                    status, _, corpo = self.post(rpc("tools/list"), cab)
+                    self.assertEqual((status, json.loads(corpo)["error"]["code"]), (502, -32603))
+            self.assertEqual([linha["status"] for linha in self.linhas(2)], [502, 502])
+        self.assertEqual(self.umbrel.vistos, [])
 
     def test_autoteste_pelo_proxy(self):
         url = f"http://127.0.0.1:{self.proxy.server_port}/mcp"
