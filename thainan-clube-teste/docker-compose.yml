@@ -25,8 +25,6 @@ services:
         mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
         # Registro de acesso do portão (Marco Civil art. 15; pagina-bio infra/registros-acesso): só root.
         mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
-        # Token do túnel dedicado (cloudflared, uid 65532): pasta root:65532 750; o arquivo tunel-token entra 0440 root:65532.
-        mkdir -p /data/segredos-tunel && chown 0:65532 /data/segredos-tunel && chmod 750 /data/segredos-tunel
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -200,20 +198,19 @@ services:
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-    # clube-borda: o proxy chega ao backend por 10.250.21.12. TRUST_PROXY_IPS (pagina-bio #305) = proxy .11 E portão .10:
-    # o proxy usa $proxy_add_x_forwarded_for e acrescenta o IP do portão ao XFF; só com .11 todo visitante viraria
-    # 10.250.21.10 (cota única). Os dois IPs só existem na clube-borda (interna); nenhuma confiança por nome.
-    # O backend da #305 não sobe sem esta variável. Rede principal: robôs e backup chamam o backend pelo nome,
-    # sem confiança de proxy (req.ip = IP do container que chamou).
-    environment:
-      TRUST_PROXY_IPS: "10.250.21.11,10.250.21.10"
+    # clube-borda (#305): o proxy chega ao backend por 10.250.21.12; confiar nos IPs reservados do proxy
+    # (.11) E do portão (.10): o proxy usa $proxy_add_x_forwarded_for e acrescenta o portão ao XFF; só com .11
+    # todo visitante viraria 10.250.21.10 (cota única). O entrypoint os fixa depois de ler backend.env, inclusive
+    # ao restaurar; o backend da #305 não sobe sem a variável. O cfg/nginx-proxy/default.conf com /api/ para
+    # 10.250.21.12:3001 vem no MESMO pacote cfg do portão #301 (preflight, backup e volta-cfg cobrem os dois).
+    # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
     networks:
       default:
       clube-borda:
@@ -309,38 +306,11 @@ services:
       clube-borda:
         ipv4_address: 10.250.21.10
 
-  # Conector do túnel Cloudflare DEDICADO ao clube (clube-nonve, b7aa9c9f-f413-4d47-85ad-305adb9cc24a; decisão da
-  # central 30/12 13:47). Nunca o token do túnel nonve: réplica do mesmo túnel recebe as rotas de todos os apps.
-  # Token só em data/segredos-tunel/tunel-token (fora do repo, 0440 root:65532; a pasta é montada inteira para o Docker
-  # nunca criar diretório no lugar do arquivo), lido por TUNNEL_TOKEN_FILE. Sem o arquivo o conector sai e reinicia,
-  # e nada é servido por ele. Ingress remoto: clube e clube-teste ->
-  # http://10.250.21.10:8693 (portão pela clube-borda). O DNS público só passa para este túnel no deploy 1.
-  # Rede: clube-borda (10.250.21.9, a única origem que o portão aceita como salto) + clube-saida (só saída
-  # pra Cloudflare; a clube-borda é interna). Fora da rede principal do Umbrel: nenhum outro app o alcança.
-  cloudflared:
-    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
-    restart: unless-stopped
-    mem_limit: 128m
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      TUNNEL_TOKEN_FILE: /segredos/tunel-token
-    volumes:
-      - ${APP_DATA_DIR}/data/segredos-tunel:/segredos:ro
-    networks:
-      clube-saida:
-      clube-borda:
-        ipv4_address: 10.250.21.9
-
 # Rede clube-borda (pagina-bio #301/#305, decisão da central 30/12): interna (sem saída), faixa fixa
-# fora da 10.21.0.0/16 do Umbrel; só cloudflared .9, portão .10, proxy .11 e backend .12.
-# Rede clube-saida: só o cloudflared, para sair até a Cloudflare.
+# fora da 10.21.0.0/16 do Umbrel; só portão .10, proxy .11 e backend .12.
 networks:
   clube-borda:
     internal: true
     ipam:
       config:
         - subnet: 10.250.21.0/24
-  clube-saida:
