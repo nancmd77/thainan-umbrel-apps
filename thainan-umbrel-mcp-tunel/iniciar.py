@@ -26,6 +26,7 @@ ZIP_SHA = os.environ["TC_ZIP_SHA256"].lower()
 BIN_SHA = os.environ["TC_BIN_SHA256"].lower()
 TUNNEL = os.environ["TUNNEL_ID"]
 UPSTREAM = os.environ["UPSTREAM_URL"]
+UPSTREAM_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "170"))
 HEALTH = os.environ.get("HEALTH_ADDR", "0.0.0.0:8080")
 PROXY_PORTA = int(os.environ.get("PROXY_PORTA", "8767"))
 PROXY_URL = f"http://127.0.0.1:{PROXY_PORTA}/mcp"
@@ -346,7 +347,7 @@ class Proxy(HTTP):
                 req = urllib.request.Request(UPSTREAM, data=(bruto or None) if http_metodo == "DELETE" else bruto,
                                              headers=cab, method=http_metodo)
                 try:
-                    resposta = _ABRIR(req, timeout=170)
+                    resposta = _ABRIR(req, timeout=UPSTREAM_TIMEOUT)
                 except urllib.error.HTTPError as e:
                     resposta = e
             except (OSError, ValueError, http.client.HTTPException) as e:
@@ -383,6 +384,8 @@ class Proxy(HTTP):
                         if not trecho:
                             if restante is not None:
                                 raise http.client.IncompleteRead(b"", restante)
+                            # Origem delimitada só por EOF não distingue fechamento limpo
+                            # de corte sem erro de socket.
                             self.wfile.write(b"0\r\n\r\n")
                             break
                         if restante is None:

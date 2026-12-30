@@ -104,7 +104,7 @@ class TesteProxy(unittest.TestCase):
         with patch.dict(os.environ, {"DATA_DIR": tmp.name, "TC_VERSION": "0", "TC_ZIP_SHA256": "0",
                                      "TC_BIN_SHA256": "0", "TUNNEL_ID": "teste", "PROXY_PORTA": "0",
                                      "REGISTRO_MAX_BYTES": "1048576", "REGISTRO_ARQUIVOS": "2",
-                                     "UPSTREAM_URL": f"http://127.0.0.1:{self.umbrel.server_port}/mcp"}):
+                                     "UPSTREAM_TIMEOUT": "1", "UPSTREAM_URL": f"http://127.0.0.1:{self.umbrel.server_port}/mcp"}):
             spec.loader.exec_module(self.app)
         Path(self.app.SEC).mkdir(mode=0o700)
         self.token = Path(self.app.K_UMBREL)
@@ -181,6 +181,46 @@ class TesteProxy(unittest.TestCase):
         self.assertEqual(linha["status"], 200)
         self.assertIs(linha["corte"], True)
         self.assertIs(linha["erro"], True)
+
+    def verificar_fluxo_interrompido(self, trecho):
+        conn = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=3)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/mcp", body=json.dumps(rpc("teste/corte")))
+        with conn.getresponse() as resposta:
+            self.assertEqual(resposta.status, 200)
+            self.assertEqual(resposta.headers["Transfer-Encoding"], "chunked")
+            with self.assertRaises(http.client.IncompleteRead) as falha:
+                resposta.read()
+            self.assertEqual(falha.exception.partial, trecho)
+        linha, = self.linhas()
+        self.assertIs(linha["corte"], True)
+        self.assertIs(linha["erro"], True)
+
+    def test_corte_chunked_sem_chunk_final(self):
+        class ChunkedCortado(UmbrelFalso):
+            def responder(self, status, corpo, tipo="application/json", tamanho=True):
+                self.send_response(status)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"3\r\nabc\r\n")
+
+        self.umbrel.RequestHandlerClass = ChunkedCortado
+        self.verificar_fluxo_interrompido(b"abc")
+
+    def test_timeout_no_meio_do_sse(self):
+        liberar = threading.Event()
+        trecho = b'data: {"id": 1}\n\n'
+
+        class SSEParado(UmbrelFalso):
+            def responder(self, status, corpo, tipo="application/json", tamanho=True):
+                super().responder(status, trecho, "text/event-stream", None)
+                liberar.wait(5)
+
+        self.umbrel.RequestHandlerClass = SSEParado
+        try:
+            self.verificar_fluxo_interrompido(trecho)
+        finally:
+            liberar.set()
 
     def test_erros_e_preservacao_sse(self):
         self.post(rpc("teste/erro-rpc"))
