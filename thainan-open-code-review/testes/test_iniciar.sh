@@ -26,6 +26,7 @@ if [ "${1-}" = review ]; then
   for a in "$@"; do
     if [ "$prev" = --output ]; then out=$a; fi
     if [ "$prev" = --background ] && [ "$a" != 'texto com espaços' ]; then exit 2; fi
+    if [ "$prev" = --background-file ]; then cp "$a" "$STUB_BG_OUT"; fi
     prev=$a
   done
   [ -f "${out%.json}.rodando" ] && [ "$OTEL_SDK_DISABLED" = true ] || exit 3
@@ -50,6 +51,15 @@ git -C "$REM" -c user.name=t -c user.email=t@t commit -q -m dois
 git -C "$REM" update-ref refs/pull/7/head HEAD
 C1=$(git -C "$REM" rev-parse HEAD~1)
 C2=$(git -C "$REM" rev-parse HEAD)
+# Ramo bg: arquivo de requisitos regular e dois links (relativo para fora do clone e absoluto).
+git -C "$REM" checkout -q -b bg
+mkdir -p "$REM/docs"; printf 'requisito sintetico\n' > "$REM/docs/req.md"
+ln -s ../../../secrets/cliproxy.key "$REM/docs/link.md"
+ln -s /etc/hostname "$REM/docs/abs.md"
+git -C "$REM" add docs
+git -C "$REM" -c user.name=t -c user.email=t@t commit -q -m bg
+C3=$(git -C "$REM" rev-parse HEAD)
+git -C "$REM" checkout -q main
 
 D=$TMP/data
 roda() {
@@ -60,7 +70,7 @@ roda() {
     CLIPROXY_URL=http://thainan-cliproxyapi_web_1:8317/v1 \
     CLIPROXY_KEY="$CHAVE_FALSA" OCR_REPOS=dono/repo OCR_GIT_BASE="file://$TMP/remotos" \
     OCR_ENABLE_TELEMETRY=1 OTEL_EXPORTER_OTLP_ENDPOINT=http://x:4317 \
-    STUB_ENV_OUT="$TMP/stub-env.txt" \
+    STUB_ENV_OUT="$TMP/stub-env.txt" STUB_BG_OUT="$TMP/stub-bg.txt" \
     sh "$SCRIPT" >> "$TMP/saida.txt" 2>&1
 }
 pedido() { printf '%s' "$2" > "$D/pedidos/$1.pedido"; }
@@ -170,6 +180,8 @@ commit=$C1
 "
 roda
 confere "token: pedido rodou" '[ "$(cat "$D/resultados/p8.rc" 2>/dev/null)" = 0 ]'
+confere "token: helper nega outro host" '[ -z "$(printf "protocol=https\nhost=evil.example\n\n" | DATA_DIR="$D" "$D/bin/git-cred" get)" ]'
+confere "token: helper nega http" '[ -z "$(printf "protocol=http\nhost=github.com\n\n" | DATA_DIR="$D" "$D/bin/git-cred" get)" ]'
 confere "token: helper devolve o token" '[ "$(printf "protocol=https\nhost=github.com\n" | DATA_DIR="$D" "$D/bin/git-cred" get | sed -n "s/^password=//p")" = "$TOKEN_FALSO" ]'
 confere "token fora do .git/config e logs" '! grep -rqs -- "$TOKEN_FALSO" "$D/repos/dono__repo/.git/config" "$D/resultados" "$TMP/saida.txt" "$D/home/.gitconfig"'
 
@@ -180,18 +192,28 @@ confere "chave fora de logs e saída" '! grep -rqs -- "$CHAVE_FALSA" "$D/resulta
 # 11. flags novas: background_file, analysis, provider; clone fica no alvo revisado (rule.json da versão revisada)
 pedido p9 "repo=dono/repo
 from=$C1
-to=$C2
+to=$C3
 effort=high
 background_file=docs/req.md
 analysis=1
 provider=cliproxy-neon
 "
 roda
-confere "flags: --background-file" 'grep -q -- "--background-file docs/req.md" "$D/resultados/p9.json"'
+confere "flags: --background-file (blob extraído, fora do clone)" 'grep -q -- "--background-file $D/tmp/p9.background.md" "$D/resultados/p9.json"'
+confere "background: conteúdo do blob" '[ "$(cat "$TMP/stub-bg.txt")" = "requisito sintetico" ]'
+confere "background: temporário apagado" '[ ! -e "$D/tmp/p9.background.md" ]'
+confere "links do repo viram arquivo comum" '[ -f "$D/repos/dono__repo/docs/link.md" ] && [ ! -L "$D/repos/dono__repo/docs/link.md" ] && [ ! -L "$D/repos/dono__repo/docs/abs.md" ]'
+for caso in link:docs/link.md abs:docs/abs.md fora:docs/nao-existe.md pasta:docs; do
+  n=${caso%%:*}; f=${caso#*:}
+  rm -f "$TMP/stub-bg.txt"
+  printf 'repo=dono/repo\nfrom=%s\nto=%s\nbackground_file=%s\n' "$C1" "$C3" "$f" > "$D/pedidos/bg-$n.pedido"
+  roda
+  confere "background_file $n recusado antes do modelo" '[ "$(cat "$D/resultados/bg-$n.rc" 2>/dev/null)" = 65 ] && [ ! -e "$D/resultados/bg-$n.json" ] && [ ! -e "$TMP/stub-bg.txt" ] && grep -q "background_file recusado" "$D/resultados/bg-$n.log"'
+done
 confere "flags: --analysis" 'grep -q -- "--analysis" "$D/resultados/p9.json"'
 confere "flags: --provider neon" 'grep -q -- "--provider cliproxy-neon" "$D/resultados/p9.json"'
 confere "flags: --effort high" 'grep -q -- "--effort high" "$D/resultados/p9.json"'
-confere "clone no alvo" '[ "$(git -C "$D/repos/dono__repo" rev-parse HEAD)" = "$C2" ]'
+confere "clone no alvo" '[ "$(git -C "$D/repos/dono__repo" rev-parse HEAD)" = "$C3" ]'
 pedido p10 "repo=dono/repo
 from=$C1
 background_file=../segredo

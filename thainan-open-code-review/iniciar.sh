@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-unset OCR_ENABLE_TELEMETRY OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OCR_CONTENT_LOGGING
+unset OCR_ENABLE_TELEMETRY OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OCR_CONTENT_LOGGING OCR_RAW_LOGGING
+# Nada de provedor por variável: o modelo vem só do config.json gerado aqui.
+unset OCR_LLM_URL OCR_LLM_TOKEN OCR_LLM_MODEL OCR_LLM_PROTOCOL OCR_LLM_AUTH_HEADER OCR_LLM_EXTRA_HEADERS OCR_USE_ANTHROPIC
 export OTEL_SDK_DISABLED=true LC_ALL=C
 umask 077
 
@@ -111,8 +113,15 @@ if ! git config --global --get-all safe.directory | grep -Fxq '*'; then
 fi
 cat > "$bin/git-cred" <<'EOF'
 #!/bin/sh
+# Só responde a "get" para https://github.com (o git manda protocol/host no stdin). Qualquer outro destino: nada.
 set -eu
 [ "${1-}" = get ] || exit 0
+proto= host=
+while IFS= read -r l; do
+    [ -n "$l" ] || break
+    case $l in protocol=*) proto=${l#protocol=} ;; host=*) host=${l#host=} ;; esac
+done
+[ "$proto" = https ] && [ "$host" = github.com ] || exit 0
 t=${DATA_DIR:-/data}/secrets/github.token
 [ -s "$t" ] || exit 0
 printf 'username=x-access-token\npassword='
@@ -227,8 +236,10 @@ revisao() {
         [ "$(git -C "$clone" remote get-url origin)" = "$url" ] || return 1
         git_repo -C "$clone" fetch --prune origin || return $?
     else
-        git_repo clone --filter=blob:none "$url" "$clone" || return $?
+        git_repo clone -c core.symlinks=false --filter=blob:none --no-checkout "$url" "$clone" || return $?
     fi
+    # Links do repo viram arquivos de texto comuns no checkout: nada na árvore aponta para fora do clone.
+    git -C "$clone" config core.symlinks false
     if [ -n "$pr" ]; then
         git_repo -C "$clone" fetch origin "+refs/pull/$pr/head:refs/remotes/origin/pr/$pr" || return $?
     fi
@@ -241,6 +252,21 @@ revisao() {
     # da árvore de trabalho, então valem as regras e o arquivo da versão que está sendo revisada.
     if [ -n "$commit" ]; then alvo=$commit; else alvo=$to; fi
     git_repo -C "$clone" -c advice.detachedHead=false checkout -q --force --detach "$alvo" || return $?
+    # background_file: só blob regular versionado no alvo (modo 100644/100755, caminho exato, até 256 KiB),
+    # extraído do objeto git para um arquivo privado fora do clone. Link, pasta, submódulo ou caminho fora
+    # da árvore = recusa antes de chamar o modelo (rc 65).
+    bgabs=
+    if [ -n "$bgfile" ]; then
+        linha=$(git -C "$clone" ls-tree -z "$alvo" -- "$bgfile" | tr '\0' '\n' | head -n 1)
+        modo=${linha%% *}; resto=${linha#* }; tipo=${resto%% *}; resto=${resto#* }; oid=${resto%%"$(printf '\t')"*}; caminho=${resto#*"$(printf '\t')"}
+        case $modo in 100644|100755) ;; *) echo "background_file recusado: não é arquivo regular versionado no alvo"; return 65 ;; esac
+        [ "$tipo" = blob ] && [ "$caminho" = "$bgfile" ] || { echo "background_file recusado: caminho não confere"; return 65; }
+        tam=$(git -C "$clone" cat-file -s "$oid") || return 65
+        [ "$tam" -le 262144 ] || { echo "background_file recusado: maior que 256 KiB"; return 65; }
+        mkdir -p "$DATA_DIR/tmp"; chmod 700 "$DATA_DIR/tmp"
+        bgabs=$DATA_DIR/tmp/$id.background.md
+        git -C "$clone" cat-file blob "$oid" > "$bgabs" || return 65
+    fi
     set -- "${OCR_BIN_CMD:-$bin/ocr}" review --repo "$clone"
     if [ -n "$commit" ]; then
         set -- "$@" --commit "$commit"
@@ -250,7 +276,7 @@ revisao() {
     set -- "$@" --format json --output "$saida.json" --audience agent
     if [ -n "$effort" ]; then set -- "$@" --effort "$effort"; fi
     if [ -n "$background" ]; then set -- "$@" --background "$background"; fi
-    if [ -n "$bgfile" ]; then set -- "$@" --background-file "$bgfile"; fi
+    if [ -n "$bgabs" ]; then set -- "$@" --background-file "$bgabs"; fi
     if [ -n "$analysis" ]; then set -- "$@" --analysis; fi
     if [ -n "$provider" ]; then set -- "$@" --provider "$provider"; fi
     if command -v timeout >/dev/null 2>&1; then set -- timeout 3600 "$@"; fi
@@ -286,13 +312,23 @@ processar() {
     rc=0
     revisao > "$saida.log" 2>&1 || rc=$?
     printf '%s\n' "$rc" > "$saida.rc"
-    rm -f "$saida.rodando"
+    rm -f "$saida.rodando" "$DATA_DIR/tmp/$id.background.md"
     trap - EXIT
     mv "$pedido" "$fila/feitos/"
     printf '[fila] %s fim rc=%s\n' "$id" "$rc"
 }
 
+# Limpeza: pedidos feitos/recusados, resultados, temporários e sessões do ocr com mais de OCR_RETENCAO_DIAS.
+limpar() {
+    dias=${OCR_RETENCAO_DIAS:-30}
+    case $dias in ''|*[!0-9]*) dias=30 ;; esac
+    for d in "$fila/feitos" "$fila/recusados" "$resultados" "$DATA_DIR/tmp" "$OCR_HOME/sessions"; do
+        [ -d "$d" ] && find "$d" -type f -mtime +"$dias" -delete 2>/dev/null || :
+    done
+}
+
 rodada() {
+    limpar
     for pedido in "$fila"/.pedido "$fila"/.*.pedido "$fila"/*.pedido; do
         [ -e "$pedido" ] || [ -L "$pedido" ] || continue
         set +e
