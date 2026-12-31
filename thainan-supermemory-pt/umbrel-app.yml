@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  Modelo das memorias trocado de gpt-6-luna-high-fast para agy/gemini-helium-medium (Antigravity, via CLIProxy), a pedido do nan. Testado: JSON valido, ~6 s por chamada. Mantem o teto de 2 GB da 1.0.9.
+  Modelo das memorias trocado de gpt-6-luna-high-fast para agy/gemini-helium-medium (Antigravity, via CLIProxy), a pedido do nan. Testado: JSON valido, ~6 s por chamada. Teto de memoria do container sobe de 2 GB para 4 GB (mem_limit 4g, decisao da central em 31/12; igual ao ajuste manual feito no Nonve em 29/12 apos OOM em 2g).
 dependencies: []
 path: ""
 defaultUsername: ""

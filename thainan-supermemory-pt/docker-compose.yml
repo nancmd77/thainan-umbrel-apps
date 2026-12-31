@@ -9,7 +9,8 @@ services:
   web:
     image: python:3.12-slim
     restart: unless-stopped
-    mem_limit: 2g
+    # 1.0.13 (central 31/12 15:57): teto 4g, igual ao ajuste manual no Nonve de 29/12 17:27 (OOM em 2g).
+    mem_limit: 4g
     # Sem core dump (1.0.8): cada queda do Bun gravava ~3 GB e atrasava a saida em ~65 s.
     ulimits:
       core: 0
