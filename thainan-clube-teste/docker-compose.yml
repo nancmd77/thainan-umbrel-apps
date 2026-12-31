@@ -23,36 +23,11 @@ services:
       - |
         set -e
         mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
-        # Registro de acesso do portão (Marco Civil art. 15; pagina-bio infra/registros-acesso): só root.
-        mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
-        # Estado do healthcheck do portão (camada 2): legível pelo host (só epochs e o motivo do saude.ruim).
-        mkdir -p /data/saude-portao && chown 0:0 /data/saude-portao && chmod 755 /data/saude-portao
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
           case "$$f" in
-            *.sha256)      continue ;;
-            cfg*.tgz)
-              # Pacote que mexe no portão ou no proxy (borda): só com o .sha256 do preflight (registro/preflight.sh)
-              # conferido, com todos os arquivos do registro e com nginx-proxy/default.conf; senão fica em
-              # incoming e nada do cfg é tocado.
-              if ! lista=$$(tar tzf "$$f"); then
-                echo "init: $$f recusado (tar ilegível); cfg não tocado"; continue
-              fi
-              if printf '%s\n' "$$lista" | grep -Eq '^(\./)?nginx-(portao|proxy)(/|$)'; then
-                ok=1
-                # Conferir a linha exata do pacote, não caminhos arbitrários escritos no .sha256.
-                if [ ! -f "$$f.sha256" ] || ! linha=$$(sha256sum "$$f") ||
-                   [ "$$linha" != "$$(cat "$$f.sha256")" ]; then ok=0; fi
-                for r in default.conf 00-registro.conf registro/funcoes.sh registro/inicio.sh registro/vigia.sh registro/preserva.sh registro/ler.sh registro/operador.sh registro/acesso.inc; do
-                  printf '%s\n' "$$lista" | grep -Fxq -e "nginx-portao/$$r" -e "./nginx-portao/$$r" || ok=0
-                done
-                printf '%s\n' "$$lista" | grep -Fxq -e "nginx-proxy/default.conf" -e "./nginx-proxy/default.conf" || ok=0
-                if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido, sem os arquivos do registro ou sem nginx-proxy/default.conf); cfg não tocado"; continue; fi
-              fi
-              tar xzf "$$f" -C /data/cfg ||
-                { echo "init: extração de $$f falhou; interrompendo inicialização"; exit 1; }
-              [ ! -f "$$f.sha256" ] || mv -f "$$f.sha256" /data/done/ ;;
+            cfg*.tgz)      tar tzf "$$f" >/dev/null && tar xzf "$$f" -C /data/cfg ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
             pgdump15*.tgz) tar tzf "$$f" >/dev/null && rm -rf /data/pgdump15.new && mkdir /data/pgdump15.new && tar xzf "$$f" --no-same-owner -C /data/pgdump15.new && chmod -R a+rX /data/pgdump15.new && rm -rf /data/pgdump15 && mv /data/pgdump15.new /data/pgdump15 ;;
@@ -200,23 +175,13 @@ services:
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-    # clube-borda (#305): o proxy chega ao backend por 10.250.21.12; confiar nos IPs reservados do proxy
-    # (.11) E do portão (.10): o proxy usa $proxy_add_x_forwarded_for e acrescenta o portão ao XFF; só com .11
-    # todo visitante viraria 10.250.21.10 (cota única). O entrypoint os fixa depois de ler backend.env, inclusive
-    # ao restaurar; o backend da #305 não sobe sem a variável. O cfg/nginx-proxy/default.conf com /api/ para
-    # 10.250.21.12:3001 vem no MESMO pacote cfg do portão #301 (preflight, backup e volta-cfg cobrem os dois).
-    # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
-    networks:
-      default:
-      clube-borda:
-        ipv4_address: 10.250.21.12
 
   # agenda do backup: 1x por dia às 06:30 UTC (03:30 em São Paulo) faz POST /api/backup/automated no backend
   # com o BACKUP_SECRET_TOKEN do backend.env (lido na hora, nunca impresso). Se falhar, tenta de novo 1x depois de 15 min.
@@ -263,7 +228,7 @@ services:
       - ${APP_DATA_DIR}/data/cfg/nginx-front:/etc/nginx/conf.d:ro
 
   proxy:
-    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    image: nginx:alpine
     restart: unless-stopped
     mem_limit: 48m
     depends_on:
@@ -272,91 +237,15 @@ services:
       - kong
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-proxy:/etc/nginx/conf.d:ro
-    networks:
-      default:
-      clube-borda:
-        ipv4_address: 10.250.21.11
 
   # portão com senha (basic auth + noindex) na porta 8693 da LAN, para o Cloudflare Tunnel.
   portao:
-    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    image: nginx:alpine
     restart: unless-stopped
     mem_limit: 48m
     ports:
       - "8693:8693"
     depends_on:
       - proxy
-    # Registro de acesso: supervisor do nginx e do vigia (cfg nginx-portao/registro, pagina-bio #301).
-    # FALHA FECHADA (decisão da central 30/12 13:47): sem registro/inicio.sh (cfg do registro recusado
-    # ou ausente) o portão NÃO serve o clube: responde 503 a tudo, grava saude.ruim (healthcheck falha na
-    # hora), loga "registro: ERRO: ..." e, se REGISTRO_AVISO_URL estiver preenchido, manda um POST
-    # text/plain com o aviso. Volta com volta-cfg.sh + restart. Este bloco é a fonte: a loja copia igual.
-    # $$ = $ para o shell (o compose interpola $). teste_nginx.sh extrai e roda este bloco.
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        cfg=$${REGISTRO_CFG:-/etc/nginx/conf.d}
-        if [ -f "$$cfg/registro/inicio.sh" ]; then exec /bin/sh "$$cfg/registro/inicio.sh"; fi
-        run=$${REGISTRO_RUN:-/var/run/registro}
-        d503=$${PORTAO_503_DIR:-/tmp/portao-503}
-        m='portão: cfg do registro recusado ou ausente (sem registro/inicio.sh); respondendo 503 a tudo; voltar com volta-cfg.sh'
-        echo "registro: ERRO: $$m" >&2
-        mkdir -p "$$run" "$$d503"
-        printf '%s\n' 'cfg do registro ausente: portão em 503 (falha fechada)' > "$$run/saude.ruim" ||
-          echo 'registro: ERRO: não consegui gravar saude.ruim' >&2
-        if [ -n "$${REGISTRO_AVISO_URL:-}" ]; then
-          { if command -v wget >/dev/null 2>&1; then
-              wget -q -T 10 -O /dev/null --header 'Content-Type: text/plain' --post-data "$$m" "$$REGISTRO_AVISO_URL"
-            else
-              curl -fsS -m 10 -o /dev/null -H 'Content-Type: text/plain' --data-binary "$$m" "$$REGISTRO_AVISO_URL"
-            fi || echo 'registro: ERRO: aviso ao nan não entregue' >&2; } &
-        else
-          echo 'registro: ERRO: REGISTRO_AVISO_URL vazio; aviso só no log e no healthcheck' >&2
-        fi
-        t=$$d503/tmp
-        mkdir -p "$$t"
-        printf 'pid %s/nginx.pid;\nerror_log stderr;\nevents {}\nhttp {\n  access_log off;\n  client_body_temp_path %s/corpo;\n  proxy_temp_path %s/proxy;\n  fastcgi_temp_path %s/fcgi;\n  uwsgi_temp_path %s/uwsgi;\n  scgi_temp_path %s/scgi;\n  server {\n    listen %s default_server;\n    location / { default_type text/plain; return 503 "portao sem registro de acesso\\n"; }\n  }\n}\n' \
-          "$$d503" "$$t" "$$t" "$$t" "$$t" "$$t" "$${PORTAO_503_LISTEN:-8693}" > "$$d503/nginx.conf" ||
-          echo 'registro: ERRO: não consegui gravar a configuração 503' >&2
-        exec $${PORTAO_NGINX:-nginx} -c "$$d503/nginx.conf" -g 'daemon off;'
-    environment:
-      REGISTRO_SALTO_NOME: cloudflared_connector_1
-      REGISTRO_PORTA: "0"
-      # Destino do aviso imediato da falha fechada (POST text/plain). Vazio = só log + unhealthy.
-      REGISTRO_AVISO_URL: ""
-    # Unhealthy quando: saude.ruim existe (rodada do vigia com falha, disco > 80% ou falha fechada; o
-    # motivo sai no docker inspect) ou a batida do vigia tem mais de 5 min. O mesmo veredito vai para
-    # data/saude-portao/estado (v1, lido pela Carga sem root); sem conseguir publicar = unhealthy.
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - |
-          r=/var/run/registro; o=/saude; e=ok; m=
-          if [ -s $$r/saude.ruim ]; then e=ruim; m=$$(head -c 200 $$r/saude.ruim | tr '\n\r' '  '); fi
-          b=$$(stat -c %Y $$r/vigia.batida 2>/dev/null || echo 0); a=$$(date +%s)
-          [ $$((a - b)) -lt 300 ] || { e=ruim; m="$${m:+$$m; }sem batida do vigia há 5 min"; }
-          printf 'v1 rodada=%s batida=%s estado=%s motivos=%s\n' "$$a" "$$b" "$$e" "$$m" > $$o/.estado.tmp && chmod 644 $$o/.estado.tmp && mv -fT $$o/.estado.tmp $$o/estado || { echo "não publiquei $$o/estado; $$m"; exit 1; }
-          [ "$$e" = ok ] || { echo "$$m"; exit 1; }
-      interval: 60s
-      timeout: 10s
-      retries: 2
-      start_period: 2m
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-portao:/etc/nginx/conf.d:ro
-      - ${APP_DATA_DIR}/data/registros:/registros
-      - ${APP_DATA_DIR}/data/saude-portao:/saude
-    # Rede principal: recebe o cloudflared. clube-borda: só o upstream para o proxy (10.250.21.11).
-    networks:
-      default:
-      clube-borda:
-        ipv4_address: 10.250.21.10
-
-# Rede clube-borda (pagina-bio #301/#305, decisão da central 30/12): interna (sem saída), faixa fixa
-# fora da 10.21.0.0/16 do Umbrel; só portão .10, proxy .11 e backend .12.
-networks:
-  clube-borda:
-    internal: true
-    ipam:
-      config:
-        - subnet: 10.250.21.0/24
