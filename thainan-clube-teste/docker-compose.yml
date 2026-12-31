@@ -25,6 +25,8 @@ services:
         mkdir -p /data/incoming /data/done /data/cfg /data/front /data/backend /data/bin /data/db /data/minio /data/pgdump15
         # Registro de acesso do portão (Marco Civil art. 15; pagina-bio infra/registros-acesso): só root.
         mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
+        # Estado do healthcheck do portão (camada 2): legível pelo host (só epochs e o motivo do saude.ruim).
+        mkdir -p /data/saude-portao && chown 0:0 /data/saude-portao && chmod 755 /data/saude-portao
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -261,7 +263,7 @@ services:
       - ${APP_DATA_DIR}/data/cfg/nginx-front:/etc/nginx/conf.d:ro
 
   proxy:
-    image: nginx:alpine
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     restart: unless-stopped
     mem_limit: 48m
     depends_on:
@@ -277,7 +279,7 @@ services:
 
   # portão com senha (basic auth + noindex) na porta 8693 da LAN, para o Cloudflare Tunnel.
   portao:
-    image: nginx:alpine
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     restart: unless-stopped
     mem_limit: 48m
     ports:
@@ -324,9 +326,18 @@ services:
       # Destino do aviso imediato da falha fechada (POST text/plain). Vazio = só log + unhealthy.
       REGISTRO_AVISO_URL: ""
     # Unhealthy quando: saude.ruim existe (rodada do vigia com falha, disco > 80% ou falha fechada; o
-    # motivo sai no docker inspect) ou a batida do vigia tem mais de 5 min.
+    # motivo sai no docker inspect) ou a batida do vigia tem mais de 5 min. O mesmo veredito vai para
+    # data/saude-portao/estado (v1, lido pela Carga sem root); sem conseguir publicar = unhealthy.
     healthcheck:
-      test: ["CMD-SHELL", "if [ -s /var/run/registro/saude.ruim ]; then cat /var/run/registro/saude.ruim; exit 1; fi; find /var/run/registro/vigia.batida -mmin -5 | grep -q . || { echo 'sem batida do vigia há 5 min'; exit 1; }"]
+      test:
+        - CMD-SHELL
+        - |
+          r=/var/run/registro; o=/saude; e=ok; m=
+          if [ -s $$r/saude.ruim ]; then e=ruim; m=$$(head -c 200 $$r/saude.ruim | tr '\n\r' '  '); fi
+          b=$$(stat -c %Y $$r/vigia.batida 2>/dev/null || echo 0); a=$$(date +%s)
+          [ $$((a - b)) -lt 300 ] || { e=ruim; m="$${m:+$$m; }sem batida do vigia há 5 min"; }
+          printf 'v1 rodada=%s batida=%s estado=%s motivos=%s\n' "$$a" "$$b" "$$e" "$$m" > $$o/.estado.tmp && chmod 644 $$o/.estado.tmp && mv -fT $$o/.estado.tmp $$o/estado || { echo "não publiquei $$o/estado; $$m"; exit 1; }
+          [ "$$e" = ok ] || { echo "$$m"; exit 1; }
       interval: 60s
       timeout: 10s
       retries: 2
@@ -334,6 +345,7 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/cfg/nginx-portao:/etc/nginx/conf.d:ro
       - ${APP_DATA_DIR}/data/registros:/registros
+      - ${APP_DATA_DIR}/data/saude-portao:/saude
     # Rede principal: recebe o cloudflared. clube-borda: só o upstream para o proxy (10.250.21.11).
     networks:
       default:
