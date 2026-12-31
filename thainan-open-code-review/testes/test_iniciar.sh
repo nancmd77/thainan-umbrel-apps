@@ -57,7 +57,7 @@ roda() {
   env -i PATH="$PATH" HOME="$TMP" DATA_DIR="$D" OCR_HOME="$D/ocr-home" OCR_VERSION=9.9.9 \
     OCR_SHA256_AMD64="${SHA_AMD:-$SOMA}" OCR_SHA256_ARM64="${SHA_ARM:-$SOMA}" \
     OCR_SKIP_DOWNLOAD=1 OCR_BIN_SRC="$STUB" OCR_RUN_ONCE=1 \
-    CLIPROXY_URL=http://thainan-cliproxyapi_web_1:8317/v1 CLIPROXY_MODEL=pi-team \
+    CLIPROXY_URL=http://thainan-cliproxyapi_web_1:8317/v1 \
     CLIPROXY_KEY="$CHAVE_FALSA" OCR_REPOS=dono/repo OCR_GIT_BASE="file://$TMP/remotos" \
     OCR_ENABLE_TELEMETRY=1 OTEL_EXPORTER_OTLP_ENDPOINT=http://x:4317 \
     STUB_ENV_OUT="$TMP/stub-env.txt" \
@@ -80,7 +80,7 @@ confere "partida rc=0" '[ "$RC" -eq 0 ]'
 CFG=$D/ocr-home/config.json
 if command -v python3 >/dev/null 2>&1; then
   confere "config.json é JSON válido" 'python3 -m json.tool "$CFG" > /dev/null'
-  confere "config: telemetria false" 'python3 -c "import json,sys;c=json.load(open(sys.argv[1]));assert c[\"telemetry\"]=={\"enabled\":False};p=c[\"custom_providers\"][\"cliproxy\"];assert c[\"provider\"]==\"cliproxy\" and p[\"model\"]==\"pi-team\" and p[\"protocol\"]==\"openai-responses\" and p[\"api_key_cmd\"]==\"cat \"+sys.argv[2];n=c[\"custom_providers\"][\"cliproxy-neon\"];assert n[\"model\"]==\"agy/gemini-4-neon-medium\" and n[\"protocol\"]==\"openai\" and n[\"api_key_cmd\"]==p[\"api_key_cmd\"]" "$CFG" "$D/secrets/cliproxy.key"'
+  confere "config: telemetria false" 'python3 -c "import json,sys;c=json.load(open(sys.argv[1]));assert c[\"telemetry\"]=={\"enabled\":False};p=c[\"custom_providers\"][\"cliproxy\"];assert c[\"provider\"]==\"cliproxy\" and p[\"model\"]==\"gpt-6.2-sol\" and p[\"protocol\"]==\"openai-responses\" and p[\"api_key_cmd\"]==\"cat \"+sys.argv[2];n=c[\"custom_providers\"][\"cliproxy-neon\"];assert n[\"model\"]==\"agy/gemini-4-neon-medium\" and n[\"protocol\"]==\"openai\" and n[\"api_key_cmd\"]==p[\"api_key_cmd\"];m=c[\"custom_providers\"][\"cliproxy-team\"];assert m[\"model\"]==\"pi-team\" and m[\"protocol\"]==\"openai-responses\" and c[\"effort\"]==\"medium\"" "$CFG" "$D/secrets/cliproxy.key"'
 else
   echo "AVISO python3 ausente: validação do JSON pulada"
   confere "config: telemetria false (grep)" 'grep -q "\"enabled\": false" "$CFG"'
@@ -196,12 +196,17 @@ pedido p10 "repo=dono/repo
 from=$C1
 background_file=../segredo
 "
+pedido p12 "repo=dono/repo
+commit=$C2
+provider=cliproxy-team
+"
 pedido p11 "repo=dono/repo
 from=$C1
 provider=openai
 "
 roda
 confere "background_file com .. recusado" '[ -f "$D/pedidos/recusados/p10.pedido" ]'
+confere "provider team aceito" 'grep -q -- "--provider cliproxy-team" "$D/resultados/p12.json"'
 confere "provider desconhecido recusado" '[ -f "$D/pedidos/recusados/p11.pedido" ]'
 
 if [ "$FALHAS" -ne 0 ]; then printf '%s falha(s)\n' "$FALHAS"; exit 1; fi

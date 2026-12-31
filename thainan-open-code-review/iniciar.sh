@@ -12,15 +12,17 @@ bin=$DATA_DIR/bin
 secrets=$DATA_DIR/secrets
 fila=$DATA_DIR/pedidos
 resultados=$DATA_DIR/resultados
-: "${OCR_EFFORT=medium}" "${OCR_LANGUAGE=pt-BR}" "${CLIPROXY_MODEL=pi-team}"
-# Perfis de modelo (os dois pelo CLIProxy, mesma chave): cliproxy = pi-team (openai-responses, padrão);
-# cliproxy-neon = agy/gemini-4-neon-medium (openai). OCR_PROVIDER escolhe o padrão; o pedido pode trocar (provider=).
-: "${CLIPROXY_PROTOCOL=openai-responses}" "${CLIPROXY_MODEL_NEON=agy/gemini-4-neon-medium}" "${CLIPROXY_PROTOCOL_NEON=openai}" "${OCR_PROVIDER=cliproxy}"
-case $OCR_PROVIDER in cliproxy|cliproxy-neon) ;; *) erro 'OCR_PROVIDER inválido (cliproxy ou cliproxy-neon)' ;; esac
-for valor in "$CLIPROXY_PROTOCOL" "$CLIPROXY_PROTOCOL_NEON"; do
+: "${OCR_EFFORT=medium}" "${OCR_LANGUAGE=pt-BR}" "${CLIPROXY_MODEL=gpt-6.2-sol}"
+# Perfis de modelo (todos pelo CLIProxy, mesma chave): cliproxy = gpt-6.2-sol (openai-responses, padrão);
+# cliproxy-team = pi-team (openai-responses); cliproxy-neon = agy/gemini-4-neon-medium (openai).
+# OCR_PROVIDER escolhe o padrão; o pedido pode trocar (provider=).
+: "${CLIPROXY_PROTOCOL=openai-responses}" "${CLIPROXY_MODEL_TEAM=pi-team}" "${CLIPROXY_PROTOCOL_TEAM=openai-responses}"
+: "${CLIPROXY_MODEL_NEON=agy/gemini-4-neon-medium}" "${CLIPROXY_PROTOCOL_NEON=openai}" "${OCR_PROVIDER=cliproxy}"
+case $OCR_PROVIDER in cliproxy|cliproxy-team|cliproxy-neon) ;; *) erro 'OCR_PROVIDER inválido (cliproxy, cliproxy-team ou cliproxy-neon)' ;; esac
+for valor in "$CLIPROXY_PROTOCOL" "$CLIPROXY_PROTOCOL_TEAM" "$CLIPROXY_PROTOCOL_NEON"; do
     case $valor in openai|openai-responses|anthropic) ;; *) erro 'Protocolo inválido' ;; esac
 done
-for valor in "$DATA_DIR" "${CLIPROXY_URL-}" "$CLIPROXY_MODEL" "$CLIPROXY_MODEL_NEON" "$OCR_EFFORT" "$OCR_LANGUAGE"; do
+for valor in "$DATA_DIR" "${CLIPROXY_URL-}" "$CLIPROXY_MODEL" "$CLIPROXY_MODEL_TEAM" "$CLIPROXY_MODEL_NEON" "$OCR_EFFORT" "$OCR_LANGUAGE"; do
     case $valor in ''|*[!A-Za-z0-9._:/\(\)-]*) erro 'Valor inválido para config.json' ;; esac
 done
 case ${OCR_VERSION-} in ''|*[!A-Za-z0-9._-]*) erro 'OCR_VERSION inválida' ;; esac
@@ -85,6 +87,12 @@ cat > "$tmp" <<EOF
       "model": "$CLIPROXY_MODEL",
       "api_key_cmd": "cat $chave"
     },
+    "cliproxy-team": {
+      "url": "$CLIPROXY_URL",
+      "protocol": "$CLIPROXY_PROTOCOL_TEAM",
+      "model": "$CLIPROXY_MODEL_TEAM",
+      "api_key_cmd": "cat $chave"
+    },
     "cliproxy-neon": {
       "url": "$CLIPROXY_URL",
       "protocol": "$CLIPROXY_PROTOCOL_NEON",
@@ -124,7 +132,7 @@ cat > "$bin/revisar" <<'EOF'
 #!/bin/sh
 # Atalho do terminal do container: cria um pedido na fila e espera o resultado.
 # revisar <repo> <from> [to] [--effort low|medium|high] [--background-file <arquivo no repo>]
-#         [--background "<texto>"] [--analysis] [--provider cliproxy|cliproxy-neon]
+#         [--background "<texto>"] [--analysis] [--provider cliproxy|cliproxy-team|cliproxy-neon]
 set -eu
 umask 077
 uso() { echo 'Uso: revisar <repo> <from> [to] [--effort E] [--background-file F] [--background T] [--analysis] [--provider P]' >&2; exit 1; }
@@ -195,7 +203,7 @@ validar() {
             analysis)
                 case $valor in 1|true|sim) analysis=1 ;; 0|false|nao) analysis='' ;; *) return 1 ;; esac ;;
             provider)
-                case $valor in cliproxy|cliproxy-neon) provider=$valor ;; *) return 1 ;; esac ;;
+                case $valor in cliproxy|cliproxy-team|cliproxy-neon) provider=$valor ;; *) return 1 ;; esac ;;
             *) motivo='chave desconhecida'; return 1 ;;
         esac
     done < "$pedido"
