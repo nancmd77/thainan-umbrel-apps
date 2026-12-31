@@ -4,7 +4,7 @@ name: Supermemory_PTBR
 tagline: Motor de memória e continual learning para agentes de IA
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-pt/icon.png
 category: AI
-version: "1.0.13"
+version: "1.0.14"
 port: 8616
 description: >-
   Segunda instancia do Supermemory Local, hoje a memoria principal em portugues. Embeddings multilingues gemini-embedding-2-1024 (Gemini Embedding 2, 1024 dimensoes) pelo LiteLLM do Nonve e LLM agy/gemini-helium-medium (Antigravity) pelo CLIProxyAPI, passando pelo llmproxy local (porta 20129), que repara o JSON das respostas.
