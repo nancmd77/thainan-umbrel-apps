@@ -26,8 +26,8 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:
-      REF: 4f522b1e25cd4393013c28c2dca85bee913a3cf2
-      INICIAR_SHA256: c86a37ba094b3a611423598a41e612d9a5a8b961d4fd701e2e332c1d6e863c13
+      REF: 650ce44abc504492bf0f4e47453d7ab9619df493
+      INICIAR_SHA256: 9185a57ac1ee985c8a4a790bd3b664c226003c9338cc8e9b66d810bb7f03d59e
       TZ: America/Sao_Paulo
       PATH: /data/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       HOME: /data/home
@@ -51,6 +51,7 @@ services:
       OCR_LANGUAGE: pt-BR
       OCR_REPOS: nancmd77/pagina-bio
       POLL_SECONDS: "10"
+      OCR_RETENCAO_DIAS: "30"
       VIEWER_ADDR: 0.0.0.0:5483
       # Host aceito pelo viewer (proteção contra DNS rebinding). O app_proxy repassa o Host do navegador.
       OCR_VIEWER_ALLOWED_HOSTS: thainan-open-code-review_web_1,nonve.local,umbrel.local,nonve,nonve.taila412b1.ts.net,100.72.135.102,192.168.18.13
