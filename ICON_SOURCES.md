@@ -21,3 +21,4 @@
 | thainan-wallos | official images/icon/android-chrome-512x512.png | `https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-wallos/icon.png` |
 | thainan-yuvomi | official deploy/umbrel/icon.svg | `https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-yuvomi/icon.png` |
 | thainan-waha | official logo.png (devlikeapro/waha, 150px upscaled, white square) | `https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-waha/icon.png` |
+| thainan-open-code-review | official GitHub avatar of the alibaba org (github.com/alibaba.png, padded square) | `https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-open-code-review/icon.png` |

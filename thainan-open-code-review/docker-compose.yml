@@ -1,0 +1,74 @@
+version: "3.7"
+
+# Open Code Review (alibaba/open-code-review, CLI `ocr`) no Nonve.
+# - Imagem alpine/git (git 2.56, BusyBox) presa por digest; o binário do ocr é baixado do release oficial
+#   e só roda se o SHA256 bater (cache em /data/bin).
+# - O iniciar.sh vem do repo (REF) e só roda se o SHA256 bater com INICIAR_SHA256 (o cache também é conferido).
+# - Session Viewer (`ocr viewer`) atrás do app_proxy do Umbrel (login do Umbrel), só LAN/Tailscale: sem rota
+#   no túnel Cloudflare, sem domínio público.
+# - Revisões: fila em /data/pedidos (ver README). Modelos pelo CLIProxy do Nonve com a chave derivada do
+#   APP_SEED (thainan-cliproxyapi/exports.sh), gravada em /data/secrets/cliproxy.key (0600).
+# - Telemetria desligada: config.json com telemetry.enabled=false e sem OCR_ENABLE_TELEMETRY/OTEL_EXPORTER_*.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: thainan-open-code-review_web_1
+      APP_PORT: 5483
+
+  web:
+    image: alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06
+    restart: unless-stopped
+    init: true
+    hostname: thainan-open-code-review
+    stop_grace_period: 30s
+    working_dir: /data
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      REF: f692c7f859529b606b5fbf686916a853743bf792
+      INICIAR_SHA256: 5f1a4bbbf43ff0dc2114b7f8555a7de38096df9cb5432aa54106ef0211b2c629
+      TZ: America/Sao_Paulo
+      PATH: /data/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOME: /data/home
+      DATA_DIR: /data
+      OCR_HOME: /data/ocr-home
+      OCR_VERSION: "1.15.7"
+      OCR_SHA256_AMD64: d801d1dedf2193e8653ec9611310373dc264dfd023580d3bf4de9cb7027d4309
+      OCR_SHA256_ARM64: b616440853109fb83891aa9c671aa671e75ba6642b7522903eaeacdc7968f6e0
+      CLIPROXY_URL: http://thainan-cliproxyapi_web_1:8317/v1
+      CLIPROXY_KEY: ${APP_THAINAN_CLIPROXYAPI_API_KEY}
+      # Perfil padrão: pi-team (gpt-6.3-astra Team, medium, sem fast). Alternativo: cliproxy-neon.
+      OCR_PROVIDER: cliproxy
+      CLIPROXY_MODEL: pi-team
+      CLIPROXY_PROTOCOL: openai-responses
+      CLIPROXY_MODEL_NEON: agy/gemini-4-neon-medium
+      CLIPROXY_PROTOCOL_NEON: openai
+      OCR_EFFORT: medium
+      OCR_LANGUAGE: pt-BR
+      OCR_REPOS: nancmd77/pagina-bio
+      POLL_SECONDS: "10"
+      VIEWER_ADDR: 0.0.0.0:5483
+      # Host aceito pelo viewer (proteção contra DNS rebinding). O app_proxy repassa o Host do navegador.
+      OCR_VIEWER_ALLOWED_HOSTS: thainan-open-code-review_web_1,nonve.local,umbrel.local,nonve,nonve.taila412b1.ts.net,100.72.135.102,192.168.18.13
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        mkdir -p /data/cache
+        url="https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/$${REF}/thainan-open-code-review/iniciar.sh"
+        soma() { s=$$(sha256sum < "$$1" 2>/dev/null) || return 1; [ "$${s%% *}" = "$$INICIAR_SHA256" ]; }
+        if wget -q -T 30 -O /tmp/iniciar.sh "$$url" && soma /tmp/iniciar.sh; then
+          cp /tmp/iniciar.sh /data/cache/iniciar.sh; echo "[boot] iniciar.sh sha256 confere: $$INICIAR_SHA256"
+        elif soma /data/cache/iniciar.sh; then
+          cp /data/cache/iniciar.sh /tmp/iniciar.sh; echo "[boot] download falhou ou não confere; usando o cache conferido"
+        else
+          echo "[boot] sem iniciar.sh com o SHA256 esperado; nova tentativa em 60 s"; sleep 60; exit 1
+        fi
+        exec sh /tmp/iniciar.sh
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
