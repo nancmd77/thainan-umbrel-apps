@@ -13,7 +13,7 @@ description: >-
 
   Revisões entram por uma fila de pedidos em data/pedidos (ou pelo comando revisar no terminal do app). O repositório permitido é nancmd77/pagina-bio, clonado dentro do app; as regras do projeto em .opencodereview/rule.json da versão revisada valem sozinhas.
 
-  Modelos pelo CLIProxy do Nonve: pi-team (padrão) ou gemini-4-neon-medium. Telemetria desligada. Token do GitHub só-leitura opcional em data/secrets/github.token (0600), fora do repositório.
+  Modelos pelo CLIProxy do Nonve: gpt-6.2-sol medium (padrão), com pi-team e gemini-4-neon-medium como perfis opcionais. Telemetria desligada. Token do GitHub só-leitura opcional em data/secrets/github.token (0600), fora do repositório.
 developer: Alibaba
 website: https://open-codereview.ai
 submitter: Thainan Caldeira
@@ -21,7 +21,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/alibaba/open-code-review
 support: https://github.com/alibaba/open-code-review/issues
 gallery: []
-releaseNotes: "1.15.7: app novo. Open Code Review 1.15.7 (binário oficial conferido por SHA256), Session Viewer, fila de revisões do pagina-bio, perfis pi-team e gemini-4-neon-medium pelo CLIProxy, telemetria desligada. (2026-12-31)"
+releaseNotes: "1.15.7: app novo. Open Code Review 1.15.7 (binário oficial conferido por SHA256), Session Viewer, fila de revisões do pagina-bio, modelo gpt-6.2-sol (medium) pelo CLIProxy, com perfis opcionais pi-team e gemini-4-neon-medium, telemetria desligada. (2026-12-31)"
 dependencies:
   - thainan-cliproxyapi
 path: ""

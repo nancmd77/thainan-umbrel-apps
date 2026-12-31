@@ -15,10 +15,11 @@ Os dois pelo CLIProxy do Nonve (`http://thainan-cliproxyapi_web_1:8317/v1`), com
 
 | Perfil (`provider`) | Modelo | Protocolo |
 |---|---|---|
-| `cliproxy` (padrão) | `pi-team` (gpt-6.3-astra das contas Team, effort medium, sem fast/priority) | `openai-responses` |
-| `cliproxy-neon` | `agy/gemini-4-neon-medium` | `openai` |
+| `cliproxy` (padrão) | `gpt-6.2-sol`, effort medium | `openai-responses` |
+| `cliproxy-team` (opcional) | `pi-team` (gpt-6.3-astra das contas Team, sem fast/priority) | `openai-responses` |
+| `cliproxy-neon` (opcional) | `agy/gemini-4-neon-medium` | `openai` |
 
-Trocar o padrão: `OCR_PROVIDER` no compose. Trocar por revisão: `provider=cliproxy-neon` no pedido ou `--provider cliproxy-neon` no `revisar`. Modelos/protocolos: `CLIPROXY_MODEL`, `CLIPROXY_PROTOCOL`, `CLIPROXY_MODEL_NEON`, `CLIPROXY_PROTOCOL_NEON`.
+Trocar o padrão: `OCR_PROVIDER` no compose. Trocar por revisão: `provider=cliproxy-team` no pedido ou `--provider cliproxy-team` no `revisar`. Modelos/protocolos: `CLIPROXY_MODEL`/`CLIPROXY_PROTOCOL`, `CLIPROXY_MODEL_TEAM`/`CLIPROXY_PROTOCOL_TEAM`, `CLIPROXY_MODEL_NEON`/`CLIPROXY_PROTOCOL_NEON`. Effort padrão: `OCR_EFFORT`.
 
 ## Telemetria
 
@@ -50,7 +51,7 @@ provider=cliproxy
 | `background` | contexto em texto, até 500 bytes (`--background`) |
 | `background_file` | arquivo de requisitos relativo à raiz do repo, na versão revisada (`--background-file`) |
 | `analysis` | `1` liga `--analysis` (Behavior/Impact; gasta mais tokens) |
-| `provider` | `cliproxy` ou `cliproxy-neon` (`--provider`) |
+| `provider` | `cliproxy`, `cliproxy-team` ou `cliproxy-neon` (`--provider`) |
 
 O app processa um pedido por vez: clona/atualiza `data/repos/<dono>__<repo>` (clone parcial), deixa a árvore no alvo revisado (`checkout --detach`) e roda
 `ocr review --repo <clone> --from F --to T --format json --output data/resultados/<id>.json --audience agent [--effort] [--background|--background-file] [--analysis] [--provider]`.
