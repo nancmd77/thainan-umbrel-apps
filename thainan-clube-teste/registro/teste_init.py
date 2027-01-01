@@ -35,6 +35,12 @@ def run_case(case):
         old = root / "cfg/nginx-portao/default.conf"
         old.parent.mkdir(parents=True)
         old.write_text("before\n")
+        if case == "backend-env":
+            env = root / "cfg/env"
+            env.mkdir()
+            (env / "backend.env").touch()
+            (env / "backend.env").chmod(0o644)
+            (env / "auth.env").touch(mode=0o600)
         archive = incoming / "cfg-registro-ficticio.tgz"
         with tarfile.open(archive, "w:gz") as tar:
             for path in required:
@@ -78,12 +84,15 @@ def run_case(case):
         if result.returncode:
             raise AssertionError((case, result.returncode, result.stdout, result.stderr))
         assert old.read_text() == ("after\n" if case == "valid" else "before\n"), (case, result.stdout, result.stderr)
+        if case == "backend-env":
+            assert (env / "backend.env").stat().st_mode & 0o7777 == 0o600
+            assert (env / "auth.env").stat().st_mode & 0o444 == 0o444
         proxy = root / "cfg/nginx-proxy/default.conf"
         assert proxy.exists() == (case == "valid"), (case, "proxy", result.stdout)
         assert archive.exists() == (case != "valid"), (case, result.stdout, result.stderr)
         print(case, "OK")
 
-for case in ("valid", "wrong-artifact", "wrong-hash", "missing-hash", "incomplete", "near-name", "corrupt", "extract-failure", "no-proxy", "proxy-only"):
+for case in ("valid", "wrong-artifact", "wrong-hash", "missing-hash", "incomplete", "near-name", "corrupt", "extract-failure", "no-proxy", "proxy-only", "backend-env"):
     run_case(case)
 
 

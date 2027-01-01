@@ -65,6 +65,8 @@ services:
         done
         chown 105:106 /data/db && chmod 700 /data/db
         ls /data/cfg/env >/dev/null 2>&1 && chmod -R a+rX /data/cfg || true
+        # Antes da cobrança real do Stripe, backend.env só para o backend (1000) e root (pagina-bio #335).
+        if [ -f /data/cfg/env/backend.env ]; then chown 1000:1000 /data/cfg/env/backend.env && chmod 600 /data/cfg/env/backend.env; fi
         echo "init: ok"
 
   db:
