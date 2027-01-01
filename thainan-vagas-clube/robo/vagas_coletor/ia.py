@@ -7,8 +7,10 @@ import unicodedata
 from . import filtro, limpeza, rede
 
 BASE = "https://cliproxy.thainancaldeira.com.br/v1"
-MODELO = "clube-ia(low)"
-MODELO_PERMITIDO = re.compile(r"clube-ia(?:\([a-z0-9]{1,16}\))?")
+# Alias só das contas Codex Team no CLIProxy (sem fallback pra Plus/wandapi): sem Team, o proxy dá 429/5xx
+# e a rodada falha fechado como "ia indisponível". clube-ia é recusado (inclui contas fora do Team).
+MODELO = "coletor-team(low)"
+MODELO_PERMITIDO = re.compile(r"coletor-team(?:\([a-z0-9]{1,16}\))?")
 OPCOES = {
     "e_vaga": ("sim", "nao", "talvez"), "tipo": ("vaga", "freela"),
     "nivel": ("iniciante", "pleno", "avancado", None), "regiao": ("brasil", "gringa"),

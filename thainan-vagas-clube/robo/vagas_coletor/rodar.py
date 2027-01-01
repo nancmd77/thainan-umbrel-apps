@@ -61,7 +61,7 @@ def _opcoes_ia():
         raise Falha(ERRO, "IA_RESPONSE_FORMAT inválido")
     modelo = os.environ.get("MODELO", ia.MODELO)
     if not ia.MODELO_PERMITIDO.fullmatch(modelo):
-        raise Falha(ERRO, "MODELO inválido; use clube-ia ou clube-ia(<esforço>)")
+        raise Falha(ERRO, "MODELO inválido; use coletor-team ou coletor-team(<esforço>)")
     return dict(base=os.environ.get("CLIPROXY_URL", ia.BASE), modelo=modelo, formato_json=formato == "json_object")
 
 
