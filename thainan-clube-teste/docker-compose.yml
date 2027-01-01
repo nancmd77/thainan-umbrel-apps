@@ -27,6 +27,9 @@ services:
         mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
         # Estado do healthcheck do portão (camada 2): legível pelo host (só epochs e o motivo do saude.ruim).
         mkdir -p /data/saude-portao && chown 0:0 /data/saude-portao && chmod 755 /data/saude-portao
+        # Log de avisos e erros do backend (pagina-bio clube-app/server/src/lib/log-arquivo.ts): erros.jsonl com rotação
+        # 5 MB x 5, sem PII nem tokens; o backend (1000) escreve e o host (umbrel, 1000) lê pela sonda de logs. Separado de data/registros.
+        mkdir -p /data/logs-backend && chown 1000:1000 /data/logs-backend && chmod 750 /data/logs-backend
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -198,9 +201,10 @@ services:
       - ${APP_DATA_DIR}/data/backend:/app
       - ${APP_DATA_DIR}/data/cfg:/cfg:ro
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
+      - ${APP_DATA_DIR}/data/logs-backend:/logs
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; export CLUBE_LOG_DIR=/logs; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
@@ -213,6 +217,8 @@ services:
     # ao restaurar; o backend da #305 não sobe sem a variável. O cfg/nginx-proxy/default.conf com /api/ para
     # 10.250.21.12:3001 vem no MESMO pacote cfg do portão #301 (preflight, backup e volta-cfg cobrem os dois).
     # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
+    # CLUBE_LOG_DIR=/logs (depois do backend.env, como o TRUST_PROXY_IPS): avisos e erros em data/logs-backend/erros.jsonl.
+    # Sem a pasta ou sem permissão o backend só desliga o arquivo e segue (nunca cai por causa do log).
     networks:
       default:
       clube-borda:

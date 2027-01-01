@@ -98,10 +98,31 @@ def testar_borda_backend():
             env.write_text(conteudo)
             sh = entrypoint[2].replace("$$", "$").replace("/cfg/env/backend.env", str(env))
             assert "exec node dist/index.js" in sh
-            sh = sh.replace("exec node dist/index.js", 'printf "%s\\n" "${TRUST_PROXY_IPS:-}"')
+            sh = sh.replace("exec node dist/index.js", 'printf "%s\\n%s\\n" "${TRUST_PROXY_IPS:-}" "${CLUBE_LOG_DIR:-}"')
             result = subprocess.run(["sh", "-c", sh], text=True, capture_output=True, check=True)
-            assert result.stdout == "10.250.21.11,10.250.21.10\n", result.stdout
+            assert result.stdout == "10.250.21.11,10.250.21.10\n/logs\n", result.stdout
     print("borda backend OK (sem env e env antigo)")
 
 
 testar_borda_backend()
+
+
+def testar_logs_backend():
+    """Pasta do log do backend: criada pelo init com 750, montada em /logs e fora de data/registros."""
+    with tempfile.TemporaryDirectory(prefix="neo-logs-") as name:
+        root = Path(name)
+        (root / "incoming").mkdir()
+        sh = "chown() { :; }\n" + script.replace("/data", str(root))
+        result = subprocess.run(["sh", "-c", sh], text=True, capture_output=True)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        pasta = root / "logs-backend"
+        assert pasta.is_dir(), result.stdout
+        assert oct(pasta.stat().st_mode & 0o777) == "0o750", oct(pasta.stat().st_mode)
+    assert "chown 1000:1000 /data/logs-backend" in script
+    backend = compose.split("\n  backend:\n", 1)[1].split("\n  backup:", 1)[0]
+    assert "      - ${APP_DATA_DIR}/data/logs-backend:/logs\n" in backend
+    assert "registros" not in backend
+    print("logs do backend OK (init 750, volume /logs)")
+
+
+testar_logs_backend()
