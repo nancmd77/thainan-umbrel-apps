@@ -30,7 +30,7 @@ services:
       # Copia a chave sm_ pro app tailscale (o Hark le por la), igual ao padrao da instancia original.
       - ${APP_DATA_DIR}/../tailscale/data:/ts
     environment:
-      REF: thainan-supermemory-pt-v1.0.13
+      REF: 349ed1a1049c74e691a7fa62c669c0b54e9cd11a
       # sha256 de cada arquivo de app/ que o bootstrap aceita (1.0.13). Mudou um arquivo de app/, muda aqui:
       # python3 app/test_bootstrap.py --manifesto imprime a linha nova; o CI falha se divergir.
       APP_SHA256: >-
@@ -62,9 +62,9 @@ services:
       BUN_JSC_numberOfGCMarkers: "1"
       RIVET__PEGBOARD__ENVOY_LOST_THRESHOLD: "300000"
       OPENAI_BASE_URL: "http://127.0.0.1:20129/v1"
-      OPENAI_MODEL: "gpt-6-luna-high-fast"
-      OPENAI_TEXT_MODEL: "gpt-6-luna-high-fast"
-      OPENAI_FAST_MODEL: "gpt-6-luna-high-fast"
+      OPENAI_MODEL: "gpt-6.2-sol(medium)"
+      OPENAI_TEXT_MODEL: "gpt-6.2-sol(medium)"
+      OPENAI_FAST_MODEL: "gpt-6.2-sol(medium)"
       TARGET_BASE_URL: "http://thainan-cliproxyapi_web_1:8317"
       OPENAI_API_KEY: ${APP_THAINAN_SUPERMEMORY_PT_CLIPROXY_KEY}
       # Embeddings multilingues: Gemini Embedding 2 via OpenRouter, passando pelo LiteLLM do Nonve.

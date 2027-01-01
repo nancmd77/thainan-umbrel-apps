@@ -1,0 +1,378 @@
+version: "3.7"
+services:
+  journal:
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+    restart: "on-failure:1" # uma nova tentativa para falhas transitórias antes de mexer no journald
+    privileged: true # nsenter -m no PID 1 do host para gravar o drop-in e reiniciar o systemd-journald
+    pid: host
+    network_mode: none # o nsenter entra só no mount namespace; a rede continua a do container
+    stop_grace_period: 150s # parada no pior caso: ~106 s (timeouts somados no script)
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        # Drop-in em /run (tmpfs, limpo no boot): um reboot abrupto desfaz sozinho, mesmo sem o trap nem o hook.
+        D=/run/systemd/journald.conf.d
+        F=$$D/90-hark-journal-volatil.conf
+        R=/run/hark-journal-volatil.responsavel
+        P=/run/hark-journal-volatil.pendente
+        B=/run/hark-journal-volatil.bloqueado
+        sonda_inicio= escreveu=0 tentou_restart=0
+        # geração (InvocationID) do journald em que o drop-in do app foi carregado de fato, gravada só depois do restart
+        A=/run/hark-journal-volatil.aplicado
+        MARCA="# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para."
+        CONTEUDO="$$MARCA
+        [Journal]
+        Storage=volatile
+        RuntimeMaxUse=64M"
+        # Orçamento de tempo (stop_grace_period 150 s): parada no pior caso = 10 chamadas curtas * 3 s + restart com
+        # 2ª tentativa (20 + 3 + 3 + 20) + flush 20 + estado 10 = 106 s.
+        TC=3
+        TL=20
+        # Só o mount namespace do host (o container já está no PID do host por pid: host); sem -n, -u, -i, -p:
+        # a rede continua a do container (network_mode: none).
+        H() { t=$$1; shift; timeout "$$t" nsenter -t 1 -m -- "$$@"; }
+        log() { echo "$$(date -u '+%F %T UTC') $$*"; }
+        # 2 = arquivo alheio; qualquer outra falha impede descartar a responsabilidade.
+        remover() {
+          H "$$TC" sh -c '
+            if [ ! -e "$$1" ] && [ ! -L "$$1" ]; then exit 0; fi
+            [ -f "$$1" ] && [ ! -L "$$1" ] || exit 2
+            dono=$$(stat -c %u "$$1") && marca=$$(head -n 1 "$$1") || exit 1
+            [ "$$dono" = 0 ] && [ "$$marca" = "$$2" ] || exit 2
+            rm -f "$$1" && [ ! -e "$$1" ] && [ ! -L "$$1" ] || exit 1
+          ' _ "$$F" "$$MARCA"
+        }
+        # Só ENOENT confirma ausência; timeout, permissão e erro de leitura não são ausência.
+        sondar() {
+          H "$$TC" sh -c '
+            info() {
+              if tipo=$$(LC_ALL=C stat -c "%F:%u" -- "$$1" 2>&1); then printf "%s\n" "$$tipo"
+              else case "$$tipo" in *": No such file or directory") echo ausente ;; *) exit 1 ;; esac; fi
+            }
+            r=$$(info "$$1") && f=$$(info "$$2") || exit 1
+            case "$$r" in ausente) ;; "regular file:"*|"regular empty file:"*) r=presente ;; *) exit 1 ;; esac
+            case "$$f" in
+              ausente) ;;
+              "regular file:0"|"regular empty file:0")
+                marca=$$(head -n 1 "$$2") || exit 1
+                if [ "$$marca" = "$$3" ]; then f=nosso; else f=alheio; fi ;;
+              *) f=alheio ;;
+            esac
+            printf "%s %s\n" "$$r" "$$f"
+          ' _ "$$R" "$$F" "$$MARCA"
+        }
+        geracao() { H "$$TC" systemctl show -p InvocationID --value systemd-journald 2>/dev/null; }
+        estado() {
+          H 10 sh -c 'p=$$(systemctl show -p MainPID --value systemd-journald) && [ "$${p:-0}" -gt 0 ] || { echo desconhecido; exit 0; }
+            fds=$$(for f in /proc/"$$p"/fd/*; do readlink "$$f"; done 2>/dev/null)
+            if printf "%s\n" "$$fds" | grep -q "^/run/log/journal/.*/system\.journal$$"; then echo volatil
+            elif printf "%s\n" "$$fds" | grep -q "^/var/log/journal/.*/system\.journal$$"; then echo persistente
+            else echo desconhecido; fi' || echo desconhecido
+        }
+        # cat-config lista os arquivos na ordem do systemd; só a última atribuição em [Journal] vale.
+        # H lê no host; o awk do BusyBox roda no container Alpine. Recusa linhas continuadas em vez de adivinhar.
+        efetiva() {
+          cfg=$$(H 10 systemd-analyze cat-config systemd/journald.conf 2>/dev/null) || return 1
+          parsed=$$(printf '%s\n' "$$cfg" | awk '
+            /^# \/(etc|run|usr\/local\/lib|usr\/lib|lib)\/systemd\/journald\.conf(\.d\/[^\/]+\.conf)?$$/ {
+              caminho = substr($$0, 3)
+              if (visto[caminho]++) exit 2
+              print caminho
+              journal = 0; next
+            }
+            { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$$/, "") }
+            /^[#;]/ { next }
+            /\\$$/ { exit 1 }
+            /^\[/ { journal = ($$0 == "[Journal]"); next }
+            journal && /^Storage[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); st = $$0 }
+            journal && /^RuntimeMaxUse[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); rmu = $$0 }
+            END { print (st == "" ? "auto" : st), (rmu == "" ? "padrao" : rmu) }
+          ') || return "$$?"
+          printf '%s\n' "$$parsed" | H "$$TC" sh -c '
+            while IFS= read -r linha; do
+              case "$$linha" in /*) [ -f "$$linha" ] || exit 2 ;; *) printf "%s\n" "$$linha" ;; esac
+            done
+          '
+        }
+        # Confere o anúncio do PID atual e descarta a leitura se a geração mudou durante a consulta.
+        limite_carregado() {
+          pid=$$(H "$$TC" systemctl show -p MainPID --value systemd-journald) || return 1
+          case "$$pid" in ""|0|*[!0-9]*) return 1 ;; esac
+          anuncios=$$(H "$$TC" journalctl -b "_PID=$$pid" -o cat --no-pager 2>/dev/null) || return 1
+          [ "$$(geracao)" = "$$1" ] || return 1
+          printf '%s\n' "$$anuncios" | sed -n 's|^Runtime Journal (/run/log/journal/[^)]*) is [^,]*, max \([^,]*\),.*|\1|p' | tail -n 1
+        }
+        # Restart com uma 2ª tentativa: se o systemd recusar (ex. StartLimitBurst depois de partidas seguidas), zera o
+        # contador de falha do journald e tenta de novo em 3 s, para nunca deixar o journald parado.
+        reiniciar() {
+          # Mesmo um timeout pode ter deixado o systemd executar o restart.
+          tentou_restart=1
+          H "$$TL" systemctl restart systemd-journald && return 0
+          log "aviso: restart do journald falhou; reset-failed e nova tentativa em 3 s"
+          H "$$TC" systemctl reset-failed systemd-journald || true
+          sleep 3
+          H "$$TL" systemctl restart systemd-journald
+        }
+        registrar_pendencia() {
+          if printf '%s limpeza incompleta\n' "$$(date -u '+%F %T UTC')" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P"; then
+            log "ERRO: recuperação pendente registrada em $$P (o hook post-uninstall repete; reboot também desfaz)"
+          else
+            log "ERRO: limpeza incompleta e NÃO consegui registrar $$P (reboot desfaz; ver passo manual no app)"
+          fi
+          return 1
+        }
+        erro_sondagem() {
+          log "ERRO: não consegui verificar o estado do app no host ($$1); nada declarado como limpo"
+          registrar_pendencia
+        }
+        remover_marcadores() {
+          H "$$TC" sh -c '
+            for marcador do
+              rm -f -- "$$marcador" || exit 1
+              msg=$$(LC_ALL=C stat -- "$$marcador" 2>&1) && exit 1
+              case "$$msg" in *": No such file or directory") ;; *) exit 1 ;; esac
+            done
+          ' _ "$$@"
+        }
+        desbloquear() {
+          remover_marcadores "$$B" || { log "ERRO: não confirmei a remoção de $$B"; return 1; }
+        }
+        # Desfaz só o que o app fez: sem drop-in próprio e sem registro de responsabilidade, não mexe no journald.
+        limpar() {
+          sonda=$$(sondar) || {
+            motivo="sondagem falhou: $$?"
+            if [ "$$escreveu" = 0 ] && { [ -z "$$sonda_inicio" ] || [ "$$sonda_inicio" = 'ausente ausente' ]; }; then
+              log "ERRO: não consegui verificar o estado do app no host ($$motivo); esta execução não alterou nada; sem pendência"
+            else
+              erro_sondagem "$$motivo"
+            fi
+            return 1
+          }
+          anterior=
+          case "$$sonda" in
+            'ausente ausente') desbloquear || return 1; log "nada do app para desfazer; journald não foi tocado"; return 0 ;;
+            'ausente alheio') desbloquear || return 1; log "aviso: $$F não é do app; não apago"; return 0 ;;
+            'ausente nosso') ;;
+            'presente ausente'|'presente nosso'|'presente alheio')
+              anterior=$$(H "$$TC" sed -n 's/^anterior=//p' "$$R" 2>/dev/null) || { erro_sondagem "leitura de $$R falhou"; return 1; } ;;
+            *) erro_sondagem "resposta inválida da sondagem"; return 1 ;;
+          esac
+          ok=0
+          alheio=0
+          rem=0; remover || rem=$$?
+          case "$$rem" in
+            0) ;;
+            2) log "aviso: $$F não é do app; não apago"; alheio=1 ;;
+            *) log "ERRO: rm de $$F falhou"; ok=1 ;;
+          esac
+          H "$$TC" rm -f "$$A" || true
+          H "$$TC" rmdir "$$D" 2>/dev/null || true
+          # Sem a marca "flushed", o journald reinicia no journal de /run e o --flush copia para /var e volta ao disco
+          # (o mesmo caminho do boot, systemd-journal-flush.service). Com a marca, o --flush não copia o que ficou na RAM
+          # (visto na VM do e2e, systemd 255). Se o flush falhar, a conferência abaixo pega e vira pendente.
+          if [ "$${anterior:-}" != volatil ]; then
+            H "$$TC" rm -f /run/systemd/journal/flushed || { log "ERRO: não consegui tirar a marca flushed; o --flush pode não copiar a RAM para /var"; ok=1; }
+          fi
+          reiniciar || { log "ERRO: systemctl restart systemd-journald falhou"; ok=1; }
+          H "$$TL" journalctl --flush || { log "ERRO: journalctl --flush falhou"; ok=1; }
+          e=$$(estado)
+          # volta ao modo de antes do app (outro drop-in volátil legítimo continua volátil); sem registro, espera não-volátil
+          if [ "$$alheio" = 1 ]; then log "aviso: arquivo alheio no caminho do app; modo '$$e' não é conferido nem vira pendente"
+          else case "$${anterior:-}" in
+            volatil) [ "$$e" = volatil ] || { log "ERRO: journald '$$e', antes do app era volatil"; ok=1; } ;;
+            *) [ "$$e" = persistente ] || { log "ERRO: journald '$$e', antes do app era '$${anterior:-?}'"; ok=1; } ;;
+          esac; fi
+          if [ "$$ok" = 0 ]; then
+            if remover_marcadores "$$A" "$$P" "$$R"; then
+              desbloquear || return 1
+              log "parada ok: journald $$e (antes do app: $${anterior:-?}); /var/log/journal intacto"
+              return 0
+            fi
+            log "ERRO: não confirmei a remoção de $$R/$$P/$$A"
+          fi
+          registrar_pendencia
+        }
+        falha_ativacao() {
+          # A limpeza pode registrar pendência e, se fechar ok, remove o bloqueio antigo.
+          # Grave o novo depois dela e não sinalize ao Docker para repetir a ativação.
+          limpar
+          if [ "$$tentou_restart" = 1 ] || [ "$${2:-}" = ja_aplicado ]; then
+            if printf '%s %s\n' "$$(date -u '+%F %T UTC')" "$$1" | H "$$TC" sh -c 'umask 077; set -C; cat > "$$1"' _ "$$B"; then
+              log "ERRO: novas tentativas neste boot bloqueadas em $$B"
+            else
+              log "ERRO: não consegui gravar $$B; saindo sem pedir nova tentativa ao Docker"
+            fi
+            exit 0
+          fi
+          exit 1
+        }
+        # Só ENOENT libera a partida; erro de stat/leitura ou tipo inesperado mantém o bloqueio.
+        motivo=$$(H "$$TC" sh -c '
+          if tipo=$$(LC_ALL=C stat -c "%F" -- "$$1" 2>&1); then
+            case "$$tipo" in
+              "regular file"|"regular empty file") printf "presente:"; head -c 256 -- "$$1" ;;
+              *) exit 1 ;;
+            esac
+          else
+            case "$$tipo" in *": No such file or directory") echo ausente ;; *) exit 1 ;; esac
+          fi
+        ' _ "$$B") || motivo=
+        if [ "$$motivo" != ausente ]; then
+          motivo=$${motivo#presente:}
+          log "ERRO: tentativa anterior falhou neste boot ($${motivo:-motivo indisponível}); não reinicio o journald de novo. Para tentar outra vez: apague $$B ou reinicie o Nonve"
+          exit 0
+        fi
+        parar() { trap - TERM INT; log "parando"; limpar; exit $$?; }
+        trap parar TERM INT
+
+        # isolamento: o processo do nsenter tem de ler a própria rede e ver só lo (leitura falha = recusa)
+        rede=$$(H "$$TC" cat /proc/self/net/dev) || { log "ERRO: não consegui ler a rede pelo nsenter; nada alterado"; exit 1; }
+        case "$$rede" in *Inter-*) ;; *) log "ERRO: leitura da rede inválida; nada alterado"; exit 1 ;; esac
+        if [ "$$(printf '%s\n' "$$rede" | tail -n +3 | grep -vc '^ *lo:')" != 0 ]; then
+          log "ERRO: o nsenter enxerga outra interface além de lo; nada alterado"; exit 1
+        fi
+        log "isolamento: nsenter só enxerga lo"
+        sonda_inicio=$$(sondar) || { log "ERRO: não consegui verificar o estado do app no host (sondagem falhou: $$?); nada alterado"; exit 1; }
+        case "$$sonda_inicio" in
+          'ausente alheio'|'presente alheio') log "ERRO: $$F já existe e não é do app (arquivo alheio, de outro dono ou symlink); nada alterado"; exit 1 ;;
+          'ausente ausente'|'ausente nosso'|'presente ausente'|'presente nosso') ;;
+          *) log "ERRO: não consegui verificar o estado do app no host (resposta inválida); nada alterado"; exit 1 ;;
+        esac
+        r_inicio=$${sonda_inicio%% *}; f_inicio=$${sonda_inicio#* }
+        if [ "$$f_inicio" = nosso ]; then
+          conteudo_atual=$$(H "$$TC" cat "$$F") || { log "ERRO: não consegui ler $$F; nada alterado"; exit 1; }
+        fi
+        # responsabilidade antes da 1ª alteração, com o modo do journald de antes do app (mantém o da 1ª partida)
+        criou_r=0
+        if [ "$$r_inicio" = ausente ]; then
+          ant=$$(estado)
+          case "$$ant" in
+            persistente|volatil) ;;
+            *) log "ERRO: modo atual do journald não reconhecido ('$$ant'; Storage=none ou journald fora?); sem saber restaurar, nada alterado"; exit 1 ;;
+          esac
+          publicado=0
+          escreveu=1
+          printf 'anterior=%s\n' "$$ant" | H "$$TC" sh -c '
+            umask 022
+            t=$$(mktemp "$$1.XXXXXX") || exit 1
+            trap '\''rm -f -- "$$t"'\'' EXIT
+            cat > "$$t" && chmod 0644 "$$t" || exit 1
+            if ln -T -- "$$t" "$$1"; then exit 0; fi
+            [ -f "$$1" ] && [ ! -L "$$1" ] && exit 2
+            exit 1
+          ' _ "$$R" || publicado=$$?
+          case "$$publicado" in
+            0) criou_r=1 ;;
+            2) ;; # outro escritor publicou primeiro; valide o registro dele abaixo
+            *) log "ERRO: não consegui registrar $$R; não sigo"; exit 1 ;;
+          esac
+        fi
+        if [ "$$criou_r" = 0 ]; then
+          ant=$$(H "$$TC" sh -c '[ -f "$$1" ] && [ ! -L "$$1" ] && sed -n "s/^anterior=//p" "$$1"' _ "$$R") || { log "ERRO: não consegui ler o registro $$R; nada alterado"; exit 1; }
+          case "$$ant" in
+            persistente|volatil) ;;
+            *) log "ERRO: registro $$R inválido; não sigo"; exit 1 ;;
+          esac
+        fi
+        log "responsabilidade: anterior=$$ant"
+        mudou=0
+        if [ "$$f_inicio" = ausente ]; then
+          escreveu=1
+          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c 'umask 022 && mkdir -p "$$(dirname "$$1")" && t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") && cat > "$$t" && chmod 0644 "$$t" && ln -T -- "$$t" "$$1"; r=$$?; rm -f "$$t"; exit $$r' _ "$$F" \
+            || { log "ERRO: não consegui criar $$F; desfazendo"; falha_ativacao 'criação do drop-in falhou'; }
+          mudou=1
+        elif [ "$$conteudo_atual" != "$$CONTEUDO" ]; then
+          escrita=0
+          escreveu=1
+          printf '%s\n' "$$CONTEUDO" | H "$$TC" sh -c '
+            [ -f "$$1" ] && [ ! -L "$$1" ] || exit 2
+            dono=$$(stat -c %u "$$1") && marca=$$(head -n 1 "$$1") || exit 1
+            [ "$$dono" = 0 ] && [ "$$marca" = "$$2" ] || exit 2
+            umask 022
+            t=$$(mktemp "$$(dirname "$$1")/.hark-journal-volatil.XXXXXX") || exit 1
+            cat > "$$t" && chmod 0644 "$$t" && mv -f "$$t" "$$1" && exit 0
+            rm -f "$$t"; exit 1
+          ' _ "$$F" "$$MARCA" || escrita=$$?
+          case "$$escrita" in
+            0) mudou=1 ;;
+            2) log "ERRO: arquivo alheio no caminho do app; não sobrescrevo"
+               [ "$$criou_r" = 0 ] || H "$$TC" rm -f "$$R"
+               exit 1 ;;
+            *) log "ERRO: não consegui regravar $$F; desfazendo"; falha_ativacao 'regravação do drop-in falhou' ;;
+          esac
+        fi
+        if [ "$$mudou" = 1 ]; then log "drop-in gravado: $$F"; else log "drop-in já igual: $$F"; fi
+        # o drop-in do app tem de ser o que vale: outro com prioridade maior (nome depois na ordem) mudando Storage ou
+        # RuntimeMaxUse faz o app desistir sem sobrescrever nada do administrador
+        leitura=0; ef=$$(efetiva) || leitura=$$?
+        if [ "$$leitura" != 0 ] || [ "$$ef" != "volatile 64M" ]; then
+          case "$$leitura" in
+            2) log "ERRO: configuração do journald ambígua (marcador de arquivo repetido ou inexistente na saída do cat-config); não altero" ;;
+            *) [ "$$leitura" = 0 ] || ef="leitura-falhou"
+               log "ERRO: configuração efetiva do journald é '$$ef' (esperado 'volatile 64M'); outro drop-in prevalece; desfazendo" ;;
+          esac
+          if [ "$$criou_r" = 1 ] && [ "$$(estado)" = "$$(H "$$TC" sed -n 's/^anterior=//p' "$$R")" ]; then
+            # o journald não chegou a mudar: tira o próprio arquivo, confere que saiu, e só então o registro
+            rem=0; remover || rem=$$?
+            if [ "$$rem" != 0 ] && [ "$$rem" != 2 ]; then
+              log "ERRO: não consegui remover $$F; registro mantido"
+              if printf '%s drop-in não removido na recusa\n' "$$(date -u '+%F %T UTC')" | H "$$TC" sh -c 'cat > "$$1"' _ "$$P"; then
+                log "ERRO: recuperação pendente registrada em $$P"
+              else
+                log "ERRO: e NÃO consegui registrar $$P"
+              fi
+            else
+              [ "$$rem" != 2 ] || log "aviso: $$F não é do app; não apago"
+              H "$$TC" rm -f "$$R"; H "$$TC" rmdir "$$D" 2>/dev/null || true
+              log "desfeito sem reiniciar o journald (ele não tinha mudado)"
+            fi
+          else
+            falha_ativacao 'configuração efetiva não confirmada'
+          fi
+          exit 1
+        fi
+        # O systemd pode omitir a casa decimal. Compare o valor, não a grafia.
+        bytes_de() {
+          LC_ALL=C anuncio="$$1" awk 'BEGIN {
+            v = ENVIRON["anuncio"]
+            if (v !~ /^[0-9]+(\.[0-9])?(B|[KMGT](i?B)?)$$/) exit 1
+            unidade = v
+            sub(/^[0-9]+(\.[0-9])?/, "", unidade)
+            n = (v + 0) * 1024 ^ (index("BKMGT", substr(unidade, 1, 1)) - 1)
+            if (n != int(n)) exit 1
+            printf "%.0f\n", n
+          }'
+        }
+        # só pula o restart se o journald em execução é a mesma geração em que o drop-in já foi carregado (registro em $$A);
+        # arquivo igual sem esse registro (app morto entre gravar e reiniciar) = reinicia, porque cat-config prova o arquivo,
+        # não o que o processo carregou
+        g=$$(geracao)
+        if [ "$$mudou" = 0 ] && [ "$$(estado)" = volatil ] && [ -n "$$g" ] &&
+           [ "$$(H "$$TC" cat "$$A" 2>/dev/null)" = "$$g" ] &&
+           max=$$(limite_carregado "$$g") && [ "$$(bytes_de "$$max")" = 67108864 ]; then
+          log "journald já está na geração em que o drop-in foi carregado ($$g); sem restart"
+        else
+          reiniciar || { log "ERRO: restart do journald falhou; desfazendo"; falha_ativacao 'restart do journald falhou'; }
+          g=$$(geracao)
+          max=
+          if [ -n "$$g" ]; then
+            for tentativa in 1 2 3; do
+              max=$$(limite_carregado "$$g") || max=
+              [ -z "$$max" ] || break
+              [ "$$tentativa" = 3 ] || sleep 1
+            done
+          fi
+          if [ "$$(bytes_de "$$max")" != 67108864 ]; then
+            log "ERRO: limite carregado pelo journald: '$${max:-ausente}' (esperado 64M (64 MiB)); desfazendo"
+            falha_ativacao 'limite carregado não confirmado'
+          fi
+        fi
+        e=$$(estado)
+        if [ "$$e" != volatil ] || [ "$$(geracao)" != "$$g" ]; then
+          log "ERRO: journald '$$e' ou geração mudou durante a confirmação; desfazendo"
+          falha_ativacao 'modo ou geração não confirmado' ja_aplicado
+        fi
+        if [ -n "$$g" ] && printf '%s\n' "$$g" | H "$$TC" sh -c 'cat > "$$1.tmp" && mv -f "$$1.tmp" "$$1"' _ "$$A"; then :; else log "aviso: não consegui registrar a geração aplicada; a próxima partida reinicia o journald"; fi
+        log "journal volátil ativo em /run/log/journal (limite 64 MiB confirmado pelo journald em execução (anúncio: $$max); pode passar um pouco na rotação); /var/log/journal não é apagado"
+        while :; do sleep 3600 & wait $$!; done

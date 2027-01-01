@@ -4,16 +4,44 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-supermemory-pt
 
-### 1.0.13 - (data da tag, no merge)
+### 1.0.15 - integração da proposta 1.0.13 sobre 1.0.14
 
-- Tag: `thainan-supermemory-pt-v1.0.13` (criar no merge, anotada). `REF` do compose aponta pra ela: o container baixa `app/` dessa tag.
-- O que mudou: `download_supermemory.py` aplica mais um patch de mesmo tamanho no binário oficial `server-v0.0.9`: `oq5=1e4` -> `oq5=6e5`, o intervalo do despejo do banco (snapshot inteiro, ~260 MB) passa de 10 s para 10 min. A sequência tem de aparecer exatamente 1 vez (contexto `bp0="supermemory-pglite-v1",oq5=1e4;`); senão o script sai com código 3 e o servidor não sobe. O binário final é conferido pelo sha256 `66386fc5a9b54e25df052bb9d0cc10191c128bf77b73290580351f50dfdff3d1`; o binário em cache da 1.0.12 (só noSleep, `379d8400...`) recebe o patch novo na primeira partida, sem novo download. `mem_limit` 2g -> 4g e `stop_grace_period: 2m` (no SIGTERM o servidor drena e grava o banco antes de sair). Testes: `app/test_download_supermemory.py` (`SM_BIN_REAL=<binário oficial>` roda também no binário real).
+- REF do compose: commit 349ed1a1049c74e691a7fa62c669c0b54e9cd11a (scripts com SHA256 fixos; preserva o modelo e 4 GB da 1.0.14).
+- O que mudou: `download_supermemory.py` aplica mais um patch de mesmo tamanho no binário oficial `server-v0.0.9`: `oq5=1e4` -> `oq5=6e5`, o intervalo do despejo do banco (snapshot inteiro, ~260 MB) passa de 10 s para 10 min. A sequência tem de aparecer exatamente 1 vez (contexto `bp0="supermemory-pglite-v1",oq5=1e4;`); senão o script sai com código 3 e o servidor não sobe. O binário final é conferido pelo sha256 `66386fc5a9b54e25df052bb9d0cc10191c128bf77b73290580351f50dfdff3d1`; o binário em cache da 1.0.12 (só noSleep, `379d8400...`) recebe o patch novo na primeira partida, sem novo download. `mem_limit` permanece 4g e `stop_grace_period: 2m` (no SIGTERM o servidor drena e grava o banco antes de sair). Testes: `app/test_download_supermemory.py` (`SM_BIN_REAL=<binário oficial>` roda também no binário real).
 - Bootstrap do compose: cada arquivo de `app/` só é usado se bater com o sha256 do manifesto `APP_SHA256` (cache em `/data/app`, download do `REF` ou `/app`, nessa ordem). Nada conferido = o container sai com erro, sem o `|| true` de antes; nunca sobe com script antigo. O diretório conferido é o mesmo do `exec` (`APP_BOOT_DIR` exportado), e a cópia de `/app` é conferida de novo depois de copiada. O downloader só aceita binário em cache com sha256 conhecido (oficial, 1.0.12 ou final); resultado de patch só é gravado se der o sha final; cache desconhecido é baixado de novo sem reescrita. Testes: `app/test_bootstrap.py` (roda o bloco do próprio compose; `--manifesto` imprime a linha nova).
 - `entrypoint.sh`: na parada, o servidor recebe um SIGTERM só e o shell espera ele sair antes de mandar TERM ao grupo. Antes o TERM ia também pro grupo (que inclui o próprio servidor); com só o handler `once` do Bun registrado, o 2º sinal matava o processo antes do despejo final (visto na prova descartável de 29/12: parada sem atividade de workflow não gravou o banco). Teste: `app/test_parada_um_sigterm.sh` (falha com o entrypoint antigo).
 - Risco: numa queda brusca (falta de luz, OOM kill, segfault do Bun) perde-se o que mudou desde o último despejo gravado: normalmente até ~10 min, mais se um despejo falhar (o servidor só tenta de novo no ciclo seguinte). Não é um limite garantido. Restart e update normais gravam antes de sair (até 2 min de prazo).
-- Como desfazer: parar o app (`stop_app`, grava o banco), apagar `data/bin/supermemory-server` e voltar à tag `thainan-supermemory-pt-v1.0.12` (`update_app`). O bootstrap da 1.0.12 não confere sha: ele baixa os scripts da tag v1.0.10 e, sem o arquivo, baixa o oficial de novo (311 MB) e volta aos 10 s; com o arquivo, o script antigo aceitaria o binário já patchado e manteria os 10 min. O banco em `data/data` não é tocado em nenhum desses passos (o formato do snapshot é o mesmo).
+- Como desfazer: parar o app (`stop_app`, grava o banco), apagar `data/bin/supermemory-server` e voltar ao pacote 1.0.14 (commit anterior da loja) (`update_app`). O bootstrap da 1.0.14 não confere sha: ele baixa os scripts da tag v1.0.10 e, sem o arquivo, baixa o oficial de novo (311 MB) e volta aos 10 s; com o arquivo, o script antigo aceitaria o binário já patchado e manteria os 10 min. O banco em `data/data` não é tocado em nenhum desses passos (o formato do snapshot é o mesmo).
+
+## thainan-umbrel-mcp-tunel
+
+### 1.0.0 - (data da tag, no merge)
+
+- Tag: `thainan-umbrel-mcp-tunel-v1.0.0` (criar no merge, anotada).
+- REF fixado no commit do pacote; merge por merge commit (squash perderia o SHA)
+- O que mudou: app novo para conectar o MCP do umbrelOS ao ChatGPT pelo Secure MCP Tunnel da OpenAI, sem publicar portas. Repassa todos os métodos e ferramentas; o Umbrel controla as permissões. Registra só metadados das chamadas com rotação. Provisione `runtime.key` e `umbrel.token` diretamente em `data/secrets` no Nonve, ambos com modo 0600, sem receptor. O SHA256 do executável `tunnel-client` é verificado no cache a cada boot e após a extração do zip, antes da instalação.
+- O tunnel está associado só à organização Personal da OpenAI Platform; o [README](thainan-umbrel-mcp-tunel/README.md#quem-chega) documenta quem chega.
+- Risco aceito: fora do loopback, o único HTTP em claro no trajeto MCP é o transporte nativo do umbrelOS no gateway da bridge interna (`10.21.0.1:80`).
+- Como desfazer: parar/desinstalar o app; apagar o tunnel umbrel-nonve na Platform; remover o plugin no ChatGPT.
+
+## thainan-journal-volatil
+
+### 0.1.1 - (data da tag, no merge)
+
+- O que mudou: confirma o limite carregado pelo journald por valor (64 MiB), aceitando tanto `64.0M` (systemd 255) quanto `64M` (systemd 257). Anúncios inválidos ou que indicam outro limite continuam sem confirmação. Se a ativação falhar após uma tentativa de reiniciar o journald, o app desfaz a ativação e bloqueia novas partidas no mesmo boot para evitar reinícios em sequência.
+- Como desfazer: voltar à versão 0.1.0; ela não reconhece o anúncio `64M` do systemd 257.
+
+### 0.1.0 - (data da tag, no merge)
+
+- O que mudou: app novo. Ao iniciar grava no host `/run/systemd/journald.conf.d/90-hark-journal-volatil.conf` (tmpfs: some no boot; linha de marca + `Storage=volatile`, `RuntimeMaxUse=64M`) e reinicia o `systemd-journald` (container alpine fixado por digest, privileged + pid: host, `network_mode: none`, `nsenter -t 1 -m` só no mount namespace, sem porta). Antes da 1ª alteração registra em `/run/hark-journal-volatil.responsavel` o modo do journald de antes. Recusa sem alterar nada se o caminho já tiver arquivo ou symlink que não seja do app. Ao parar/desinstalar, só se houver algo do app: remove o drop-in próprio, reinicia, `journalctl --flush` e confere que voltou ao modo de antes (outro drop-in volátil legítimo continua valendo); falha = erro e `/run/hark-journal-volatil.pendente`; `hooks/post-uninstall` repete com as mesmas regras e não toca no journald sem rastro do app. Reboot desfaz tudo. O journal persistente antigo em `/var/log/journal` não é apagado. Testes: 20 cenários com journald falso e e2e numa VM descartável do GitHub Actions.
+- Como desfazer: parar ou desinstalar o app, ou reiniciar o servidor.
 
 ## thainan-nod
+
+### Robô do workflow (sem versão nova do app) - correção pós-#97
+
+- O que mudou: `.github/workflows/thainan-nod.yml` com `permissions: contents: read` no topo e checkouts sem credencial persistida. Jobs: `detect` (read), `build` (read + `packages: write`, um job sequencial com as 4 imagens, passa os digests como outputs), `publish` (`contents: write`, sem packages) e `aviso` (`issues: write` + `actions: read`). A `main` é reconferida contra o SHA lido pelo `detect` antes do build, no início do publish e logo antes do push; o publish faz checkout desse SHA exato, o `apply` valida os digests e `.github/scripts/thainan_nod_publish.sh` empurra main + tag com `--atomic --force-with-lease=refs/heads/main:<sha>`, sem rebase, e recusa tag já existente. O GHCR não é atômico com a loja: se algo recusar, a loja não muda, mas imagens já enviadas podem sobrar no GHCR (sem rollback). A trava passa a fixar também `deployment/self-host/docker-proxy.mjs`, e o aviso da trava cita esse arquivo. Testes sem rede e sem push real em `scripts/test-thainan-nod.py` (workflow `thainan-nod-testes.yml`).
+- Como desfazer: reverter o merge desta PR na main.
 
 ### 0.11.4 - publicada pelo robô (tag `thainan-nod-v0.11.4`)
 
@@ -21,6 +49,14 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 - Como desfazer: reverter o commit do robô na main (volta a `0.0.0-0a16aa4-r3`) e `update_app`; para parar o robô, desabilitar o workflow `thainan-nod.yml`. O banco em `data/postgres` fica.
 
 ## thainan-vagas-clube
+
+### 0.2.2 - (data da tag, no merge)
+
+- Tag: `thainan-vagas-clube-v0.2.2` (criar no merge, anotada). Merge por merge commit (o `REF` aponta pro commit do pacote).
+- O que mudou: a IA passa a usar só o alias `coletor-team(low)` do CLIProxy, publicado apenas nas 5 contas Codex Team (alias por credencial `model_aliases`, `fork: true`); Plus e wandapi não publicam esse nome. `MODELO` aceita apenas `coletor-team` ou `coletor-team(<esforço>)`: `clube-ia` (que hoje também atende Plus e wandapi) passa a ser recusado, também por variável de ambiente. Sem conta Team, o proxy responde 429/5xx, a classificação conta como "ia indisponível" e a rodada para em 3 candidatos seguidos, sem trocar de modelo. `__version__` 0.2.2 (User-Agent `thainan-vagas-clube/0.2.2`). Testes sem rede em `scripts/test-thainan-vagas-clube.py` (workflow `thainan-vagas-clube-testes.yml`). Mudança feita no pacote da loja: levar o mesmo diff para pagina-bio `robos/vagas-coletor` antes do próximo `montar-pacote.sh`.
+- `REF` do compose = `17edff8e795c17c2ff799672809eb7a7018194c9` (commit do pacote nesta loja).
+- Imagem do robô igual à 0.2.1.
+- Como desfazer: voltar à tag `thainan-vagas-clube-v0.2.1` (`update_app`); o estado em `data/` fica. No CLIProxy, tirar só a entrada `coletor-team` do `model_aliases` das contas Team.
 
 ### 0.2.1 - (data da tag, no merge)
 

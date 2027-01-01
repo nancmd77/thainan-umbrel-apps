@@ -131,7 +131,7 @@ services:
         mkdir -p /data/gosto /data/segredos /data/saida /data/entrada /app
         cat > /app/acoes.py <<'PY'
         import fcntl, hashlib, hmac, json, math, os, re, secrets
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from http.client import HTTPException
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.error import HTTPError
@@ -166,6 +166,74 @@ services:
         MAX_TEMA = 2
         ID_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}")
         RASTREIO = re.compile(r"^(utm_|fbclid|gclid|ref$|ref_src|mc_|cmpid|ito|icid|guccounter|taid|smid)")
+
+
+        # >>> regras-radar (nan 31/12/2026 22:04, cartão pagina-bio#403; bloco igual no radar.py e na rota /api/publicar)
+        REGRA_HORAS = 72
+        REGRA_FUTURO_H = 2
+        REGRA_VAGA = re.compile(
+            r"(?<!\w)(confira|veja|saiba|entenda|descubra|clique)(?!\w)|você não vai acreditar|vai te surpreender"
+            r"|pode mudar tudo|o que (?:se )?sabe(?:mos)?|tudo (?:o )?que (?:você precisa saber|sabemos)|\.\.\.|…",
+            re.IGNORECASE)
+
+
+        REGRA_ABREV = re.compile(
+            r"(?<!\w)(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez|ex|etc|aprox|sr|sra|dr|dra|vs|pág|nº|núm|jr|inc|ltd)\.(?=\s+\S)",
+            re.IGNORECASE)
+
+
+        def regra_frases(texto):
+            """Conta as frases do resumo (link markdown conta pelo texto; código inline e abreviação não quebram frase;
+            aspas ou parêntese depois do ponto não escondem o fim da frase)."""
+            t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(texto or ""))
+            t = re.sub(r"`[^`]*`", "x", t)
+            t = REGRA_ABREV.sub(r"\1", t)
+            partes = re.split(r"""(?<=[.!?…])["'”’»)\]]*\s+""", t.strip())
+            return sum(1 for p in partes if re.search(r"\w", p))
+
+
+        def regra_motivo(post, referencia):
+            """None se o post cumpre as regras do radar; senão, o motivo curto do descarte.
+            referencia = instante da publicação (o fato vale até 72 h antes dela)."""
+            if not isinstance(post, dict):
+                return "post inválido"
+            tema = post.get("tema")
+            if not isinstance(tema, str) or tema not in TEMAS:
+                return "tema fora da lista"
+            titulo = post.get("titulo") if isinstance(post.get("titulo"), str) else ""
+            # número com ponto ou vírgula (versão, preço) conta como uma palavra só
+            if len(re.findall(r"\w+(?:[.,]\w+)*", titulo)) < 4:
+                return "manchete vaga (menos de 4 palavras)"
+            if "?" in titulo or "!" in titulo:
+                return "manchete vaga (pergunta ou exclamação)"
+            if REGRA_VAGA.search(titulo):
+                return "manchete vaga"
+            n = regra_frases(post.get("resumo"))
+            if n < 2 or n > 3:
+                return f"resumo com {n} frase(s), precisa de 2 ou 3"
+            try:
+                quando = datetime.fromisoformat(post.get("data"))
+            except (TypeError, ValueError):
+                return "sem data do fato"
+            if quando.tzinfo is None:
+                quando = quando.replace(tzinfo=BRT)
+            if referencia.tzinfo is None:
+                referencia = referencia.replace(tzinfo=BRT)
+            if quando > referencia + timedelta(hours=REGRA_FUTURO_H):
+                return "data do fato no futuro"
+            if referencia - quando > timedelta(hours=REGRA_HORAS):
+                return f"fato com mais de {REGRA_HORAS} h"
+            return None
+
+
+        def regra_referencia(post, agora):
+            """Instante de referência: a publicação no radar (publicado_em) ou agora, se ainda não foi publicado."""
+            try:
+                r = datetime.fromisoformat(post.get("publicado_em"))
+            except (TypeError, ValueError, AttributeError):
+                return agora
+            return r if r.tzinfo else r.replace(tzinfo=BRT)
+        # <<< regras-radar
 
         for d in (SEG, SAIDA, os.path.join(DATA, "gosto"), os.path.join(DATA, "entrada")):
             os.makedirs(d, exist_ok=True)
@@ -516,6 +584,11 @@ services:
                                         r.update(status="rejeitado", motivo="atualizar não muda o tema")
                                         continue
                                     novo = dict(post)
+                                    # a data do fato conta até a publicação original do post
+                                    motivo = regra_motivo(novo, regra_referencia(antigo, agora))
+                                    if motivo:
+                                        r.update(status="rejeitado", motivo="regras do radar: " + motivo)
+                                        continue
                                     novo["posicao"] = antigo.get("posicao")
                                     novo["publicado_em"] = antigo.get("publicado_em")
                                     novo["oculto"] = post["id"] in oc
@@ -532,6 +605,10 @@ services:
                             else:
                                 if atualizar:
                                     r.update(status="rejeitado", motivo="atualizar exige id já existente no dia")
+                                    continue
+                                motivo = regra_motivo(post, agora)
+                                if motivo:
+                                    r.update(status="rejeitado", motivo="regras do radar: " + motivo)
                                     continue
                                 post["posicao"] = len(posts) + 1
                                 post["publicado_em"] = agora_iso
@@ -739,7 +816,7 @@ services:
       RADAR_CLUBE_URL: http://thainan-clube-teste_kong_1:8000/rest/v1
       # Chave em data/segredos/clube-service-role, fora do repo, criada à mão no Nonve.
       RADAR_CLUBE_KEY_FILE: /data/segredos/clube-service-role
-      RADAR_VERSAO: "0.4.1"
+      RADAR_VERSAO: "0.4.2"
       VENV_TAG: py3.12-slim-sem-scrapling
       DEPS: feedparser==6.0.* rapidfuzz==3.* httpx[socks]==0.28.* pyyaml==6.* trafilatura==2.* tzdata
     entrypoint: ["/bin/sh", "-c"]
@@ -761,7 +838,7 @@ services:
         MIN = int(os.environ.get("RADAR_MINUTO", "5"))
         # sha256 dos brief.md que já saíram no repo: se o data/brief.md ainda é um deles (o nan não editou), ele acompanha
         # a versão nova do repo; se foi editado, nunca é sobrescrito
-        BRIEFS_REPO = {"bd7c3409e318ee7477bb0933bd35ece663495ed29ba4b995674e42cb502b0f3d", "3e5421f227256d191c5edbf171563fe7483a929dbef6b60d2d5684cb4380eb86"}
+        BRIEFS_REPO = {"bd7c3409e318ee7477bb0933bd35ece663495ed29ba4b995674e42cb502b0f3d", "3e5421f227256d191c5edbf171563fe7483a929dbef6b60d2d5684cb4380eb86", "1b530bcb57e524c376037b7064f5185c87562fd445963749fe6b46f85aa666cb"}
         def sha(p):
             import hashlib
             try:

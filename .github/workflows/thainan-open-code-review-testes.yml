@@ -1,0 +1,22 @@
+name: Testes do Open Code Review
+
+on:
+  pull_request:
+    paths:
+      - 'thainan-open-code-review/**'
+      - '.github/workflows/thainan-open-code-review-testes.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Sintaxe
+        run: sh -n thainan-open-code-review/iniciar.sh && sh -n thainan-open-code-review/testes/test_iniciar.sh
+      - name: Testes do iniciar.sh
+        run: sh thainan-open-code-review/testes/test_iniciar.sh

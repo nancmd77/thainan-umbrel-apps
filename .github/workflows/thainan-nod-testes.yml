@@ -1,0 +1,30 @@
+name: Testes thainan-nod (robô)
+
+# Testes do robô do thainan-nod sem rede e sem push real (scripts/test-thainan-nod.py: detect com API simulada,
+# apply e thainan_nod_publish.sh contra repositório bare local). Não dispara nem mexe no workflow thainan-nod.yml.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/thainan-nod.yml
+      - .github/workflows/thainan-nod-testes.yml
+      - .github/scripts/thainan_nod.py
+      - .github/scripts/thainan_nod_publish.sh
+      - .github/scripts/check-upstream-pins.sh
+      - scripts/test-thainan-nod.py
+      - thainan-nod/**
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: shellcheck do publish
+        run: shellcheck .github/scripts/thainan_nod_publish.sh
+      - name: Testes (sem rede, sem push real)
+        run: python3 scripts/test-thainan-nod.py
