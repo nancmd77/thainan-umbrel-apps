@@ -2,6 +2,17 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-umbrel-mcp-tunel
+
+### 1.0.0 - (data da tag, no merge)
+
+- Tag: `thainan-umbrel-mcp-tunel-v1.0.0` (criar no merge, anotada).
+- REF fixado no commit do pacote; merge por merge commit (squash perderia o SHA)
+- O que mudou: app novo para conectar o MCP do umbrelOS ao ChatGPT pelo Secure MCP Tunnel da OpenAI, sem publicar portas. Repassa todos os métodos e ferramentas; o Umbrel controla as permissões. Registra só metadados das chamadas com rotação. Provisione `runtime.key` e `umbrel.token` diretamente em `data/secrets` no Nonve, ambos com modo 0600, sem receptor. O SHA256 do executável `tunnel-client` é verificado no cache a cada boot e após a extração do zip, antes da instalação.
+- O tunnel está associado só à organização Personal da OpenAI Platform; o [README](thainan-umbrel-mcp-tunel/README.md#quem-chega) documenta quem chega.
+- Risco aceito: fora do loopback, o único HTTP em claro no trajeto MCP é o transporte nativo do umbrelOS no gateway da bridge interna (`10.21.0.1:80`).
+- Como desfazer: parar/desinstalar o app; apagar o tunnel umbrel-nonve na Platform; remover o plugin no ChatGPT.
+
 ## thainan-journal-volatil
 
 ### 0.1.1 - (data da tag, no merge)
@@ -27,6 +38,14 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 - Como desfazer: reverter o commit do robô na main (volta a `0.0.0-0a16aa4-r3`) e `update_app`; para parar o robô, desabilitar o workflow `thainan-nod.yml`. O banco em `data/postgres` fica.
 
 ## thainan-vagas-clube
+
+### 0.2.2 - (data da tag, no merge)
+
+- Tag: `thainan-vagas-clube-v0.2.2` (criar no merge, anotada). Merge por merge commit (o `REF` aponta pro commit do pacote).
+- O que mudou: a IA passa a usar só o alias `coletor-team(low)` do CLIProxy, publicado apenas nas 5 contas Codex Team (alias por credencial `model_aliases`, `fork: true`); Plus e wandapi não publicam esse nome. `MODELO` aceita apenas `coletor-team` ou `coletor-team(<esforço>)`: `clube-ia` (que hoje também atende Plus e wandapi) passa a ser recusado, também por variável de ambiente. Sem conta Team, o proxy responde 429/5xx, a classificação conta como "ia indisponível" e a rodada para em 3 candidatos seguidos, sem trocar de modelo. `__version__` 0.2.2 (User-Agent `thainan-vagas-clube/0.2.2`). Testes sem rede em `scripts/test-thainan-vagas-clube.py` (workflow `thainan-vagas-clube-testes.yml`). Mudança feita no pacote da loja: levar o mesmo diff para pagina-bio `robos/vagas-coletor` antes do próximo `montar-pacote.sh`.
+- `REF` do compose = `17edff8e795c17c2ff799672809eb7a7018194c9` (commit do pacote nesta loja).
+- Imagem do robô igual à 0.2.1.
+- Como desfazer: voltar à tag `thainan-vagas-clube-v0.2.1` (`update_app`); o estado em `data/` fica. No CLIProxy, tirar só a entrada `coletor-team` do `model_aliases` das contas Team.
 
 ### 0.2.1 - (data da tag, no merge)
 

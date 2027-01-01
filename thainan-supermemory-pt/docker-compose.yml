@@ -9,7 +9,8 @@ services:
   web:
     image: python:3.12-slim
     restart: unless-stopped
-    mem_limit: 2g
+    # 1.0.13 (central 31/12 15:57): teto 4g, igual ao ajuste manual no Nonve de 29/12 17:27 (OOM em 2g).
+    mem_limit: 4g
     # Sem core dump (1.0.8): cada queda do Bun gravava ~3 GB e atrasava a saida em ~65 s.
     ulimits:
       core: 0
@@ -48,9 +49,9 @@ services:
       BUN_JSC_numberOfGCMarkers: "1"
       RIVET__PEGBOARD__ENVOY_LOST_THRESHOLD: "300000"
       OPENAI_BASE_URL: "http://127.0.0.1:20129/v1"
-      OPENAI_MODEL: "gpt-6-luna-high-fast"
-      OPENAI_TEXT_MODEL: "gpt-6-luna-high-fast"
-      OPENAI_FAST_MODEL: "gpt-6-luna-high-fast"
+      OPENAI_MODEL: "gpt-6.2-sol(medium)"
+      OPENAI_TEXT_MODEL: "gpt-6.2-sol(medium)"
+      OPENAI_FAST_MODEL: "gpt-6.2-sol(medium)"
       TARGET_BASE_URL: "http://thainan-cliproxyapi_web_1:8317"
       OPENAI_API_KEY: ${APP_THAINAN_SUPERMEMORY_PT_CLIPROXY_KEY}
       # Embeddings multilingues: Gemini Embedding 2 via OpenRouter, passando pelo LiteLLM do Nonve.

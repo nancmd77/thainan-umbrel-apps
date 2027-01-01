@@ -2,7 +2,7 @@ manifestVersion: 1
 id: thainan-vagas-clube
 name: coletor de vagas
 category: developer
-version: "0.2.1"
+version: "0.2.2"
 port: 8701
 tagline: busca vagas de edição e envia para revisão no clube
 description: >-
@@ -17,7 +17,7 @@ submission: https://github.com/nancmd77/thainan-umbrel-apps
 repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
-releaseNotes: "0.2.1: IA pelo alias clube-ia do CLIProxy (sem outro modelo; 429/5xx contam como ia indisponível), uma nova tentativa quando a IA responde fora do formato e imagem do Python fixada por digest. 0.2.0: coletor v2 (Threads de volta, rodízio de motores, pausa por limite 429 guardada entre rodadas, 1 busca no Firecrawl por rodada). Sem vagas-token o app só busca (modo ensaio)."
+releaseNotes: "0.2.2: IA só pelo alias coletor-team do CLIProxy, publicado apenas nas contas Codex Team (clube-ia passa a ser recusado; sem conta Team o coletor para como ia indisponível, sem trocar de modelo). 0.2.1: IA pelo alias clube-ia do CLIProxy (sem outro modelo; 429/5xx contam como ia indisponível), uma nova tentativa quando a IA responde fora do formato e imagem do Python fixada por digest. 0.2.0: coletor v2 (Threads de volta, rodízio de motores, pausa por limite 429 guardada entre rodadas, 1 busca no Firecrawl por rodada). Sem vagas-token o app só busca (modo ensaio)."
 dependencies: []
 path: ""
 defaultUsername: ""

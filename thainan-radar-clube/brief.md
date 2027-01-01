@@ -19,8 +19,18 @@ falando com "você" (nunca "a gente", "nós", "equipe").
 - hypados: lançamentos muito aguardados (datas, trailers relevantes, adiamentos).
 - windows: Windows e otimizações (atualizações, bugs, ajustes de desempenho, personalização da área de trabalho).
 
+## Regras que valem sempre (aprovadas pelo nan em 31/12/2026 22:04)
+- Só entra fato de até 72 horas: a data do fato (não a data em que a matéria foi achada ou reescrita) tem de estar
+  na fonte e ser de no máximo 72 horas antes da publicação no radar. Sem data, não entra.
+- Manchete concreta: diz o fato com o detalhe que decide (quem fez o quê, número, versão, data). Manchete vaga,
+  pergunta, exclamação, "confira", "veja", "saiba", "entenda" ou reticências não entram.
+- Resumo com 2 ou 3 frases. Menos de 2 ou mais de 3 não entra.
+- Fora dos temas da lista abaixo, sai. Não existe tema novo nem tema "outros".
+- O robô confere essas quatro regras antes de gravar no clube e descarta o que não cumprir.
+
 ## O que entra
-- Fato novo e concreto das últimas 24 a 30 horas: lançamento, atualização, versão, preço, data, bug confirmado, repositório novo.
+- Fato novo e concreto, com data de até 72 horas (de preferência das últimas 24 a 30 horas): lançamento, atualização,
+  versão, preço, data, bug confirmado, repositório novo.
 - Fonte oficial primeiro (blog da empresa, nota de versão, API oficial); veículo sério depois; post de comunidade
   (Reddit, GitHub) quando traz repositório, vídeo, medição ou notícia concreta, sempre com crédito ao sub e link do post.
 - Fontes que falam do mesmo fato viram um post só, com todas as fontes.
@@ -28,6 +38,7 @@ falando com "você" (nunca "a gente", "nós", "equipe").
 
 ## O que não entra
 - Caça-clique, lista ("os 10 melhores"), guia atemporal, códigos de resgate, conteúdo patrocinado, opinião sem fato.
+- Fato com mais de 72 horas ou sem data na fonte, manchete vaga e assunto fora dos temas da lista.
 - Oferta de produto aleatória, treta sem efeito prático, rumor sem fonte.
 - Meme, print de desktop sem novidade, post de console exclusivo.
 - Matéria em idioma que não seja português ou inglês (a mesma notícia quase sempre tem fonte em inglês ou português).
@@ -37,7 +48,8 @@ falando com "você" (nunca "a gente", "nós", "equipe").
 ## Tom
 - Claro e direto, pra entender o essencial numa leitura rápida. Sem caça-clique, sem pergunta, sem exclamação.
 - Título = o fato, com o detalhe que decide (quem fez o quê, número, versão, data). Até uns 75 caracteres.
-- Resumo = o que aconteceu e o que muda pra pessoa (o que fazer, evitar, quando chega, quanto custa). 2 a 3 frases.
+- Resumo = o que aconteceu e o que muda pra pessoa (o que fazer, evitar, quando chega, quanto custa). 2 ou 3 frases,
+  nunca 1 nem 4.
 - Sempre reescrito com palavras próprias, nunca copiado nem traduzido frase por frase.
 - Tudo em minúsculas, inclusive nomes de marcas e jogos; siglas técnicas e modelos ficam como são (RTX 5090, GPU, IA, PC).
 - Um emoji estilo Apple que represente o assunto.

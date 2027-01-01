@@ -11,7 +11,7 @@ services:
   # REDIS_PASSWORD no redis) NAO ficam neste repo: entram pelo env custom do app
   # no Umbrel (Configurações do app). Sem WAHA_API_KEY o WAHA nem sobe.
   waha:
-    image: devlikeapro/waha:latest@sha256:10269d02a020472ca6ed6d58a3a7c3a67cae6a551bb45ebdfe3492077121feaf
+    image: devlikeapro/waha:latest@sha256:762f27a47a7d68c5d5b8d30ff9ab1ab027a4acab0eebad9fcc135885f621873c
     restart: unless-stopped
     shm_size: "1gb"
     extra_hosts:
