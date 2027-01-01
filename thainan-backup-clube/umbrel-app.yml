@@ -4,7 +4,7 @@ name: Backup do clube
 tagline: Backup diário do clube para recuperação em outro servidor
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-backup-clube/icon.png
 category: developer
-version: "0.3.0"
+version: "0.3.1"
 port: 0
 description: >-
   Às 04:10 (America/Sao_Paulo), gera um pacote cifrado com age com o dump lógico
@@ -48,6 +48,8 @@ repo: https://github.com/nancmd77/thainan-umbrel-apps
 support: https://github.com/nancmd77/thainan-umbrel-apps/issues
 gallery: []
 releaseNotes: >-
+  0.3.1: preserva a configuração isolada do backend no pacote cifrado, no formato de
+  restauração anterior. Recusa configuração ausente ou duplicada.
   Os dumps de roost-backups não vão mais ao Drive: o pacote diário cifrado com
   age já contém o banco inteiro. As fotos e seus nomes são cifrados com rclone
   crypt em Backup do clube/arquivos-cifrados. Copie data/chave/arquivos-crypt.conf
