@@ -912,6 +912,21 @@ services:
           printf 'Fim: %s (ok=%s, erro=%s)\n' "$$fim" "$$ok" "$$etapa"
         }
 
+        # Guarda a configuração do backend no formato de restauração conhecido (cfg/env),
+        # dentro do pacote privado que será cifrado. Compatível antes e depois da loja 0.1.6.
+        copiar_backend_env() {
+          legado=$$1 privado=$$2 destino=$$3
+          [ ! -L "$$legado" ] && [ ! -L "$$privado" ] || return 1
+          if [ -e "$$privado" ]; then
+            [ -f "$$privado" ] && [ ! -e "$$legado" ] || return 1
+            origem=$$privado
+          else
+            [ -f "$$legado" ] || return 1
+            origem=$$legado
+          fi
+          cp -p "$$origem" "$$destino" && chmod 600 "$$destino"
+        }
+
         gerar_pacote() (
           dia=$$(date +%F)
           inicio=$$(date '+%FT%T%z')
@@ -937,7 +952,8 @@ services:
             pacote=$$tmp/$$base
             mkdir -p "$$pacote/db" "$$pacote/app" && cp -a /clube/data/cfg "$$pacote/cfg" &&
               cp /clube/docker-compose.yml /clube/umbrel-app.yml "$$pacote/app/" &&
-              [ -f "$$pacote/cfg/env/db.env" ] || exit 1
+              [ -f "$$pacote/cfg/env/db.env" ] &&
+              copiar_backend_env /clube/data/cfg/env/backend.env /clube/data/backend-env/backend.env "$$pacote/cfg/env/backend.env" || exit 1
             etapa=dump
             banco dump_banco || exit 1
             etapa=dump_invalido

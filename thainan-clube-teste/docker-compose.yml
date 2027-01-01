@@ -1,7 +1,7 @@
 version: "3.7"
 # Clube (teste fechado) - pagina-bio / Roost em Supabase self-hosted.
 # Nada se compila aqui: front (dist), backend (dist + node_modules) e o binário do MinIO chegam prontos
-# em pacotes na pasta data/incoming do app e o serviço init só extrai (cfg por cima, sem apagar as pastas montadas). Segredos ficam em data/cfg/env
+# em pacotes na pasta data/incoming do app e o serviço init só extrai (cfg por cima, sem apagar as pastas montadas). Segredos compartilhados ficam em data/cfg/env; backend.env fica exclusivamente em data/backend-env
 # Backup do banco: o próprio backend (POST /api/backup/automated -> pg_dump15 -> gzip -> MinIO roost-backups, guarda os 30 últimos);
 # o pg_dump 15 vem pronto no pacote pgdump15*.tgz (musl e libs próprias, em data/pgdump15) e o serviço backup chama a rota 1x por dia.
 # (fora deste repositório). O banco nunca é inicializado do zero aqui: sem PG_VERSION o db espera.
@@ -27,6 +27,32 @@ services:
         mkdir -p /data/registros && chown 0:0 /data/registros && chmod 700 /data/registros
         # Estado do healthcheck do portão (camada 2): legível pelo host (só epochs e o motivo do saude.ruim).
         mkdir -p /data/saude-portao && chown 0:0 /data/saude-portao && chmod 755 /data/saude-portao
+        # Log de avisos e erros do backend (pagina-bio clube-app/server/src/lib/log-arquivo.ts): erros.jsonl com rotação
+        # 5 MB x 5, sem PII nem tokens; o backend (1000) escreve e o host (umbrel, 1000) lê pela sonda de logs. Separado de data/registros.
+        mkdir -p /data/logs-backend && chown 1000:1000 /data/logs-backend && chmod 750 /data/logs-backend
+        # #335: a configuração do backend sai do volume compartilhado antes do chmod de cfg.
+        # A restauração de um pacote antigo ainda entrega cfg/env/backend.env; migrar sem copiar.
+        [ ! -L /data/backend-env ] || { echo "init: pasta privada inválida"; exit 1; }
+        mkdir -p /data/backend-env
+        chmod 700 /data/backend-env || exit 1
+        chown 1000:1000 /data/backend-env || exit 1
+        migra_backend_env() {
+          antigo=/data/cfg/env/backend.env
+          novo=/data/backend-env/backend.env
+          [ ! -L "$$antigo" ] && [ ! -L "$$novo" ] || { echo "init: arquivo de configuração inválido"; exit 1; }
+          if [ -e "$$antigo" ]; then
+            [ -f "$$antigo" ] && [ ! -e "$$novo" ] || { echo "init: configurações do backend conflitantes"; exit 1; }
+            chmod 600 "$$antigo" || { echo "init: falha no modo da configuração"; exit 1; }
+            chown 1000:1000 "$$antigo" || { echo "init: falha no dono da configuração"; exit 1; }
+            mv "$$antigo" "$$novo" || exit 1
+          fi
+          if [ -e "$$novo" ]; then
+            [ -f "$$novo" ] || exit 1
+            chmod 600 "$$novo" || { echo "init: falha no modo da configuração"; exit 1; }
+            chown 1000:1000 "$$novo" || { echo "init: falha no dono da configuração"; exit 1; }
+          fi
+        }
+        migra_backend_env
         cd /data/incoming
         for f in *; do
           [ -f "$$f" ] || continue
@@ -50,8 +76,13 @@ services:
                 printf '%s\n' "$$lista" | grep -Fxq -e "nginx-proxy/default.conf" -e "./nginx-proxy/default.conf" || ok=0
                 if [ "$$ok" != 1 ]; then echo "init: $$f recusado (sem .sha256 do preflight conferido, sem os arquivos do registro ou sem nginx-proxy/default.conf); cfg não tocado"; continue; fi
               fi
+              # Atualizações não podem trazer uma segunda cópia para o volume compartilhado.
+              if [ -e /data/backend-env/backend.env ] && printf '%s\n' "$$lista" | grep -Fxq -e 'env/backend.env' -e './env/backend.env'; then
+                echo "init: pacote contém configuração antiga do backend; interrompendo"; exit 1
+              fi
               tar xzf "$$f" -C /data/cfg ||
                 { echo "init: extração de $$f falhou; interrompendo inicialização"; exit 1; }
+              migra_backend_env
               [ ! -f "$$f.sha256" ] || mv -f "$$f.sha256" /data/done/ ;;
             front*.tgz)    tar tzf "$$f" >/dev/null && find /data/front -mindepth 1 -delete && tar xzf "$$f" -C /data/front && chmod -R a+rX /data/front ;;
             backend*.tar.gz) rm -rf /data/backend.new && mkdir /data/backend.new && tar xzf "$$f" -C /data/backend.new --strip-components=1 && chown -R 1000:1000 /data/backend.new && rm -rf /data/backend && mv /data/backend.new /data/backend ;;
@@ -64,6 +95,7 @@ services:
           mv -f "$$f" /data/done/ && echo "init: $$f aplicado"
         done
         chown 105:106 /data/db && chmod 700 /data/db
+        migra_backend_env
         ls /data/cfg/env >/dev/null 2>&1 && chmod -R a+rX /data/cfg || true
         echo "init: ok"
 
@@ -190,17 +222,20 @@ services:
     user: "1000:1000"
     working_dir: /app
     depends_on:
+      init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       kong:
         condition: service_started
     volumes:
       - ${APP_DATA_DIR}/data/backend:/app
-      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+      - ${APP_DATA_DIR}/data/backend-env:/backend-env:ro
       - ${APP_DATA_DIR}/data/pgdump15:/opt/pgdump15:ro
+      - ${APP_DATA_DIR}/data/logs-backend:/logs
     # PG_DUMP_BINARY=pg_dump15 (backend.env): o wrapper /opt/pgdump15/bin/pg_dump15 roda com o musl e as libs do pacote
     # AWS_BACKUP_ENDPOINT pelo alias sem "_" do minio (com "_" o MinIO responde invalid hostname e o backup falha no envio)
-    entrypoint: ["sh", "-c", "set -a; . /cfg/env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; exec node dist/index.js"]
+    entrypoint: ["sh", "-c", "set -e; set -a; . /backend-env/backend.env; set +a; export PATH=/opt/pgdump15/bin:$$PATH; export AWS_BACKUP_ENDPOINT=http://thainan-clube-teste-minio:9000; export TRUST_PROXY_IPS=10.250.21.11,10.250.21.10; export CLUBE_LOG_DIR=/logs; exec node dist/index.js"]
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
       interval: 30s
@@ -213,6 +248,8 @@ services:
     # ao restaurar; o backend da #305 não sobe sem a variável. O cfg/nginx-proxy/default.conf com /api/ para
     # 10.250.21.12:3001 vem no MESMO pacote cfg do portão #301 (preflight, backup e volta-cfg cobrem os dois).
     # Rede principal: robôs e backup chamam o backend pelo nome, sem confiança de proxy.
+    # CLUBE_LOG_DIR=/logs (depois do backend.env, como o TRUST_PROXY_IPS): avisos e erros em data/logs-backend/erros.jsonl.
+    # Sem a pasta ou sem permissão o backend só desliga o arquivo e segue (nunca cai por causa do log).
     networks:
       default:
       clube-borda:
@@ -229,14 +266,14 @@ services:
       backend:
         condition: service_started
     volumes:
-      - ${APP_DATA_DIR}/data/cfg:/cfg:ro
+      - ${APP_DATA_DIR}/data/backend-env:/backend-env:ro
     environment:
       BACKUP_HORA_UTC: "06:30"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         roda() {
-          tok=$$(set -a; . /cfg/env/backend.env >/dev/null 2>&1; printf %s "$$BACKUP_SECRET_TOKEN")
+          tok=$$(set -e; set -a; . /backend-env/backend.env >/dev/null 2>&1; printf %s "$$BACKUP_SECRET_TOKEN") || return 1
           [ -n "$$tok" ] || { echo "backup: sem BACKUP_SECRET_TOKEN no backend.env"; return 1; }
           wget -q -O - -T 900 --header "x-backup-token: $$tok" --post-data "" \
             http://thainan-clube-teste_backend_1:3001/api/backup/automated 2>&1
