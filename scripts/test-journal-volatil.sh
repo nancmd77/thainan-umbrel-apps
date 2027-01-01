@@ -15,6 +15,9 @@ assert 'nsenter -t 1 -m -- "$@"' in c, 'nsenter deve entrar só no mount namespa
 c = c.replace('timeout "$t" nsenter -t 1 -m -- "$@"', 'timeout "$t" "$@"').replace('sleep 3600', 'sleep 1')
 c = c.replace('TC=3', 'TC=2').replace('TL=20', 'TL=3').replace('sleep 3\n', 'sleep 0.2\n')
 c = c.replace('trap parar TERM INT\n', 'trap parar TERM INT\n[ -n "${PAUSA_INICIO:-}" ] && sleep 1\n', 1)
+alvo = 'r_inicio=${sonda_inicio%% *}; f_inicio=${sonda_inicio#* }\n'
+assert c.count(alvo) == 1
+c = c.replace(alvo, 'if [ -n "${PAUSA_APOS_SONDA:-}" ]; then touch "$T/apos-sonda"; sleep 2; fi\n' + alvo)
 alvo = 'g=$(geracao)\nif [ "$mudou" = 0 ]'
 assert c.count(alvo) == 1
 c = c.replace(alvo, '[ -n "${MATAR_ANTES_RESTART:-}" ] && kill -9 $$\n' + alvo)
@@ -30,9 +33,9 @@ c = c.replace(alvo, '  if [ -n "${TROCAR_NA_REGRAVACAO:-}" ]; then printf "arqui
 alvo = '      log "desfeito sem reiniciar o journald (ele não tinha mudado)"\n'
 assert c.count(alvo) == 1
 c = c.replace(alvo, alvo + '      [ -z "${PAUSA_NA_RECUSA:-}" ] || sleep 3\n')
-alvo = 'sonda=$(sondar) || { log'
+alvo = 'sonda_inicio=$(sondar) || { log'
 assert c.count(alvo) == 1
-c = c.replace(alvo, 'sonda=$(if [ -n "${FALHA_SONDA_PARTIDA:-}" ]; then exit 124; fi; sondar) || { log')
+c = c.replace(alvo, 'sonda_inicio=$(if [ -n "${FALHA_SONDA_PARTIDA:-}" ]; then exit 124; fi; sondar) || { log')
 open(sys.argv[2], 'w').write(c)
 PY
 # Exercita a função do compose sem nsenter, antes dos cenários que exigem mount namespace.
@@ -104,6 +107,31 @@ rc=0; efetiva >/dev/null || rc=$?
 printf 'parser — marcador repetido dentro de [Journal]: ambígua (status %s)\n' "$rc"
 EOF
 sh "$T/efetiva.sh"
+awk '/^bytes_de\(\) \{/ { copia = 1 } copia { print } copia && /^}/ { exit }' "$T/run.sh" > "$T/bytes.sh"
+cat >> "$T/bytes.sh" <<'EOF'
+set -eu
+caso() {
+  if saida=$(bytes_de "$1"); then
+    [ "$saida" = "$2" ] && [ -n "$2" ]
+  else
+    [ -z "$2" ] && [ -z "$saida" ]
+  fi || { printf 'bytes_de <%s>: esperado <%s>, obtido <%s>\n' "$1" "$2" "$saida" >&2; exit 1; }
+}
+caso 64M 67108864
+caso 64.0M 67108864
+caso 64.0MiB 67108864
+caso 64MB 67108864
+caso 1G 1073741824
+caso 1.0G 1073741824
+caso 65536K 67108864
+caso 64.5M 67633152
+caso '' ''
+caso abc ''
+caso 64.00M ''
+caso 1.1K ''
+printf 'bytes_de — 12 casos ok\n'
+EOF
+sh "$T/bytes.sh"
 cp "$ROOT/thainan-journal-volatil/hooks/post-uninstall" "$T/hook"
 sed -i 's/timeout 25 /timeout 3 /g; s/^  sleep 3$/  sleep 0.2/' "$T/hook"
 cat > "$T/bin/systemctl" <<'EOF'
@@ -164,6 +192,11 @@ exec /bin/ln "$@"
 EOF
 cat > "$T/bin/stat" <<'EOF'
 #!/bin/sh
+if [ -e "$T/falha-stat-bloqueio" ]; then
+  for arg do
+    [ "$arg" != /run/hark-journal-volatil.bloqueado ] || { printf '%s\n' 'stat: Permission denied' >&2; exit 1; }
+  done
+fi
 if [ -e "$T/falha-stat" ]; then
   for arg do
     case "$arg" in /run/hark-journal-volatil.responsavel|*/90-hark-journal-volatil.conf)
@@ -194,7 +227,10 @@ fi
 [ "$(cat /run/fakej.storage)" = volatile ] || exit 0
 [ ! -e "$T/sem-anuncio" ] || { rm -f "$T/sem-anuncio"; exit 0; }
 mx=$(cat /run/fakej.max)
-case "$mx" in *[MG]) mx="${mx%?}.0${mx#${mx%?}}" ;; esac
+if [ "${FAKE_FORMATO:-255}" != 257 ]; then
+  case "$mx" in *[MG]) mx="${mx%?}.0${mx#${mx%?}}" ;; esac
+fi
+mx=${FAKE_MAX:-$mx}
 printf 'Runtime Journal (/run/log/journal/m) is 1.0M, max %s, 0B free.\n' "$mx"
 EOF
 chmod +x "$T/bin/"*
@@ -213,11 +249,11 @@ cat > "$T/corpo.sh" <<'EOF'
 set -uo pipefail
 echo "corpo: cenários começando"
 ED=/etc/systemd/journald.conf.d; D=/run/systemd/journald.conf.d; F=$D/90-hark-journal-volatil.conf
-R=/run/hark-journal-volatil.responsavel; P=/run/hark-journal-volatil.pendente
+R=/run/hark-journal-volatil.responsavel; P=/run/hark-journal-volatil.pendente; B=/run/hark-journal-volatil.bloqueado
 n=0
 falha() { kill "$(cat /run/fakej.pid)" 2>/dev/null; echo "FALHOU ($cen): $*"; echo "--- saída"; cat "$T/o" 2>/dev/null; echo "--- chamadas"; cat "$T/calls" 2>/dev/null; exit 1; }
 estado() { p=$(cat /run/fakej.pid); l=$(for f in /proc/$p/fd/*; do readlink "$f"; done 2>/dev/null); case "$l" in *"/run/log/journal/"*) echo volatil ;; *) echo persistente ;; esac; }
-reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$P" "$R" "$D" "$ED" /run/systemd/journal/flushed /run/hark-journal-volatil.aplicado; systemctl restart systemd-journald; : > "$T/calls"; }
+reset() { cen=$1; n=$((n+1)); rm -rf "$T"/falha-* "$T"/lento* "$T/apos-sonda" "$P" "$R" "$B" "$D" "$ED" /run/systemd/journal/flushed /run/hark-journal-volatil.aplicado; systemctl restart systemd-journald; : > "$T/calls"; }
 partir() { sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; for _ in $(seq 50); do grep -q "volátil ativo\|ERRO" "$T/o" 2>/dev/null && break; sleep 0.1; done; }
 parar() { kill -TERM "$pid"; wait "$pid"; rc=$?; }
 forcar() { kill -9 "$pid"; wait "$pid" 2>/dev/null; }
@@ -239,13 +275,13 @@ reset "instalação recusada seguida de desinstalação (hook não toca no journ
 mkdir -p "$D"; printf "x\n" > "$F"; sh "$T/run.sh" > "$T/o" 2>&1; bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc = 0 ] && [ -e "$F" ] && sem_restart || falha "hook rc=$rc"
 
-reset "partida e parada normais"
-partir; [ "$(estado)" = volatil ] || falha "não ficou volátil"
+reset "partida e parada normais (apaga bloqueio na limpeza)"
+partir; printf 'bloqueio de teste\n' > "$B"; [ "$(estado)" = volatil ] || falha "não ficou volátil"
 [ "$(head -n1 "$F")" = "# hark-journal-volatil: gerado pelo app thainan-journal-volatil do Umbrel; removido quando o app para." ] || falha "marca"
 [ "$(stat -c %a "$F")" = 644 ] && [ "$(cat "$R")" = "anterior=persistente" ] || falha "modo ou responsabilidade"
 [ "$(grep -c "systemctl restart" "$T/calls")" = 1 ] && grep -q "isolamento: nsenter só enxerga lo" "$T/o" || falha "restart/isolamento"
 parar; [ $rc = 0 ] && [ ! -e "$F" ] && [ ! -d "$D" ] && [ "$(estado)" = persistente ] && [ ! -e "$P" ] && [ ! -e "$R" ] || falha "parada rc=$rc"
-grep -q "journalctl --flush" "$T/calls" || falha "flush"
+grep -q "journalctl --flush" "$T/calls" && [ ! -e "$B" ] || falha "flush ou bloqueio"
 
 reset "idempotente (parada forçada e nova partida)"
 partir; forcar; : > "$T/calls"; partir
@@ -255,6 +291,14 @@ parar; [ $rc = 0 ] || falha "parada"
 reset "SIGTERM antes da 1ª escrita: nada feito, nada desfeito"
 PAUSA_INICIO=1 sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; sleep 0.3; parar
 [ $rc = 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && sem_restart && grep -q "nada do app para desfazer" "$T/o" || falha "rc=$rc"
+
+reset "SIGTERM antes da 1ª escrita com timeout na sondagem da parada: sem pendência"
+PAUSA_APOS_SONDA=1 sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!
+for _ in $(seq 50); do [ ! -e "$T/apos-sonda" ] || break; sleep 0.02; done
+[ -e "$T/apos-sonda" ] || falha "não chegou à pausa"
+touch "$T/falha-sondagem"; parar
+[ "$rc" != 0 ] && sem_rastro && sem_restart && [ ! -e "$B" ] &&
+  grep -q 'sondagem falhou: 124); esta execução não alterou nada; sem pendência' "$T/o" && ! grep -q 'parada ok' "$T/o" || falha "rc=$rc"
 
 reset "SIGTERM durante a partida"
 touch "$T/lento-1"; sh "$T/run.sh" > "$T/o" 2>&1 & pid=$!; sleep 0.7; parar
@@ -311,12 +355,49 @@ reset "limite carregado diverge do arquivo: recusa e restaura o journald"
 touch "$T/forca-max"
 sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
 rm -f "$T/forca-max"
-[ "$rc" != 0 ] && sem_rastro && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -q "ERRO: limite carregado pelo journald: '1.0G'" "$T/o" || falha "rc=$rc"
+[ "$rc" = 0 ] && sem_rastro && [ -f "$B" ] && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -q "ERRO: limite carregado pelo journald: '1.0G'" "$T/o" || falha "rc=$rc"
+
+reset "formato 257: max 64M confirma na ativação e na mesma geração"
+FAKE_FORMATO=257 partir
+[ "$(estado)" = volatil ] && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64M)' "$T/o" || falha "não ativou"
+forcar; : > "$T/calls"
+FAKE_FORMATO=257 partir
+sem_restart && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64M)' "$T/o" || falha "não reconfirmou"
+parar; [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "parada rc=$rc"
+
+for max in 1G 64.5M '?'; do
+  reset "formato 257: max $max recusa e restaura o journald"
+  FAKE_FORMATO=257 FAKE_MAX="$max" sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+  [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 2 ] && grep -Fq "ERRO: limite carregado pelo journald: '$max' (esperado 64M (64 MiB))" "$T/o" || falha "rc=$rc"
+  grep -Eq '^[0-9-]+ [0-9:]+ UTC limite carregado não confirmado$' "$B" || falha "sem bloqueio datado"
+  if [ "$max" = 1G ]; then
+    : > "$T/calls"
+    sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+    [ "$rc" = 0 ] && [ ! -s "$T/calls" ] && sem_rastro &&
+      grep -Fq "ERRO: tentativa anterior falhou neste boot ($(cat "$B")); não reinicio o journald de novo. Para tentar outra vez: apague $B ou reinicie o Nonve" "$T/o" || falha "partida bloqueada rc=$rc"
+    rm -f "$B"; FAKE_FORMATO=257 partir
+    [ "$(estado)" = volatil ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] || falha "não ativou após desbloquear"
+    parar; [ "$rc" = 0 ] && sem_rastro && [ "$(estado)" = persistente ] || falha "parada rc=$rc"
+  fi
+done
+
+reset "falha ao ler o bloqueio: não segue mesmo com o marcador ausente"
+touch "$T/falha-stat-bloqueio"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$T/calls" ] && sem_rastro && grep -Fq 'tentativa anterior falhou neste boot (motivo indisponível)' "$T/o" || falha "rc=$rc"
+
+reset "falha na recuperação da ativação deixa pendência e bloqueio"
+touch "$T/falha-flush"
+FAKE_MAX=1G sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -e "$P" ] && [ -f "$B" ] && grep -q 'recuperação pendente registrada' "$T/o" || falha "rc=$rc"
+: > "$T/calls"
+sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -e "$P" ] && [ -f "$B" ] && [ ! -s "$T/calls" ] || falha "partida bloqueada rc=$rc"
 
 reset "mesma geração sem anúncio: reinicia e confirma o novo processo"
 partir; forcar; j0=$(cat /run/fakej.pid); : > "$T/calls"; touch "$T/sem-anuncio"
 partir
-[ "$(cat /run/fakej.pid)" != "$j0" ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] && grep -q 'limite 64.0M confirmado pelo journald em execução' "$T/o" || falha "não reconfirmou"
+[ "$(cat /run/fakej.pid)" != "$j0" ] && [ "$(grep -c 'systemctl restart' "$T/calls")" = 1 ] && grep -Fq 'limite 64 MiB confirmado pelo journald em execução (anúncio: 64.0M)' "$T/o" || falha "não reconfirmou"
 parar; [ "$rc" = 0 ] && sem_rastro || falha "parada rc=$rc"
 
 reset "drop-in trocado por arquivo alheio antes da remoção na recusa"
@@ -417,12 +498,13 @@ partir; touch "$T/falha-restart"; mkdir -p "$P"; parar
 
 reset "erro do restart na partida desfaz"
 touch "$T/falha-restart"; sh "$T/run.sh" > "$T/o" 2>&1; rc=$?
-[ $rc != 0 ] && [ ! -e "$F" ] || falha "não desfez (rc=$rc)"
+[ "$rc" = 0 ] && [ ! -e "$F" ] && [ -e "$P" ] && grep -q 'restart do journald falhou' "$B" || falha "não desfez (rc=$rc)"
 
-reset "hook depois de parada forçada"
+reset "hook depois de parada forçada também remove bloqueio"
 partir; forcar; [ "$(estado)" = volatil ] || falha "pré"
+printf 'bloqueio de teste\n' > "$B"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
-[ $rc = 0 ] && [ ! -e "$F" ] && [ ! -e "$R" ] && [ "$(estado)" = persistente ] || falha "hook rc=$rc"
+[ "$rc" = 0 ] && sem_rastro && [ ! -e "$B" ] && [ "$(estado)" = persistente ] || falha "hook rc=$rc"
 
 reset "hook com falha de leitura preserva estado e registra pendência"
 partir; forcar; : > "$T/calls"; touch "$T/falha-stat"
@@ -451,10 +533,11 @@ partir; forcar; touch "$T/falha-restart"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
 [ $rc != 0 ] && [ -e "$P" ] || falha "hook rc=$rc"
 
-reset "hook sem rastro do app com journald volátil de outro dono: não toca"
+reset "hook com apenas o bloqueio: remove sem tocar no journald volátil de outro dono"
 mkdir -p "$ED"; printf "[Journal]\nStorage=volatile\n" > "$ED/50-admin.conf"; systemctl restart systemd-journald; : > "$T/calls"
+printf 'bloqueio de teste\n' > "$B"
 bash "$T/hook" > "$T/o" 2>&1; rc=$?
-[ $rc = 0 ] && sem_restart && [ "$(estado)" = volatil ] || falha "hook rc=$rc"
+[ "$rc" = 0 ] && sem_rastro && [ ! -e "$B" ] && sem_restart && [ "$(estado)" = volatil ] || falha "hook rc=$rc"
 
 kill "$(cat /run/fakej.pid)" 2>/dev/null
 echo "OK: $n cenários"

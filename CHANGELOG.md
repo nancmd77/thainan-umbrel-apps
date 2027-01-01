@@ -15,6 +15,11 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ## thainan-journal-volatil
 
+### 0.1.1 - (data da tag, no merge)
+
+- O que mudou: confirma o limite carregado pelo journald por valor (64 MiB), aceitando tanto `64.0M` (systemd 255) quanto `64M` (systemd 257). Anúncios inválidos ou que indicam outro limite continuam sem confirmação. Se a ativação falhar após uma tentativa de reiniciar o journald, o app desfaz a ativação e bloqueia novas partidas no mesmo boot para evitar reinícios em sequência.
+- Como desfazer: voltar à versão 0.1.0; ela não reconhece o anúncio `64M` do systemd 257.
+
 ### 0.1.0 - (data da tag, no merge)
 
 - O que mudou: app novo. Ao iniciar grava no host `/run/systemd/journald.conf.d/90-hark-journal-volatil.conf` (tmpfs: some no boot; linha de marca + `Storage=volatile`, `RuntimeMaxUse=64M`) e reinicia o `systemd-journald` (container alpine fixado por digest, privileged + pid: host, `network_mode: none`, `nsenter -t 1 -m` só no mount namespace, sem porta). Antes da 1ª alteração registra em `/run/hark-journal-volatil.responsavel` o modo do journald de antes. Recusa sem alterar nada se o caminho já tiver arquivo ou symlink que não seja do app. Ao parar/desinstalar, só se houver algo do app: remove o drop-in próprio, reinicia, `journalctl --flush` e confere que voltou ao modo de antes (outro drop-in volátil legítimo continua valendo); falha = erro e `/run/hark-journal-volatil.pendente`; `hooks/post-uninstall` repete com as mesmas regras e não toca no journald sem rastro do app. Reboot desfaz tudo. O journal persistente antigo em `/var/log/journal` não é apagado. Testes: 20 cenários com journald falso e e2e numa VM descartável do GitHub Actions.
