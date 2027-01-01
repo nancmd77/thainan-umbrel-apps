@@ -2,6 +2,17 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-supermemory-pt
+
+### 1.0.15 - integração da proposta 1.0.13 sobre 1.0.14
+
+- REF do compose: commit 349ed1a1049c74e691a7fa62c669c0b54e9cd11a (scripts com SHA256 fixos; preserva o modelo e 4 GB da 1.0.14).
+- O que mudou: `download_supermemory.py` aplica mais um patch de mesmo tamanho no binário oficial `server-v0.0.9`: `oq5=1e4` -> `oq5=6e5`, o intervalo do despejo do banco (snapshot inteiro, ~260 MB) passa de 10 s para 10 min. A sequência tem de aparecer exatamente 1 vez (contexto `bp0="supermemory-pglite-v1",oq5=1e4;`); senão o script sai com código 3 e o servidor não sobe. O binário final é conferido pelo sha256 `66386fc5a9b54e25df052bb9d0cc10191c128bf77b73290580351f50dfdff3d1`; o binário em cache da 1.0.12 (só noSleep, `379d8400...`) recebe o patch novo na primeira partida, sem novo download. `mem_limit` permanece 4g e `stop_grace_period: 2m` (no SIGTERM o servidor drena e grava o banco antes de sair). Testes: `app/test_download_supermemory.py` (`SM_BIN_REAL=<binário oficial>` roda também no binário real).
+- Bootstrap do compose: cada arquivo de `app/` só é usado se bater com o sha256 do manifesto `APP_SHA256` (cache em `/data/app`, download do `REF` ou `/app`, nessa ordem). Nada conferido = o container sai com erro, sem o `|| true` de antes; nunca sobe com script antigo. O diretório conferido é o mesmo do `exec` (`APP_BOOT_DIR` exportado), e a cópia de `/app` é conferida de novo depois de copiada. O downloader só aceita binário em cache com sha256 conhecido (oficial, 1.0.12 ou final); resultado de patch só é gravado se der o sha final; cache desconhecido é baixado de novo sem reescrita. Testes: `app/test_bootstrap.py` (roda o bloco do próprio compose; `--manifesto` imprime a linha nova).
+- `entrypoint.sh`: na parada, o servidor recebe um SIGTERM só e o shell espera ele sair antes de mandar TERM ao grupo. Antes o TERM ia também pro grupo (que inclui o próprio servidor); com só o handler `once` do Bun registrado, o 2º sinal matava o processo antes do despejo final (visto na prova descartável de 29/12: parada sem atividade de workflow não gravou o banco). Teste: `app/test_parada_um_sigterm.sh` (falha com o entrypoint antigo).
+- Risco: numa queda brusca (falta de luz, OOM kill, segfault do Bun) perde-se o que mudou desde o último despejo gravado: normalmente até ~10 min, mais se um despejo falhar (o servidor só tenta de novo no ciclo seguinte). Não é um limite garantido. Restart e update normais gravam antes de sair (até 2 min de prazo).
+- Como desfazer: parar o app (`stop_app`, grava o banco), apagar `data/bin/supermemory-server` e voltar ao pacote 1.0.14 (commit anterior da loja) (`update_app`). O bootstrap da 1.0.14 não confere sha: ele baixa os scripts da tag v1.0.10 e, sem o arquivo, baixa o oficial de novo (311 MB) e volta aos 10 s; com o arquivo, o script antigo aceitaria o binário já patchado e manteria os 10 min. O banco em `data/data` não é tocado em nenhum desses passos (o formato do snapshot é o mesmo).
+
 ## thainan-umbrel-mcp-tunel
 
 ### 1.0.0 - (data da tag, no merge)

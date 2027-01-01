@@ -4,7 +4,7 @@ name: Supermemory_PTBR
 tagline: Motor de memória e continual learning para agentes de IA
 icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-supermemory-pt/icon.png
 category: AI
-version: "1.0.14"
+version: "1.0.15"
 port: 8616
 description: >-
   Segunda instancia do Supermemory Local, hoje a memoria principal em portugues. Embeddings multilingues gemini-embedding-2-1024 (Gemini Embedding 2, 1024 dimensoes) pelo LiteLLM do Nonve e LLM agy/gemini-helium-medium (Antigravity) pelo CLIProxyAPI, passando pelo llmproxy local (porta 20129), que repara o JSON das respostas.
@@ -16,7 +16,7 @@ repo: https://github.com/supermemoryai/supermemory
 support: https://github.com/supermemoryai/supermemory/issues
 gallery: []
 releaseNotes: >-
-  Modelo das memorias trocado de gpt-6-luna-high-fast para agy/gemini-helium-medium (Antigravity, via CLIProxy), a pedido do nan. Testado: JSON valido, ~6 s por chamada. Teto de memoria do container sobe de 2 GB para 4 GB (mem_limit 4g, decisao da central em 31/12; igual ao ajuste manual feito no Nonve em 29/12 apos OOM em 2g).
+  Snapshot do banco a cada 10 minutos, 4 GB, parada normal com prazo de 2 minutos e bootstrap com SHA256 dos scripts. Preserva o modelo configurado no compose da 1.0.14. Em queda abrupta podem ser perdidos os últimos dados ainda não gravados (normalmente até 10 minutos, mais se falhar um snapshot). Instalação somente após backup e prova de recuperação.
 dependencies: []
 path: ""
 defaultUsername: ""
