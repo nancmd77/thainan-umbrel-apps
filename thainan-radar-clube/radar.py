@@ -78,11 +78,19 @@ REGRA_VAGA = re.compile(
     re.IGNORECASE)
 
 
+REGRA_ABREV = re.compile(
+    r"(?<!\w)(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez|ex|etc|aprox|sr|sra|dr|dra|vs|pág|nº|núm|jr|inc|ltd)\.(?=\s+\S)",
+    re.IGNORECASE)
+
+
 def regra_frases(texto):
-    """Conta as frases do resumo (link markdown conta pelo texto; código inline sai)."""
+    """Conta as frases do resumo (link markdown conta pelo texto; código inline e abreviação não quebram frase;
+    aspas ou parêntese depois do ponto não escondem o fim da frase)."""
     t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(texto or ""))
     t = re.sub(r"`[^`]*`", "x", t)
-    return len([s for s in re.split(r"(?<=[.!?…])\s+", t.strip()) if re.search(r"\w", s)])
+    t = REGRA_ABREV.sub(r"\1", t)
+    partes = re.split(r"""(?<=[.!?…])["'”’»)\]]*\s+""", t.strip())
+    return sum(1 for p in partes if re.search(r"\w", p))
 
 
 def regra_motivo(post, referencia):
@@ -90,10 +98,12 @@ def regra_motivo(post, referencia):
     referencia = instante da publicação (o fato vale até 72 h antes dela)."""
     if not isinstance(post, dict):
         return "post inválido"
-    if post.get("tema") not in TEMAS:
+    tema = post.get("tema")
+    if not isinstance(tema, str) or tema not in TEMAS:
         return "tema fora da lista"
     titulo = post.get("titulo") if isinstance(post.get("titulo"), str) else ""
-    if len(re.findall(r"\w+", titulo)) < 4:
+    # número com ponto ou vírgula (versão, preço) conta como uma palavra só
+    if len(re.findall(r"\w+(?:[.,]\w+)*", titulo)) < 4:
         return "manchete vaga (menos de 4 palavras)"
     if "?" in titulo or "!" in titulo:
         return "manchete vaga (pergunta ou exclamação)"
@@ -987,10 +997,11 @@ def _envia_clube(pasta, hoje, prazo):
             rotulo = id_log(post, posicao)
             # regras do radar (nan 31/12/2026 22:04): fora delas não vai ao clube (a data conta até a publicação)
             motivo = regra_motivo(post, regra_referencia(post, datetime.now(BRT)))
-            if motivo:
+            if motivo and not (isinstance(post, dict) and post.get("oculto") is True):
                 print(f"[clube] {rotulo} descartado pelas regras do radar: {motivo}")
                 descartados += 1
                 continue
+            # fora das regras mas escondido: segue (oculto=true), pra um post já gravado no clube sumir de lá
             try:
                 campos, corpo = linha_clube(post, dia, agora)
             except ValueError as erro:

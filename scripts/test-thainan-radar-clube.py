@@ -90,6 +90,10 @@ CASOS = [
     ("curta", {"titulo": "driver novo"}, "manchete vaga"),
     ("tema fora", {"tema": "outros"}, "tema fora"),
     ("link com pontos", {"resumo": "saiu o [patch 1.2.3](https://x.com/a?b=1.2.3&c=4). corrige o fps."}, None),
+    ("abreviação", {"resumo": "o patch sai em 5 de jan. para PC."}, "1 frase"),
+    ("aspas depois do ponto", {"resumo": "a nota diz “o patch saiu.” ele corrige o erro."}, None),
+    ("versão não infla", {"titulo": "driver 600.12.34"}, "menos de 4 palavras"),
+    ("tema não texto", {"tema": ["ia"]}, "tema fora"),
 ]
 
 
@@ -185,6 +189,8 @@ class Robo(unittest.TestCase):
             # publicado há 50 h, fato 50 h antes disso: segue indo ao clube (ex.: esconder depois)
             dict(post(data=iso(agora() - timedelta(hours=100))), id=f"{dia}-00000004",
                  publicado_em=(agora() - timedelta(hours=50)).isoformat(timespec="seconds"), oculto=True),
+            # fora das regras (1 frase) mas escondido: vai com oculto=true, pra sumir do clube se já estava lá
+            dict(post(resumo="uma frase só."), id=f"{dia}-00000005", publicado_em=pub_agora, oculto=True),
         ]
         with open(os.path.join(pasta, f"radar-{dia}.json"), "w") as f:
             json.dump({"dia": dia, "posts": posts}, f)
@@ -213,7 +219,7 @@ class Robo(unittest.TestCase):
             radar.build_opener = velho
             os.environ["RADAR_CLUBE_KEY_FILE"] = os.path.join(TMP, "sem-chave")
         self.assertTrue(ok, "descarte pelas regras não é falha do envio")
-        self.assertEqual(sorted(enviados), [f"{dia}-00000001", f"{dia}-00000004"])
+        self.assertEqual(sorted(enviados), [f"{dia}-00000001", f"{dia}-00000004", f"{dia}-00000005"])
 
 
 if __name__ == "__main__":
