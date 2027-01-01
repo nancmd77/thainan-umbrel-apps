@@ -2,6 +2,17 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-umbrel-mcp-tunel
+
+### 1.0.0 - (data da tag, no merge)
+
+- Tag: `thainan-umbrel-mcp-tunel-v1.0.0` (criar no merge, anotada).
+- REF fixado no commit do pacote; merge por merge commit (squash perderia o SHA)
+- O que mudou: app novo para conectar o MCP do umbrelOS ao ChatGPT pelo Secure MCP Tunnel da OpenAI, sem publicar portas. Repassa todos os métodos e ferramentas; o Umbrel controla as permissões. Registra só metadados das chamadas com rotação. Provisione `runtime.key` e `umbrel.token` diretamente em `data/secrets` no Nonve, ambos com modo 0600, sem receptor. O SHA256 do executável `tunnel-client` é verificado no cache a cada boot e após a extração do zip, antes da instalação.
+- O tunnel está associado só à organização Personal da OpenAI Platform; o [README](thainan-umbrel-mcp-tunel/README.md#quem-chega) documenta quem chega.
+- Risco aceito: fora do loopback, o único HTTP em claro no trajeto MCP é o transporte nativo do umbrelOS no gateway da bridge interna (`10.21.0.1:80`).
+- Como desfazer: parar/desinstalar o app; apagar o tunnel umbrel-nonve na Platform; remover o plugin no ChatGPT.
+
 ## thainan-journal-volatil
 
 ### 0.1.0 - (data da tag, no merge)

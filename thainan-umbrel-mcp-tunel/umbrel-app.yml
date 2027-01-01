@@ -1,0 +1,28 @@
+manifestVersion: 1
+id: thainan-umbrel-mcp-tunel
+name: MCP do Umbrel no ChatGPT
+tagline: Conecte o MCP do Umbrel ao ChatGPT por um túnel seguro
+icon: https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/main/thainan-umbrel-mcp-tunel/icon.png
+category: AI
+version: "1.0.0"
+port: 8702
+path: "/readyz"
+description: >-
+  Conecta o agente neo do ChatGPT ao MCP do umbrelOS no Nonve pelo Secure MCP Tunnel da OpenAI (umbrel-nonve), sem publicar portas no host.
+
+  O acesso é total: o app não filtra métodos nem ferramentas. O dono controla as permissões no próprio Umbrel. O registro de auditoria guarda só metadados das chamadas, com rotação de até dois arquivos de 1 MiB.
+
+  Provisione dentro do Nonve os arquivos data/secrets/runtime.key (Tunnels Read+Use) e data/secrets/umbrel.token (token puro ou com prefixo Bearer), ambos com modo 0600 e fora do repositório.
+
+  Fora do loopback, o único HTTP em claro no trajeto MCP é o transporte nativo do umbrelOS no gateway da bridge interna (10.21.0.1:80); risco aceito.
+
+  Para desligar, pare o app. Para desfazer, desinstale o app, apague o túnel umbrel-nonve na Platform da OpenAI e remova o plugin no ChatGPT.
+developer: OpenAI
+website: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+submitter: Thainan Caldeira
+submission: https://github.com/nancmd77/thainan-umbrel-apps
+repo: https://github.com/openai/tunnel-client
+support: https://github.com/openai/tunnel-client/issues
+gallery: []
+deterministicPassword: false
+releaseNotes: "1.0.0: app novo para conectar o MCP do Umbrel ao ChatGPT, com auditoria de metadados e rotação de arquivos. (2026-12-30)"

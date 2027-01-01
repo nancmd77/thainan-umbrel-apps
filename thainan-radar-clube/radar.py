@@ -69,6 +69,74 @@ STOP = set("""a o os as de da do das dos e em no na nos nas um uma para pra por 
 for and or is are was with by at from as its it this that new how why what your you will after over into""".split())
 
 
+# >>> regras-radar (nan 31/12/2026 22:04, cartão pagina-bio#403; bloco igual no radar.py e na rota /api/publicar)
+REGRA_HORAS = 72
+REGRA_FUTURO_H = 2
+REGRA_VAGA = re.compile(
+    r"(?<!\w)(confira|veja|saiba|entenda|descubra|clique)(?!\w)|você não vai acreditar|vai te surpreender"
+    r"|pode mudar tudo|o que (?:se )?sabe(?:mos)?|tudo (?:o )?que (?:você precisa saber|sabemos)|\.\.\.|…",
+    re.IGNORECASE)
+
+
+REGRA_ABREV = re.compile(
+    r"(?<!\w)(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez|ex|etc|aprox|sr|sra|dr|dra|vs|pág|nº|núm|jr|inc|ltd)\.(?=\s+\S)",
+    re.IGNORECASE)
+
+
+def regra_frases(texto):
+    """Conta as frases do resumo (link markdown conta pelo texto; código inline e abreviação não quebram frase;
+    aspas ou parêntese depois do ponto não escondem o fim da frase)."""
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(texto or ""))
+    t = re.sub(r"`[^`]*`", "x", t)
+    t = REGRA_ABREV.sub(r"\1", t)
+    partes = re.split(r"""(?<=[.!?…])["'”’»)\]]*\s+""", t.strip())
+    return sum(1 for p in partes if re.search(r"\w", p))
+
+
+def regra_motivo(post, referencia):
+    """None se o post cumpre as regras do radar; senão, o motivo curto do descarte.
+    referencia = instante da publicação (o fato vale até 72 h antes dela)."""
+    if not isinstance(post, dict):
+        return "post inválido"
+    tema = post.get("tema")
+    if not isinstance(tema, str) or tema not in TEMAS:
+        return "tema fora da lista"
+    titulo = post.get("titulo") if isinstance(post.get("titulo"), str) else ""
+    # número com ponto ou vírgula (versão, preço) conta como uma palavra só
+    if len(re.findall(r"\w+(?:[.,]\w+)*", titulo)) < 4:
+        return "manchete vaga (menos de 4 palavras)"
+    if "?" in titulo or "!" in titulo:
+        return "manchete vaga (pergunta ou exclamação)"
+    if REGRA_VAGA.search(titulo):
+        return "manchete vaga"
+    n = regra_frases(post.get("resumo"))
+    if n < 2 or n > 3:
+        return f"resumo com {n} frase(s), precisa de 2 ou 3"
+    try:
+        quando = datetime.fromisoformat(post.get("data"))
+    except (TypeError, ValueError):
+        return "sem data do fato"
+    if quando.tzinfo is None:
+        quando = quando.replace(tzinfo=BRT)
+    if referencia.tzinfo is None:
+        referencia = referencia.replace(tzinfo=BRT)
+    if quando > referencia + timedelta(hours=REGRA_FUTURO_H):
+        return "data do fato no futuro"
+    if referencia - quando > timedelta(hours=REGRA_HORAS):
+        return f"fato com mais de {REGRA_HORAS} h"
+    return None
+
+
+def regra_referencia(post, agora):
+    """Instante de referência: a publicação no radar (publicado_em) ou agora, se ainda não foi publicado."""
+    try:
+        r = datetime.fromisoformat(post.get("publicado_em"))
+    except (TypeError, ValueError, AttributeError):
+        return agora
+    return r if r.tzinfo else r.replace(tzinfo=BRT)
+# <<< regras-radar
+
+
 # ---------------- helpers ----------------
 def norm_titulo(t: str) -> str:
     t = unicodedata.normalize("NFKD", t.lower())
@@ -685,9 +753,17 @@ def escrever(g):
             problemas.append("links que não são das fontes: " + ", ".join(fora))
         if not usados:
             problemas.append("faltou link inline pra fonte no resumo")
-        n_frases = len([s for s in re.split(r"(?<=[.!?])\s+", out.get("resumo", "").strip()) if s])
+        n_frases = regra_frases(out.get("resumo", ""))
         if n_frases > 3 or len(out.get("resumo", "")) > 460:
             problemas.append(f"resumo longo ({n_frases} frases, {len(out.get('resumo',''))} caracteres): máximo 3 frases")
+        elif n_frases < 2:
+            problemas.append(f"resumo curto ({n_frases} frase): mínimo 2 frases")
+        # manchete: mesmas regras do filtro final (a data do fato é conferida depois, no post montado)
+        agora_txt = datetime.now(BRT)
+        vaga = regra_motivo({"tema": g["tema"], "titulo": out.get("titulo"), "resumo": "a. b.",
+                             "data": agora_txt.isoformat()}, agora_txt)
+        if vaga:
+            problemas.append(f"{vaga}: o título tem de dizer o fato com o detalhe que decide, sem pergunta nem exclamação")
         final = {**out, "problemas": problemas, "tentativas": tentativa + 1, "modelo": modelo_usado}
         if not problemas:
             break
@@ -916,8 +992,16 @@ def _envia_clube(pasta, hoje, prazo):
             continue
 
         grupos = {}
+        descartados = 0
         for posicao, post in enumerate(posts, 1):
             rotulo = id_log(post, posicao)
+            # regras do radar (nan 31/12/2026 22:04): fora delas não vai ao clube (a data conta até a publicação)
+            motivo = regra_motivo(post, regra_referencia(post, datetime.now(BRT)))
+            if motivo and not (isinstance(post, dict) and post.get("oculto") is True):
+                print(f"[clube] {rotulo} descartado pelas regras do radar: {motivo}")
+                descartados += 1
+                continue
+            # fora das regras mas escondido: segue (oculto=true), pra um post já gravado no clube sumir de lá
             try:
                 campos, corpo = linha_clube(post, dia, agora)
             except ValueError as erro:
@@ -939,7 +1023,8 @@ def _envia_clube(pasta, hoje, prazo):
                 else:
                     print(f"[clube] {item[0]}: HTTP {individual}")
                     ok = False
-        print(f"[clube] {gravadas}/{len(posts)} notícias gravadas (dia {dia})")
+        extra = f", {descartados} fora das regras" if descartados else ""
+        print(f"[clube] {gravadas}/{len(posts)} notícias gravadas (dia {dia}{extra})")
     return ok
 
 
@@ -994,6 +1079,22 @@ def gravar(saida, pasta, dia):
         fcntl.flock(tv, fcntl.LOCK_UN)
     gravar_md(saida, os.path.join(pasta, f"radar-{dia}.md"))
     return js
+
+
+def aplicar_regras_novos(saida, n_existentes, agora):
+    """Regras do radar (nan 31/12/2026 22:04): post novo fora delas não entra no feed nem vai ao clube.
+    Os já publicados no dia ficam como estão. Devolve (novos que ficaram, quantos saíram)."""
+    novos_ok, descartados = [], 0
+    for p in saida["posts"][n_existentes:]:
+        motivo = regra_motivo(p, agora)
+        if motivo:
+            descartados += 1
+            print(f"[regras] descartado: {motivo} | {str(p.get('titulo_original') or p.get('titulo'))[:100]}")
+        else:
+            p["posicao"] = n_existentes + len(novos_ok) + 1
+            novos_ok.append(p)
+    saida["posts"] = saida["posts"][:n_existentes] + novos_ok
+    return novos_ok, descartados
 
 
 def main():
@@ -1090,10 +1191,12 @@ def main():
     stats = {"coletados": len(itens), "na_janela": len(janela), "grupos": len(grupos), "triados": len(cands),
              "triados_novos": novos_tri, "aprovados": len(aprovados), "segundos": round(time.time() - t0)}
     saida = montar_saida(escolhidos, saude, dia, stats, existentes)
+    novos_ok, descartados = aplicar_regras_novos(saida, len(existentes), datetime.now(BRT))
+    stats["descartados_regras"] = descartados
     saida["reservas"] = [{"tema": g["tema"], "titulo_original": g["principal"]["titulo"], "nota": g["nota"],
                           "url": g["principal"]["url"], "motivo": (g.get("tri") or {}).get("motivo")}
                          for g in aprovados if g not in escolhidos][:20]
-    rodada.update(novos=len(escolhidos), fim=datetime.now(BRT).isoformat(timespec="seconds"),
+    rodada.update(novos=len(novos_ok), descartados_regras=descartados, fim=datetime.now(BRT).isoformat(timespec="seconds"),
                   aprovados=len(aprovados), modelo_texto=llm.SAUDE.get("ativo") if escolhidos else None,
                   uso_llm=dict(llm.USO))
     saida["rodadas"] = (rodadas + [rodada])[-40:]
@@ -1103,7 +1206,7 @@ def main():
                    (dia, coleta.url_canonica(p["links"][0]["url"]), p["titulo"]))
     db.commit()
     db.close()
-    print(f"[ok] +{len(escolhidos)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
+    print(f"[ok] +{len(novos_ok)} posts, {len(saida['posts'])} no dia, em {js} ({time.time()-t0:.0f}s) uso={llm.USO}")
     envia_clube(a.saida, agora_brt.date())
 
 

@@ -1,0 +1,29 @@
+name: Testes thainan-radar-clube (regras do radar)
+
+# Regras do radar de notícias (nan 31/12/2026 22:04): testes sem rede do filtro no radar.py e na rota
+# /api/publicar (acoes.py embutido no docker-compose.yml). Não fala com o Nonve nem com o clube.
+on:
+  pull_request:
+    paths:
+      - thainan-radar-clube/**
+      - scripts/test-thainan-radar-clube.py
+      - .github/workflows/thainan-radar-clube-testes.yml
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependências do radar.py (mesmas famílias do compose)
+        run: pip install -q "feedparser==6.0.*" "rapidfuzz==3.*" "httpx[socks]==0.28.*" "pyyaml==6.*" tzdata
+      - name: Testes (sem rede)
+        run: python3 -W error::ResourceWarning scripts/test-thainan-radar-clube.py
