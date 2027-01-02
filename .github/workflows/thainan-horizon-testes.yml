@@ -1,0 +1,29 @@
+name: Testes thainan-horizon
+
+# Testes sem rede do app Horizon (publicar.py, pacote e config). Não fala com o Nonve nem com o CLIProxy.
+on:
+  pull_request:
+    paths:
+      - thainan-horizon/**
+      - scripts/test-thainan-horizon.py
+      - scripts/fixtures-horizon/**
+      - .github/workflows/thainan-horizon-testes.yml
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependências
+        run: pip install -q "pyyaml==6.*"
+      - name: Testes (sem rede)
+        run: python3 -W error::ResourceWarning scripts/test-thainan-horizon.py

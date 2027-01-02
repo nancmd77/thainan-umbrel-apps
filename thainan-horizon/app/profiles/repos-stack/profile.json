@@ -1,0 +1,17 @@
+{
+  "id": "repos-stack",
+  "name": "Repos e skills pro stack do nan",
+  "display_names": {"pt-BR": "Repos e skills pro stack do nan"},
+  "match": "match.md",
+  "analysis": "analysis.md",
+  "content": {"analysis_max_chars": 2600, "enrichment_max_chars": 4000, "sampling": "prefix"},
+  "enrichment": {
+    "prompt": "enrichment.md",
+    "blocks": [
+      {"id": "pra_que_serve", "type": "section", "tools": [], "primary": true},
+      {"id": "onde_encaixa", "type": "section", "tools": []},
+      {"id": "tipo_de_instalacao", "type": "section", "tools": []},
+      {"id": "ressalvas", "type": "section", "tools": [], "optional": true}
+    ]
+  }
+}

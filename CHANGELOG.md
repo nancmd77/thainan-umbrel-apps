@@ -2,6 +2,15 @@
 
 Organizado por app. Cada entrada informa versão, data da tag anotada, o que mudou e como desfazer: voltar à tag anterior. As descrições abaixo vêm exclusivamente das mensagens das tags anotadas existentes, sem completar detalhes a partir de commits ou suposições. Reverter a versão não restaura dados; veja [como reverter](docs/REVERTER.md).
 
+## thainan-horizon
+
+### 1.0.0 - (data da tag, no merge)
+
+- Tag: `thainan-horizon-v1.0.0` (criar no merge, anotada). REF do compose fixado no commit do pacote; merge por merge commit.
+- O que mudou: app novo. Roda o Horizon (Thysrael/Horizon, commit 8fe763b4) uma vez por dia às 08:30 (Brasília) com o perfil repos-stack v3 (nota 0-10, útil >= 7), README dos repos, Skill Leaderboard top 15 semanal, GitHub Trending (dia, semana, mês + 5 linguagens) e Hacker News com peso baixo (top 20, >= 150 pontos); selfh.st saiu. Publica `hoje.json`, `hoje.md`, página e `status.json` em `http://<nonve>:8730/horizon/` (sem login, só listas públicas). LLM pelo CLIProxy interno (gpt-6-luna-low), chave só pelo ambiente vindo do thainan-cliproxyapi.
+- Testes: `scripts/test-thainan-horizon.py` (sem rede), workflow `thainan-horizon-testes.yml`.
+- Como desfazer: parar o app (`stop_app thainan-horizon`). Dados só em `data/` do próprio app (Horizon, cache do uv, saída e logs).
+
 ## thainan-supermemory-pt
 
 ### 1.0.15 - integração da proposta 1.0.13 sobre 1.0.14
