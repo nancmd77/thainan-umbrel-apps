@@ -124,7 +124,7 @@ services:
       - mc alias set myminio http://minio:9000 readest ${APP_THAINAN_READEST_MINIO_ROOT_PASSWORD} && mc mb --ignore-existing myminio/readest-files
 
   client:
-    image: ghcr.io/readest/readest:latest@sha256:c1ae9d15c1996db39c8d7d399db32563d60f7a14ed22ef82b5475d381befe2ae
+    image: ghcr.io/readest/readest:latest@sha256:64728b4958a49fd2208bbe84bb424f22b3f17b81780514e30d76a93b78b6e730
     restart: on-failure
     environment:
       SUPABASE_URL: http://kong:8000
