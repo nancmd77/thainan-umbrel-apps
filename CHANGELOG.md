@@ -6,7 +6,7 @@ Organizado por app. Cada entrada informa versão, data da tag anotada, o que mud
 
 ### 1.0.0 - (data da tag, no merge)
 
-- Tag: `thainan-horizon-v1.0.0` (criar no merge, anotada). REF do compose fixado no commit do pacote (35523f345ebd1dabb4203a7406cbc4667973603b); merge por merge commit.
+- Tag: `thainan-horizon-v1.0.0` (criar no merge, anotada). REF do compose fixado no commit do pacote (6248cf48a6b5868bf62b1d9a37c640a52a7ac3b9); merge por merge commit.
 - O que mudou: app novo. Roda o Horizon (Thysrael/Horizon, commit 8fe763b4) uma vez por dia às 08:30 (Brasília) com o perfil repos-stack v3 (nota 0-10, útil >= 7), README dos repos, Skill Leaderboard top 15 semanal, GitHub Trending (dia, semana, mês + 5 linguagens) e Hacker News com peso baixo (top 20, >= 150 pontos); selfh.st saiu. Publica `hoje.json`, `hoje.md`, página e `status.json` em `http://<nonve>:8730/horizon/` (sem login, só listas públicas). LLM pelo CLIProxy interno (gpt-6-luna-low), chave só pelo ambiente vindo do thainan-cliproxyapi.
 - Testes: `scripts/test-thainan-horizon.py` (sem rede), workflow `thainan-horizon-testes.yml`.
 - Como desfazer: parar o app (`stop_app thainan-horizon`). Dados só em `data/` do próprio app (Horizon, cache do uv, saída e logs).
