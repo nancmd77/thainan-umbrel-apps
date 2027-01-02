@@ -12,9 +12,9 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
-import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -131,15 +131,18 @@ def roda():
         with open(LOGS / f"horizon-{dia}.log", "a", encoding="utf-8") as lg:
             lg.write(f"\n== rodada {ini.isoformat()}\n")
             lg.flush()
+            # sessão própria: no limite, o grupo inteiro (uv + python do Horizon) morre junto
             p = subprocess.Popen(["uv", "run", "--frozen", "--no-dev", "python", str(APP / "rodar.py")], cwd=SRC,
-                                 stdout=lg, stderr=subprocess.STDOUT)
-            relogio = threading.Timer(LIMITE_S, p.kill)
-            relogio.start()
-            code = p.wait()
-            estourou = not relogio.is_alive()
-            relogio.cancel()
-        if estourou:
-            raise RuntimeError(f"passou do limite de {LIMITE_S} s")
+                                 stdout=lg, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = p.wait(timeout=LIMITE_S)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                raise RuntimeError(f"passou do limite de {LIMITE_S} s")
         if code != 0 or not res.exists():
             raise RuntimeError(f"rodar.py saiu com {code} (log data/logs/horizon-{dia}.log)")
         resumo = json.loads(res.read_text()).get("resumo") or {}

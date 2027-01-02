@@ -65,15 +65,16 @@ services:
     command:
       - |
         set -u
-        mkdir -p /app /data/cache /data/www/horizon /data/logs
+        C="/data/cache/$${REF}"
+        mkdir -p /app "$$C" /data/www/horizon /data/logs
         chmod 755 /data/www /data/www/horizon
         B="https://raw.githubusercontent.com/nancmd77/thainan-umbrel-apps/$${REF}/thainan-horizon/app"
         for f in laco.py rodar.py publicar.py config.json ja_tem.json profiles/repos-stack/analysis.md profiles/repos-stack/enrichment.md profiles/repos-stack/match.md profiles/repos-stack/profile.json; do
-          mkdir -p "$$(dirname "/app/$$f")" "$$(dirname "/data/cache/$$f")"
+          mkdir -p "$$(dirname "/app/$$f")" "$$(dirname "$$C/$$f")"
           if curl -fsSL -m 30 "$$B/$$f" -o "/app/$$f.new"; then
-            mv "/app/$$f.new" "/app/$$f"; cp "/app/$$f" "/data/cache/$$f"
-          elif [ -f "/data/cache/$$f" ]; then
-            echo "falhou baixar $$f, usando cache"; cp "/data/cache/$$f" "/app/$$f"
+            mv "/app/$$f.new" "/app/$$f"; cp "/app/$$f" "$$C/$$f"
+          elif [ -f "$$C/$$f" ]; then
+            echo "falhou baixar $$f, usando o cache deste REF"; cp "$$C/$$f" "/app/$$f"
           else
             echo "falhou baixar $$f e não há cache; nova tentativa em 60 s"; sleep 60; exit 1
           fi

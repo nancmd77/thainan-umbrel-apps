@@ -32,13 +32,23 @@ def skill_items(limit=15):
     except Exception as exc:  # fonte opcional
         print("skill leaderboard falhou:", exc, file=sys.stderr)
         return []
-    rows = list(csv.DictReader(io.StringIO(raw)))
-    if not rows:
+    try:  # formato inesperado só descarta esta fonte, nunca a rodada
+        rows = [r for r in csv.DictReader(io.StringIO(raw))
+                if (r.get("Week ending") or "").strip() and (r.get("Repository") or "").strip().count("/") == 1
+                and str(r.get("Rank") or "").strip().isdigit()]
+        if not rows:
+            return []
+        semana = max(r["Week ending"] for r in rows)
+        rows = sorted((r for r in rows if r["Week ending"] == semana), key=lambda r: int(r["Rank"]))[:limit]
+    except Exception as exc:
+        print("skill leaderboard com formato inesperado:", exc, file=sys.stderr)
         return []
-    semana = max(r["Week ending"] for r in rows)
-    rows = sorted((r for r in rows if r["Week ending"] == semana), key=lambda r: int(r["Rank"]))[:limit]
     out = []
     for r in rows:
+        try:
+            ganho = int(str(r.get("Net gain") or "0").replace(",", "") or 0)
+        except ValueError:
+            ganho = 0
         repo = r["Repository"].strip()
         out.append(ContentItem(
             id=f"skillleaderboard:weekly:{semana}:{repo}",
@@ -46,13 +56,13 @@ def skill_items(limit=15):
             title=repo,
             url=f"https://github.com/{repo}",
             content=(f"Skill/plugin de agente de IA em alta no Skill Leaderboard (semana até {semana}).\n"
-                     f"Repositório: {repo}\nCategoria: {r['Category']}\n"
-                     f"Estrelas: {r['Ending stars']} (+{r['Net gain']} na semana)"),
+                     f"Repositório: {repo}\nCategoria: {r.get('Category')}\n"
+                     f"Estrelas: {r.get('Ending stars')} (+{ganho} na semana)"),
             author=repo.split("/")[0],
             published_at=datetime.now(timezone.utc),
             profile="repos-stack",
-            metadata={"category": "skill-leaderboard", "stars_period": int(r["Net gain"] or 0),
-                      "stars_total": r["Ending stars"], "skill_rank": int(r["Rank"])},
+            metadata={"category": "skill-leaderboard", "stars_period": ganho,
+                      "stars_total": r.get("Ending stars"), "skill_rank": int(r["Rank"])},
         ))
     return out
 
