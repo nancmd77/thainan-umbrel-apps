@@ -1,0 +1,350 @@
+{
+ "resumo": {
+  "run_id": "run-20270102T173211Z-9e8ef2ce",
+  "segundos": 193.8,
+  "itens": 147,
+  "source_counts": {
+   "github": 129,
+   "hackernews": 17,
+   "rss": 1
+  }
+ },
+ "itens": [
+  {
+   "id": "github:trending:2027-01-02:physicsdolphin/nv-uefi-unlocker",
+   "titulo": "physicsdolphin/nv-uefi-unlocker",
+   "url": "https://github.com/physicsdolphin/nv-uefi-unlocker",
+   "fonte": "github",
+   "meta": {
+    "stars_period": 1978,
+    "stars_total": "10,941",
+    "language": "Rust",
+    "trending_period": "daily",
+    "category": "github-trending",
+    "merged_sources": [
+     "github"
+    ]
+   },
+   "processing": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 2.0,
+     "reason": "É uma ferramenta de desbloqueio de GPU voltada a desempenho em jogos e computação; não atende a uma necessidade do stack descrito, que não usa jogos nem ML pesado com GPU.",
+     "summary": "Apesar de funcionar antes do driver em sistemas EFI, o desbloqueio de GPU fica fora do uso diário do nan.",
+     "tags": [
+      "nenhum",
+      "so_ler",
+      "gpu",
+      "uefi"
+     ]
+    },
+    "artifacts": {}
+   },
+   "enriquecido": null
+  },
+  {
+   "id": "github:trending:2027-01-02:NVIDIA/SkillEvaluator",
+   "titulo": "NVIDIA/SkillEvaluator",
+   "url": "https://github.com/NVIDIA/SkillEvaluator",
+   "fonte": "github",
+   "meta": {
+    "stars_period": 783,
+    "stars_total": "6,392",
+    "language": "Python",
+    "trending_period": "daily",
+    "category": "github-trending",
+    "merged_sources": [
+     "github"
+    ]
+   },
+   "processing": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 7.0,
+     "reason": "Vale testar nesta semana para validar skills do Hark ou do Pi em CI: oferece checagens de qualidade, segurança e compatibilidade; a avaliação ao vivo exige configuração adicional.",
+     "summary": "CLI Python com templates de CI para checar skills de agentes e medir seu impacto, útil no fluxo de skills do Hark e do Pi.",
+     "tags": [
+      "skill_hark",
+      "cli",
+      "agentes",
+      "segurança",
+      "CI"
+     ]
+    },
+    "artifacts": {}
+   },
+   "enriquecido": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 7.0,
+     "reason": "Vale testar nesta semana para validar skills do Hark ou do Pi em CI: oferece checagens de qualidade, segurança e compatibilidade; a avaliação ao vivo exige configuração adicional.",
+     "summary": "CLI Python com templates de CI para checar skills de agentes e medir seu impacto, útil no fluxo de skills do Hark e do Pi.",
+     "tags": [
+      "skill_hark",
+      "cli",
+      "agentes",
+      "segurança",
+      "CI"
+     ]
+    },
+    "artifacts": {
+     "pt-BR": {
+      "language": "pt-BR",
+      "title": "NVIDIA/SkillEvaluator",
+      "blocks": [
+       {
+        "id": "pra_que_serve",
+        "type": "section",
+        "title": "Para que serve",
+        "content": "CLI em Python para avaliar skills e plugins de agentes, com checagens de qualidade, segurança e compatibilidade, além de detecção de sobreposição. Também compara tarefas com e sem uma skill para medir seu efeito; há mais de 500 regras e padrões estáticos, sem precisar de chave de LLM.",
+        "source_refs": [],
+        "primary": true
+       },
+       {
+        "id": "onde_encaixa",
+        "type": "section",
+        "title": "Onde encaixa",
+        "content": "Entra no fluxo de skills do Hark ou do Pi como etapa de validação no CI, antes de uma mudança ser integrada. Ajuda a encontrar problemas e avaliar se a skill melhora resultados; a comparação ao vivo exige configuração adicional.",
+        "source_refs": [],
+        "primary": false
+       },
+       {
+        "id": "tipo_de_instalacao",
+        "type": "section",
+        "title": "Tipo de instalação",
+        "content": "CLI Python, instalável em ambiente Python 3.12–3.14; oferece templates reutilizáveis de CI.",
+        "source_refs": [],
+        "primary": false
+       }
+      ],
+      "sources": []
+     }
+    }
+   }
+  },
+  {
+   "id": "github:trending:2027-01-02:obra/superpowers",
+   "titulo": "obra/superpowers",
+   "url": "https://github.com/obra/superpowers",
+   "fonte": "github",
+   "meta": {
+    "stars_period": 416,
+    "stars_total": "347,318",
+    "language": "Shell",
+    "trending_period": "daily",
+    "category": "github-trending"
+   },
+   "processing": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 9.0,
+     "reason": "Já tem instalada. Organiza especificação, planejamento e TDD para agentes de código, encaixando diretamente no Hark, Pi, Codex e Claude Code.",
+     "summary": "Metodologia de desenvolvimento baseada em skills para orientar agentes de código do pedido até a implementação.",
+     "tags": [
+      "skill_hark",
+      "skill",
+      "agentes",
+      "pi",
+      "vibe_coding",
+      "ja_tem"
+     ]
+    },
+    "artifacts": {}
+   },
+   "enriquecido": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 9.0,
+     "reason": "Já tem instalada. Organiza especificação, planejamento e TDD para agentes de código, encaixando diretamente no Hark, Pi, Codex e Claude Code.",
+     "summary": "Metodologia de desenvolvimento baseada em skills para orientar agentes de código do pedido até a implementação.",
+     "tags": [
+      "skill_hark",
+      "skill",
+      "agentes",
+      "pi",
+      "vibe_coding",
+      "ja_tem"
+     ]
+    },
+    "artifacts": {
+     "pt-BR": {
+      "language": "pt-BR",
+      "title": "obra/superpowers",
+      "blocks": [
+       {
+        "id": "pra_que_serve",
+        "type": "section",
+        "title": "Pra que serve",
+        "content": "O Superpowers orienta agentes de código por uma metodologia de desenvolvimento baseada em skills. Ajuda a detalhar o pedido, aprovar uma especificação, planejar a implementação e seguir TDD, YAGNI e DRY.",
+        "source_refs": [],
+        "primary": true
+       },
+       {
+        "id": "onde_encaixa",
+        "type": "section",
+        "title": "Onde encaixa",
+        "content": "Entra como skill no Hark e também funciona com Pi e outros agentes de código listados no README. Já está instalado no nan; organiza o trabalho do agente do pedido até a implementação, em vez de ser mais um editor de código.",
+        "source_refs": [],
+        "primary": false
+       },
+       {
+        "id": "tipo_de_instalacao",
+        "type": "section",
+        "title": "Tipo de instalação",
+        "content": "É um framework de skills, já instalado como skill no nan; o README lista integrações com Pi, Claude Code, Codex, Cursor e outros agentes.",
+        "source_refs": [],
+        "primary": false
+       }
+      ],
+      "sources": []
+     }
+    }
+   }
+  },
+  {
+   "id": "hackernews:story:51159838",
+   "titulo": "CoMaps release 2026.12.27 – Indoor maps",
+   "url": "https://www.comaps.app/news/2026-12-27/Release-2026.12.27-release-notes/",
+   "fonte": "hackernews",
+   "meta": {
+    "score": 250,
+    "descendants": 68,
+    "type": "story",
+    "discussion_url": "https://news.ycombinator.com/item?id=51159838",
+    "comment_count": 5,
+    "category": null
+   },
+   "processing": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 2.0,
+     "reason": "É uma notícia sobre mapas offline para celular, sem ferramenta instalável indicada para o homelab, agentes, automação ou fluxo de vídeo do nan.",
+     "summary": "O lançamento de mapas internos do CoMaps não tem encaixe direto no stack descrito.",
+     "tags": [
+      "nenhum",
+      "so_ler",
+      "mapas"
+     ]
+    },
+    "artifacts": {}
+   },
+   "enriquecido": null
+  },
+  {
+   "id": "skillleaderboard:weekly:2027-01-02:nextlevelbuilder/ui-ux-pro-max-skill",
+   "titulo": "nextlevelbuilder/ui-ux-pro-max-skill",
+   "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+   "fonte": "github",
+   "meta": {
+    "category": "skill-leaderboard",
+    "stars_period": 5926,
+    "stars_total": "178287",
+    "skill_rank": 3
+   },
+   "processing": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 8.0,
+     "reason": "Skill de design para agentes, com geração de sistemas visuais e regras por setor; encaixa diretamente no Hark ou no Pi para acelerar interfaces e front-ends nesta semana.",
+     "summary": "Vale testar no fluxo de vibe coding para orientar decisões de UI/UX em projetos de front-end.",
+     "tags": [
+      "ui",
+      "skill",
+      "design",
+      "vibe_coding",
+      "agentes"
+     ]
+    },
+    "artifacts": {}
+   },
+   "enriquecido": {
+    "classification": {
+     "profile": "repos-stack",
+     "method": "source_override",
+     "confidence": null,
+     "reason": null
+    },
+    "analysis": {
+     "score": 8.0,
+     "reason": "Skill de design para agentes, com geração de sistemas visuais e regras por setor; encaixa diretamente no Hark ou no Pi para acelerar interfaces e front-ends nesta semana.",
+     "summary": "Vale testar no fluxo de vibe coding para orientar decisões de UI/UX em projetos de front-end.",
+     "tags": [
+      "ui",
+      "skill",
+      "design",
+      "vibe_coding",
+      "agentes"
+     ]
+    },
+    "artifacts": {
+     "pt-BR": {
+      "language": "pt-BR",
+      "title": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "blocks": [
+       {
+        "id": "pra_que_serve",
+        "type": "section",
+        "title": "Pra que serve",
+        "content": "É uma skill de IA para orientar a criação de UI/UX em diferentes plataformas e frameworks. Na v2.0, gera sistemas de design personalizados e inclui 194 regras de raciocínio específicas por setor, como SaaS, ferramentas para desenvolvedores e fintech.",
+        "source_refs": [],
+        "primary": true
+       },
+       {
+        "id": "onde_encaixa",
+        "type": "section",
+        "title": "Onde encaixa",
+        "content": "Entra no fluxo de vibe coding para ajudar agentes a tomar decisões de design em projetos de interface e front-end. Pode complementar skills do Hark ou o Pi, acelerando a definição visual sem ser, por si só, uma ferramenta de construção de interfaces.",
+        "source_refs": [],
+        "primary": false
+       },
+       {
+        "id": "tipo_de_instalacao",
+        "type": "section",
+        "title": "Tipo de instalação",
+        "content": "É uma skill/plugin para agente de IA; o texto não informa os passos de instalação nem requisitos específicos.",
+        "source_refs": [],
+        "primary": false
+       }
+      ],
+      "sources": []
+     }
+    }
+   }
+  }
+ ]
+}

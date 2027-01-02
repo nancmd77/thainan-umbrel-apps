@@ -1,0 +1,132 @@
+{
+  "ai": {
+    "provider": "openai",
+    "model": "gpt-6-luna-low",
+    "base_url": "${CLIPROXY_BASE_URL}",
+    "api_key_env": "CLIPROXY_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 2048,
+    "throttle_sec": 0,
+    "analysis_concurrency": 6,
+    "enrichment_concurrency": 4,
+    "languages": [
+      "pt-BR"
+    ]
+  },
+  "processing": {
+    "profiles_dir": "profiles",
+    "default_profile": "repos-stack",
+    "profile_settings": {
+      "repos-stack": {
+        "threshold": 7.0,
+        "topic_dedup": false
+      }
+    }
+  },
+  "display": {
+    "icon_style": "ascii"
+  },
+  "sources": {
+    "github": [
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending"
+      },
+      {
+        "type": "trending",
+        "since": "weekly",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending"
+      },
+      {
+        "type": "trending",
+        "since": "monthly",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending"
+      },
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending",
+        "language": "python"
+      },
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending",
+        "language": "typescript"
+      },
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending",
+        "language": "go"
+      },
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending",
+        "language": "rust"
+      },
+      {
+        "type": "trending",
+        "since": "daily",
+        "enabled": true,
+        "profile": "repos-stack",
+        "category": "github-trending",
+        "language": "shell"
+      }
+    ],
+    "hackernews": {
+      "enabled": true,
+      "fetch_top_stories": 20,
+      "min_score": 150,
+      "profile": "repos-stack"
+    },
+    "rss": [],
+    "reddit": {
+      "enabled": false,
+      "subreddits": [],
+      "users": [],
+      "keywords": []
+    },
+    "telegram": {
+      "enabled": false,
+      "channels": []
+    }
+  },
+  "collection": {
+    "time_window_hours": 168,
+    "filters": {
+      "exclude_keywords": [],
+      "exclude_domains": [],
+      "exclude_authors": []
+    }
+  },
+  "digest": {
+    "max_items": null,
+    "profile_order": [
+      "repos-stack"
+    ],
+    "category_groups": {},
+    "default_group": "other",
+    "default_group_limit": null
+  },
+  "webhook": {
+    "enabled": false,
+    "url_env": "HORIZON_WEBHOOK_URL"
+  }
+}
